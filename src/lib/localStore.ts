@@ -1,0 +1,223 @@
+import type { Workspace } from '../data/seed';
+
+const DB_NAME = 'ayou-workspace';
+const STORE = 'documents';
+const KEY = 'workspace-v1';
+const DB_VERSION = 2;
+
+type PlainRecord = Record<string, unknown>;
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) {
+      reject(new Error('IndexedDB is unavailable in this browser.'));
+      return;
+    }
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not open the local database.'));
+    request.onblocked = () => reject(new Error('The local database is being upgraded in another tab. Close other A Year of Us tabs and retry.'));
+  });
+}
+
+function validDateTime(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fallback;
+}
+
+function records(value: unknown): PlainRecord[] {
+  return Array.isArray(value) ? value.filter((item): item is PlainRecord => Boolean(item) && typeof item === 'object' && !Array.isArray(item)) : [];
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 500) : [];
+}
+
+function text(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+export function migrateWorkspace(value: unknown): Workspace | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const incoming = value as Partial<Workspace>;
+  const required = ['people', 'experiences', 'memories', 'occasions', 'circles', 'letters', 'inbox', 'campaigns', 'templates'] as const;
+  if (!required.every(key => Array.isArray(incoming[key]))) return null;
+
+  const settings = incoming.notificationSettings;
+  const lastDelivered = settings?.lastDelivered && typeof settings.lastDelivered === 'object' && !Array.isArray(settings.lastDelivered)
+    ? settings.lastDelivered : {};
+
+  // Add fields introduced by later releases without dropping legacy records.
+  // New collection records are normalised before React screens consume them so
+  // a partial/older export cannot crash a module on fields such as guests.length.
+  const memories = records(incoming.memories).map(item => ({
+    ...item,
+    people: strings(item.people),
+    mediaIds: strings(item.mediaIds),
+    tags: strings(item.tags),
+  }));
+  const albums = records(incoming.albums).map(item => ({ ...item, memoryIds: strings(item.memoryIds), name: text(item.name, 'Untitled album') }));
+  const folders = records(incoming.folders).map(item => ({ ...item, name: text(item.name, 'Untitled folder') }));
+  const mediaAssets = records(incoming.mediaAssets).map(item => ({
+    ...item,
+    name: text(item.name, 'Attachment'),
+    tags: strings(item.tags),
+    people: strings(item.people),
+  }));
+  const celebrations = records(incoming.celebrations).map(item => ({
+    ...item,
+    title: text(item.title, 'Untitled celebration'),
+    guests: records(item.guests).map(guest => ({
+      ...guest,
+      id: text(guest.id, `guest-${crypto.randomUUID()}`),
+      name: text(guest.name, 'Guest'),
+      status: ['pending', 'attending', 'declined', 'maybe'].includes(text(guest.status)) ? guest.status : 'pending',
+    })),
+    guestbook: records(item.guestbook).map(entry => ({
+      ...entry,
+      id: text(entry.id, `entry-${crypto.randomUUID()}`),
+      author: text(entry.author, 'Guest'),
+      message: text(entry.message),
+    })),
+  }));
+  const journalEntries = records(incoming.journalEntries).map(item => ({
+    ...item,
+    title: text(item.title, 'Untitled entry'),
+    content: text(item.content),
+    tags: strings(item.tags),
+    attachmentIds: strings(item.attachmentIds),
+  }));
+  const designs = records(incoming.designs).map(item => ({
+    ...item,
+    title: text(item.title, 'Untitled design'),
+    accent: /^#[\da-f]{6}$/i.test(text(item.accent)) ? item.accent : '#b79d6c',
+  }));
+  const sharedSpaces = records(incoming.sharedSpaces).map(item => ({
+    ...item,
+    members: records(item.members).map(member => ({ ...member, id: text(member.id), name: text(member.name, 'Member') })),
+    contributions: records(item.contributions).map(contribution => ({ ...contribution, id: text(contribution.id), author: text(contribution.author, 'Member'), title: text(contribution.title), message: text(contribution.message) })),
+  }));
+  const campaigns = records(incoming.campaigns).map(item => ({
+    ...item,
+    recipientsList: records(item.recipientsList).map(recipient => ({ ...recipient, id: text(recipient.id), name: text(recipient.name), email: text(recipient.email), group: text(recipient.group), approved: Boolean(recipient.approved) })),
+  }));
+  const letters = records(incoming.letters).map(item => ({ ...item, attachmentIds: strings(item.attachmentIds) }));
+
+  return {
+    ...(incoming as Workspace),
+    people: incoming.people as Workspace['people'],
+    experiences: incoming.experiences as Workspace['experiences'],
+    memories: memories as Workspace['memories'],
+    occasions: incoming.occasions as Workspace['occasions'],
+    circles: incoming.circles as Workspace['circles'],
+    letters: letters as Workspace['letters'],
+    inbox: incoming.inbox as Workspace['inbox'],
+    campaigns: campaigns as Workspace['campaigns'],
+    templates: incoming.templates as Workspace['templates'],
+    sharedSpaces: sharedSpaces as Workspace['sharedSpaces'],
+    albums: albums as Workspace['albums'],
+    folders: folders as Workspace['folders'],
+    mediaAssets: mediaAssets as Workspace['mediaAssets'],
+    celebrations: celebrations as Workspace['celebrations'],
+    journalEntries: journalEntries as Workspace['journalEntries'],
+    designs: designs as Workspace['designs'],
+    notificationSettings: { enabled: Boolean(settings?.enabled), time: validDateTime(settings?.time, '09:00'), lastDelivered },
+    workspaceName: typeof incoming.workspaceName === 'string' && incoming.workspaceName.trim() ? incoming.workspaceName : 'My Year of Us',
+    demoMode: Boolean(incoming.demoMode),
+  };
+}
+
+export async function loadWorkspace(): Promise<Workspace | null> {
+  if (!('indexedDB' in window)) {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (!raw) return null;
+      const migrated = migrateWorkspace(JSON.parse(raw));
+      if (!migrated) throw new Error('The saved workspace has an unsupported format. Export or restore a compatible backup.');
+      return migrated;
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error('The fallback workspace data is damaged. Do not clear browser storage; recover from a backup.');
+      throw error;
+    }
+  }
+
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const request = tx.objectStore(STORE).get(KEY);
+      let result: Workspace | null = null;
+      request.onsuccess = () => {
+        const raw = request.result?.value ?? null;
+        if (raw === null) {
+          result = null;
+          return;
+        }
+        const migrated = migrateWorkspace(raw);
+        if (!migrated) {
+          reject(new Error('The saved workspace could not be validated. Your data has not been overwritten. Restore from a backup or contact support.'));
+          return;
+        }
+        result = migrated;
+      };
+      request.onerror = () => reject(request.error || new Error('Could not read the saved workspace.'));
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error || new Error('The workspace read transaction failed.'));
+      tx.onabort = () => reject(tx.error || new Error('The workspace read was interrupted.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveWorkspace(value: Workspace): Promise<void> {
+  if (!('indexedDB' in window)) {
+    try {
+      const serialised = JSON.stringify(value);
+      if (serialised.length > 4_000_000) throw new Error('This browser only supports a small localStorage fallback. Use a browser with IndexedDB for larger workspaces and media.');
+      localStorage.setItem(KEY, serialised);
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name)) throw new Error('The browser local-storage fallback is unavailable or full. Your existing records were not intentionally cleared. Export your data from a supported browser.');
+      throw error;
+    }
+  }
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put({ key: KEY, value });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Could not save the workspace.'));
+      tx.onabort = () => reject(tx.error || new Error('Workspace saving was interrupted.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function eraseWorkspace(): Promise<void> {
+  if (!('indexedDB' in window)) { localStorage.removeItem(KEY); return; }
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Could not erase the workspace.'));
+      tx.onabort = () => reject(tx.error || new Error('Workspace deletion was interrupted.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (navigator.storage?.persist) return await navigator.storage.persist();
+  } catch { return false; }
+  return false;
+}

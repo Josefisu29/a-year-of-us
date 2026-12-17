@@ -1,0 +1,180 @@
+[
+  {
+    "name": "Create and retain a personal appreciation",
+    "sanity": true,
+    "viewport": "desktop",
+    "covers": [
+      "local-first application boot",
+      "experience creation",
+      "required field validation",
+      "IndexedDB persistence",
+      "experience preview"
+    ],
+    "description": "Verifies the main local-first workflow creates an appreciation record that remains available after a reload.",
+    "steps": [
+      "Open the sample workspace",
+      "Choose Create something and start an Appreciation",
+      "Enter a title and a non-empty message",
+      "Save the experience",
+      "Open Appreciation and preview the new record",
+      "Refresh the page"
+    ],
+    "expected": "The new appreciation is visible in the collection and can be previewed after the page reloads."
+  },
+  {
+    "name": "Create a person and a memory on mobile",
+    "viewport": "mobile",
+    "covers": [
+      "responsive mobile navigation",
+      "people creation",
+      "memory creation",
+      "local database read and write"
+    ],
+    "description": "Verifies that a mobile user can add a person and preserve a memory without a cloud connection.",
+    "steps": [
+      "Open My People",
+      "Add a person and save",
+      "Open Memories and choose Save a memory",
+      "Enter a title and caption",
+      "Save and search for the memory"
+    ],
+    "expected": "The new person and memory are visible in their respective local collections on mobile."
+  },
+  {
+    "name": "Export and import a workspace backup",
+    "viewport": "desktop",
+    "covers": [
+      "workspace JSON export",
+      "backup import validation",
+      "data portability"
+    ],
+    "description": "Verifies that a user can export a workspace backup and import a valid backup file.",
+    "steps": [
+      "Open My Space",
+      "Choose Export workspace",
+      "Confirm a JSON backup file is downloaded",
+      "Choose Import backup and select the exported file"
+    ],
+    "expected": "The workspace is restored from the valid JSON backup and its records remain visible."
+  },
+  {
+    "name": "Remove sample data with confirmation",
+    "viewport": "desktop",
+    "covers": [
+      "sample data disclosure",
+      "destructive action confirmation",
+      "empty workspace",
+      "demo data reset"
+    ],
+    "description": "Verifies the illustrative sample collection can be removed only after explicit confirmation.",
+    "steps": [
+      "Open the sample workspace",
+      "Choose Start with my own data",
+      "Confirm the destructive action",
+      "Open people, memories and experiences"
+    ],
+    "expected": "Illustrative records are removed and the workspace is ready for personal content."
+  },
+  {
+    "name": "Download a standalone keepsake without Firebase",
+    "viewport": "mobile",
+    "covers": [
+      "Firebase-independent creation",
+      "experience preview",
+      "standalone HTML export",
+      "local sharing"
+    ],
+    "description": "Verifies a greeting can be created, previewed and downloaded as a standalone HTML keepsake while cloud services are disconnected.",
+    "steps": [
+      "Open Greetings",
+      "Create a New Year greeting with title, recipient and message",
+      "Save and open the greeting preview",
+      "Choose Download keepsake"
+    ],
+    "expected": "A standalone HTML keepsake is downloaded and the greeting remains saved in the local workspace."
+  },
+  {
+    "name": "Create and open a public keepsake link",
+    "sanity": true,
+    "viewport": "mobile",
+    "covers": [
+      "self-contained public link",
+      "URL-fragment payload",
+      "recipient rendering",
+      "privacy boundary"
+    ],
+    "description": "Verifies that an appreciation can be shared as a recipient-facing page without uploading private workspace records.",
+    "steps": [
+      "Open an experience preview",
+      "Choose Create public link",
+      "Copy or share the generated URL",
+      "Open the link in a clean browser session"
+    ],
+    "expected": "The recipient sees the shared experience page. The link contains only the selected text and design theme; no local workspace or photo data is exposed."
+  },
+  {
+    "name": "Join a Circle and exchange contribution packs",
+    "sanity": true,
+    "viewport": "desktop",
+    "covers": [
+      "contributor invitation",
+      "viewer invitation",
+      "offline shared space",
+      "contribution import and merge",
+      "snapshot synchronization"
+    ],
+    "description": "Verifies the no-server collaboration workflow across two separate browser profiles.",
+    "steps": [
+      "Create a Circle in the owner browser",
+      "Generate and open a contributor invitation in a second browser profile",
+      "Accept the invitation and add a contribution",
+      "Export the contributor contribution pack",
+      "Import the pack in the owner browser",
+      "Export a shared-space update and import it in the contributor browser"
+    ],
+    "expected": "The owner receives the contribution and the contributor can merge the updated shared collection without overwriting their local member identity."
+  },
+  {
+    "name": "Enable local occasion notifications",
+    "sanity": true,
+    "viewport": "mobile",
+    "covers": [
+      "Notification permission",
+      "local reminder preferences",
+      "occasion scheduler",
+      "duplicate notification guard"
+    ],
+    "description": "Verifies browser permission and on-device occasion reminders.",
+    "steps": [
+      "Open Inbox",
+      "Enable on-device reminders and grant permission",
+      "Set the reminder time",
+      "Create an occasion for today",
+      "Keep the app open until the selected time or adjust the time to a few minutes ahead"
+    ],
+    "expected": "The browser displays one reminder for the due occasion and records it locally so the same occasion does not repeatedly notify on that date."
+  },
+  {
+    "name": "Register and export a standards-based Web Push subscription",
+    "sanity": true,
+    "viewport": "mobile",
+    "covers": [
+      "secure-context requirement",
+      "Notification permission",
+      "VAPID public-key subscription",
+      "subscription export",
+      "optional sender registration"
+    ],
+    "description": "Verifies that an installed PWA can create a browser Web Push subscription without Firebase and either register it with a configured HTTPS sender endpoint or export it for trusted server registration.",
+    "steps": [
+      "Deploy the app to HTTPS and configure VITE_WEB_PUSH_VAPID_PUBLIC_KEY using the public VAPID key",
+      "Optionally configure VITE_PUSH_SUBSCRIPTION_URL to a trusted sender registration endpoint",
+      "Open Inbox in an installed PWA and choose Enable remote push",
+      "Grant browser notification permission",
+      "When no sender endpoint is configured, confirm a subscription JSON file is exported",
+      "When a sender endpoint is configured, confirm it accepts the subscription and returns a 2xx response",
+      "Trigger a test push from the trusted sender using the matching private VAPID key"
+    ],
+    "expected": "The browser subscription is active and can be registered with a trusted sender. Actual remote delivery is confirmed only after the external sender delivers a test notification; no Firebase service is required."
+  }
+]
