@@ -11,6 +11,7 @@ export type Memory = {
   id: string; title: string; date: string; category: string; caption: string;
   theme: string; people: string[]; photo?: string; demo: boolean;
   albumId?: string; mediaIds?: string[]; tags?: string[]; location?: string;
+  coverAssetId?: string;
 };
 export type AlbumFolder = { id: string; name: string; createdAt: string; parentId?: string };
 export type Album = { id: string; name: string; description: string; createdAt: string; folderId?: string; coverAssetId?: string; memoryIds: string[] };
@@ -19,16 +20,24 @@ export type MediaAsset = {
   kind: 'image' | 'video' | 'file'; caption: string; tags: string[]; people: string[];
   albumId?: string; folderId?: string; memoryId?: string;
 };
-export type CelebrationGuest = { id: string; name: string; email?: string; status: 'pending' | 'attending' | 'declined' | 'maybe'; note?: string; respondedAt?: string };
+export type CelebrationGuest = { id: string; name: string; email?: string; status: 'pending' | 'attending' | 'declined' | 'maybe'; note?: string; respondedAt?: string; personId?: string };
 export type GuestbookEntry = { id: string; author: string; message: string; createdAt: string };
+export type ChecklistItem = { id: string; text: string; done: boolean };
 export type Celebration = {
   id: string; title: string; type: string; date: string; endDate?: string; time?: string;
   location?: string; description: string; host: string; theme: string; visibility: 'private' | 'invitation';
   guests: CelebrationGuest[]; guestbook: GuestbookEntry[]; createdAt: string; updatedAt: string;
   coverAssetId?: string; status: 'planning' | 'ready' | 'completed';
+  checklist?: ChecklistItem[];
+  hostedId?: string;
 };
 export type JournalEntry = { id: string; title: string; content: string; date: string; mood: string; tags: string[]; attachmentIds: string[]; createdAt: string; updatedAt: string };
-export type CreativeDesign = { id: string; title: string; recipient: string; message: string; theme: string; font: string; align: 'left' | 'center' | 'right'; layout: 'portrait' | 'square' | 'landscape'; decoration: string; accent: string; photoAssetId?: string; createdAt: string; updatedAt: string; status: 'draft' | 'approved' };
+export type CreativeDesign = {
+  id: string; title: string; recipient: string; message: string; theme: string; font: string;
+  align: 'left' | 'center' | 'right'; layout: 'portrait' | 'square' | 'landscape';
+  decoration: string; accent: string; photoAssetId?: string; photoFit?: 'cover' | 'contain';
+  createdAt: string; updatedAt: string; status: 'draft' | 'approved';
+};
 export type BusinessRecipient = { id: string; name: string; email: string; group: string; customMessage?: string; approved: boolean };
 export type Occasion = {
   id: string; title: string; date: string; person: string; type: string; daysAway: number; demo: boolean;
@@ -45,11 +54,15 @@ export type SharedSpace = {
   ownerName: string; role: 'owner' | 'contributor' | 'viewer'; localMemberId: string;
   members: CircleMember[]; contributions: CircleContribution[]; createdAt: string; updatedAt: string;
 };
-export type NotificationSettings = { enabled: boolean; time: string; lastDelivered: Record<string, string> };
+export type NotificationSettings = {
+  enabled: boolean; time: string; lastDelivered: Record<string, string>;
+  leadDays?: number[];
+};
 
 export type Letter = {
   id: string; title: string; recipient: string; scheduled: string; status: string;
   excerpt: string; demo: boolean; content?: string; attachmentIds?: string[]; reminderSentAt?: string;
+  sealedUntilDate?: boolean; unsealedAt?: string;
 };
 export type InboxItem = {
   id: string; sender: string; title: string; message: string; date: string;
@@ -63,6 +76,13 @@ export type Campaign = {
 export type Template = {
   id: string; name: string; category: string; description: string; theme: string;
   style: string; demo: boolean;
+  layout?: 'portrait' | 'square' | 'landscape';
+  font?: string;
+  align?: 'left' | 'center' | 'right';
+  decoration?: string;
+  accent?: string;
+  defaultTitle?: string;
+  defaultMessage?: string;
 };
 export type Workspace = {
   people: Person[]; experiences: Experience[]; memories: Memory[];
@@ -72,13 +92,129 @@ export type Workspace = {
   demoMode: boolean; workspaceName: string; createdAt: string;
   albums: Album[]; folders: AlbumFolder[]; mediaAssets: MediaAsset[];
   celebrations: Celebration[]; journalEntries: JournalEntry[]; designs: CreativeDesign[];
+  ownerDisplayName?: string;
+  lastBackupAt?: string;
+  lastBackupRecordCount?: number;
+  lastCloudSyncAt?: string;
+  cloudSyncEnabled?: boolean;
+  liveCircleIds?: string[];
 };
+
+export const STARTER_TEMPLATES: Template[] = [
+  {
+    id: 'tpl-warm-gratitude',
+    name: 'Evergreen Gratitude',
+    category: 'Appreciation',
+    description: 'Classic botanical note card with refined serif typography and gold corner ornaments.',
+    theme: 'evergreen',
+    style: 'Editorial Serif',
+    demo: false,
+    layout: 'portrait',
+    font: 'Playfair Display',
+    align: 'center',
+    decoration: 'corner-gold',
+    accent: '#c6a66e',
+    defaultTitle: 'Thank you for being in my corner',
+    defaultMessage: 'For the quiet kindness, the steady encouragement, and the moments you made brighter just by showing up.'
+  },
+  {
+    id: 'tpl-birthday-toast',
+    name: 'Champagne Birthday',
+    category: 'Birthday',
+    description: 'Warm champagne celebration card framed with a classic double border.',
+    theme: 'champagne',
+    style: 'Double Border',
+    demo: false,
+    layout: 'square',
+    font: 'Playfair Display',
+    align: 'center',
+    decoration: 'double-border',
+    accent: '#b79d6c',
+    defaultTitle: 'Wishing you a luminous year ahead',
+    defaultMessage: 'May this next chapter bring restful mornings, generous laughter, and memories worth keeping forever.'
+  },
+  {
+    id: 'tpl-holiday-hearth',
+    name: 'Cranberry Keepsake',
+    category: 'Holiday',
+    description: 'Rich seasonal landscape greeting card designed for print and photo framing.',
+    theme: 'cranberry',
+    style: 'Seasonal Landscape',
+    demo: false,
+    layout: 'landscape',
+    font: 'Georgia',
+    align: 'left',
+    decoration: 'botanical-rule',
+    accent: '#d8b980',
+    defaultTitle: 'Warmth from our table to yours',
+    defaultMessage: 'Thinking of you across the miles and grateful for every memory we shared this year.'
+  },
+  {
+    id: 'tpl-milestone-midnight',
+    name: 'Midnight Milestone',
+    category: 'Milestone',
+    description: 'Deep evening palette for anniversaries, graduations, and career achievements.',
+    theme: 'midnight',
+    style: 'Evening Formal',
+    demo: false,
+    layout: 'portrait',
+    font: 'Playfair Display',
+    align: 'center',
+    decoration: 'double-border',
+    accent: '#d5bd8a',
+    defaultTitle: 'Here is to everything you have built',
+    defaultMessage: 'Watching you reach this milestone has been an inspiration. Proud of every step that brought you here.'
+  },
+  {
+    id: 'tpl-linen-letter',
+    name: 'Linen Letterpress',
+    category: 'Everyday Note',
+    description: 'Minimalist parchment layout with clean sans typography for understated notes.',
+    theme: 'linen',
+    style: 'Minimalist',
+    demo: false,
+    layout: 'portrait',
+    font: 'DM Sans',
+    align: 'left',
+    decoration: 'botanical-rule',
+    accent: '#21483d',
+    defaultTitle: 'A quiet note of appreciation',
+    defaultMessage: 'Just wanted to pause and tell you how much your thoughtfulness meant to me this week.'
+  },
+  {
+    id: 'tpl-terracotta-gathering',
+    name: 'Terracotta Invitation',
+    category: 'Gathering',
+    description: 'Sunlit terracotta card ideal for dinners, reunions, and weekend celebrations.',
+    theme: 'terracotta',
+    style: 'Warm Modern',
+    demo: false,
+    layout: 'landscape',
+    font: 'Playfair Display',
+    align: 'center',
+    decoration: 'corner-gold',
+    accent: '#e2c590',
+    defaultTitle: 'Come gather with us',
+    defaultMessage: 'Good conversation, shared stories, and an unhurried evening together. We would love to have you there.'
+  }
+];
+
+export const WRITING_PROMPTS: string[] = [
+  'Who made an ordinary day unexpectedly lighter this week?',
+  'What small moment from this month do I never want to forget?',
+  'What am I proud of navigating quietly over the past few weeks?',
+  'If I could thank one person for something from years ago, what would I say?',
+  'What sounds, places, or meals felt most like home lately?',
+  'What hope am I carrying into the next season?'
+];
 
 export function createEmptyWorkspace(): Workspace {
   return {
     people: [], experiences: [], memories: [], occasions: [], circles: [], letters: [], inbox: [], campaigns: [],
     templates: [], sharedSpaces: [], albums: [], folders: [], mediaAssets: [], celebrations: [], journalEntries: [], designs: [],
-    notificationSettings: { enabled: false, time: '09:00', lastDelivered: {} },
-    demoMode: false, workspaceName: 'My Year of Us', createdAt: new Date().toISOString()
+    notificationSettings: { enabled: false, time: '09:00', lastDelivered: {}, leadDays: [7, 1, 0] },
+    demoMode: false, workspaceName: 'My Year of Us', createdAt: new Date().toISOString(),
+    ownerDisplayName: '',
+    liveCircleIds: []
   };
 }

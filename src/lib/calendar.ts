@@ -1,5 +1,5 @@
 export type Recurrence = 'none' | 'yearly' | 'monthly' | 'weekly';
-export type CalendarEvent = { id: string; title: string; date: string; type: string; person?: string; description?: string; recurrence?: Recurrence; source?: 'occasion' | 'birthday' | 'celebration' };
+export type CalendarEvent = { id: string; title: string; date: string; endDate?: string; type: string; person?: string; description?: string; recurrence?: Recurrence; source?: 'occasion' | 'birthday' | 'celebration' };
 
 export function parseLocalDate(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -109,6 +109,14 @@ export function createIcs(events: CalendarEvent[], calendarName = 'A Year of Us'
     const start = event.date.replace(/-/g, '');
     const uid = `${event.id.replace(/[^a-zA-Z0-9._-]/g, '-') }@ayou.local`;
     lines.push('BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')}`, `DTSTART;VALUE=DATE:${start}`, `SUMMARY:${escapeIcs(event.title)}`);
+    if (event.endDate && /^\d{4}-\d{2}-\d{2}$/.test(event.endDate) && event.endDate >= event.date) {
+      const endParsed = parseLocalDate(event.endDate);
+      if (endParsed) {
+        // RFC 5545 all-day DTEND is non-inclusive, so add 1 day.
+        endParsed.setDate(endParsed.getDate() + 1);
+        lines.push(`DTEND;VALUE=DATE:${toLocalDateKey(endParsed).replace(/-/g, '')}`);
+      }
+    }
     if (event.description) lines.push(`DESCRIPTION:${escapeIcs(event.description)}`);
     if (event.person) lines.push(`X-A-YOU-PERSON:${escapeIcs(event.person)}`);
     lines.push('END:VEVENT');

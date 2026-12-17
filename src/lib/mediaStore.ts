@@ -127,3 +127,17 @@ export async function clearAllMedia(): Promise<void> {
     });
   } finally { db.close(); }
 }
+
+export async function listAllMediaBlobIds(): Promise<string[]> {
+  if (!('indexedDB' in window)) return [];
+  const db = await openMediaDatabase();
+  try {
+    return await new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const request = tx.objectStore(STORE).getAllKeys();
+      request.onsuccess = () => resolve((request.result || []).map(String));
+      request.onerror = () => reject(request.error || new Error('Could not list local media files.'));
+      tx.onabort = () => reject(tx.error || new Error('Media listing was interrupted.'));
+    });
+  } finally { db.close(); }
+}

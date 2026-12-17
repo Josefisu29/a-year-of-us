@@ -82,6 +82,11 @@ export function migrateWorkspace(value: unknown): Workspace | null {
       author: text(entry.author, 'Guest'),
       message: text(entry.message),
     })),
+    checklist: records(item.checklist).map(task => ({
+      id: text(task.id, `task-${crypto.randomUUID()}`),
+      text: text(task.text),
+      done: Boolean(task.done),
+    })).filter(task => task.text.trim().length > 0),
   }));
   const journalEntries = records(incoming.journalEntries).map(item => ({
     ...item,
@@ -94,6 +99,7 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     ...item,
     title: text(item.title, 'Untitled design'),
     accent: /^#[\da-f]{6}$/i.test(text(item.accent)) ? item.accent : '#b79d6c',
+    photoFit: item.photoFit === 'contain' ? 'contain' : 'cover',
   }));
   const sharedSpaces = records(incoming.sharedSpaces).map(item => ({
     ...item,
@@ -104,7 +110,14 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     ...item,
     recipientsList: records(item.recipientsList).map(recipient => ({ ...recipient, id: text(recipient.id), name: text(recipient.name), email: text(recipient.email), group: text(recipient.group), approved: Boolean(recipient.approved) })),
   }));
-  const letters = records(incoming.letters).map(item => ({ ...item, attachmentIds: strings(item.attachmentIds) }));
+  const letters = records(incoming.letters).map(item => ({
+    ...item,
+    attachmentIds: strings(item.attachmentIds),
+    sealedUntilDate: Boolean(item.sealedUntilDate),
+  }));
+  const rawLeadDays = Array.isArray(settings?.leadDays)
+    ? settings.leadDays.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 60)
+    : [7, 1, 0];
 
   return {
     ...(incoming as Workspace),
@@ -124,8 +137,15 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     celebrations: celebrations as Workspace['celebrations'],
     journalEntries: journalEntries as Workspace['journalEntries'],
     designs: designs as Workspace['designs'],
-    notificationSettings: { enabled: Boolean(settings?.enabled), time: validDateTime(settings?.time, '09:00'), lastDelivered },
+    notificationSettings: {
+      enabled: Boolean(settings?.enabled),
+      time: validDateTime(settings?.time, '09:00'),
+      lastDelivered,
+      leadDays: rawLeadDays.length ? Array.from(new Set(rawLeadDays)).sort((a, b) => b - a) : [0],
+    },
     workspaceName: typeof incoming.workspaceName === 'string' && incoming.workspaceName.trim() ? incoming.workspaceName : 'My Year of Us',
+    ownerDisplayName: typeof incoming.ownerDisplayName === 'string' ? incoming.ownerDisplayName : '',
+    liveCircleIds: strings(incoming.liveCircleIds),
     demoMode: Boolean(incoming.demoMode),
   };
 }

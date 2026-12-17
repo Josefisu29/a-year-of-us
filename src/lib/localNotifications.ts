@@ -3,8 +3,8 @@ export async function showLocalNotification(title: string, body: string, tag: st
   const options: NotificationOptions = {
     body,
     tag,
-    icon: new URL('icon.svg', document.baseURI).toString(),
-    badge: new URL('icon.svg', document.baseURI).toString(),
+    icon: new URL('icon-192.png', document.baseURI).toString(),
+    badge: new URL('icon-192.png', document.baseURI).toString(),
     data: { url: window.location.origin + window.location.pathname },
   };
 
