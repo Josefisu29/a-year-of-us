@@ -1,37 +1,29 @@
-# Sound Studio Implementation Progress & Verification Log
+# A Year of Us — Free-First Sound Studio Implementation Progress
 
-**Current Release:** A Year of Us v3.3.0  
-**Last Verified:** 2026-12-26
+**Version:** 3.4.0  
+**Last Updated:** 2026-12-26
 
 ---
 
-## Stage Status Summary
+## Feature Checklist & Verification Status
 
-| Stage | Scope | Status | Evidence |
+| # | Workstream | Status | Evidence / Notes |
 | :--- | :--- | :--- | :--- |
-| **Stage 1** | Compliant Music Discovery Gateway (`/api/music/*`, YouTube Data API v3 + Apple RSS, rate limiting, caching, validation) | **VERIFIED** | `server/musicDiscoveryService.ts`, `server.ts`, unit + Express route tests in `tests/sound-studio.test.ts` (passing), live curl checks on `/api/health`, `/api/music/status`, `/api/music/validate-export`. |
-| **Stage 2** | Licensed Music Engine (14 studio compositions, 12 moods, Nigerian Vibes, WAV synthesis) & Original SFX Engine (16 SFX, 13 categories) | **VERIFIED** | `src/lib/sound/licensedAudioService.ts`, `originalSoundService.ts`, `audioSynthEngine.ts`, `audioRightsService.ts`, WAV header synthesis tests passing, live browser playback verified. |
-| **Stage 3** | Private Local User Audio (*My Audio*) with magic-byte validation, metadata extraction, delete protection, and rights confirmation | **VERIFIED** | `src/lib/mediaStore.ts` (`hasExpectedAudioSignature`), `src/lib/sound/audioMetadataService.ts`, unit tests passing. |
-| **Stage 4** | Coordinated Single-Instance Audio Player, Favourites & 10 Default Collections, Sound Studio UI, and Visible Official YouTube Preview | **VERIFIED** | `SoundStudio.tsx`, `YouTubePreviewPlayer.tsx`, `SoundPlayerBar.tsx`, `audioPlaybackService.ts`, `audioLibraryService.ts`; verified in headless Chromium at `1440×900` and `390×844` with zero console errors and zero overflow. |
-| **Stage 5** | Wrapped Studio Soundtrack Editor (`05 · Video & Audio`) & Rights-Enforced WebCodecs MP4 Audio Mixing (`07 · MP4`) | **VERIFIED** | `StorySoundtrackPanel.tsx`, `audioExportAdapter.ts`, `Mp4ExportPanel.tsx`, `mp4Renderer.ts`, `WrappedStudio.tsx`; live Sound Studio → Wrapped Studio handoff and rights verification confirmed in browser and unit tests. |
-| **Stage 6** | Automated Tests, Typecheck, Syntax Lint, Security Scan & Documentation | **COMPLETED** | 52/52 automated tests passing (`npm test` + `workspaceAnalytics.test.ts`), `tsc -b && vite build` passing, `npm run lint` passing across 65 TS/TSX files with 0 diagnostics, security scan clean. |
+| 1 | Non-Negotiable Free-First Cost Policy (zero Lyria, zero paid ACE API, zero paid audio APIs) | **VERIFIED** | Removed abandoned `server/lyriaSoundtrackService.ts`; `.env.example` requires zero paid music keys; verified in `tests/free-sound-studio.test.ts`. |
+| 2 | Official YouTube Data API v3 (`YOUTUBE_DATA_API_KEY` primary + `YOUTUBE_API_KEY` legacy fallback) + Apple RSS Charts | **VERIFIED** | Server-side secret only, `regionCode=NG` default, caching, rate limits, honest unconfigured state without fabricated charts. |
+| 3 | Visible Official YouTube IFrame Player (`youtube-nocookie.com`) | **VERIFIED** | Accessible inline inside Discover tab; auto-opens on Preview click; never hidden, never extracts audio. |
+| 4 | Free External ACE-Step 1.5 AI Music Workflow + 10 Storytelling Prompt Templates | **VERIFIED** | `AiMusicImportPanel.tsx` + `aiMusicProvider.ts`; 10 copyable templates, provenance & commercial-terms recording, honest external-generator disclosure, disabled-by-default self-hosted slot. |
+| 5 | Sound Library (14 Licensed Themes + 16 Built-in SFX + 10 Curated Collections + Custom Collections) | **VERIFIED** | Full 5-state lifecycle & Section 9 rights inspection modal; Trim shortcut into Audio Studio; Apply to Wrapped. |
+| 6 | My Audio Private Local Upload + **Extract Audio from My Video** | **VERIFIED** | Local-only file picker (zero YouTube URLs), browser Web Audio + Web Worker WAV path + open-source FFmpeg `/api/audio/extract-from-video` (MP3/WAV/M4A), tested end-to-end with real synthetic MP4 files. |
+| 7 | Browser Audio Studio (Timeline Scrubber, Trim, Start Offset, Volume, Fade-in/out, Web Worker WAV Export) | **VERIFIED** | Non-blocking `wavEncoderWorker.ts`; Save to My Audio, Download WAV, or Apply directly to Wrapped with trim/offset/fade overrides. |
+| 8 | Original Procedural Web Audio SFX Generator (8 Effect Types) | **VERIFIED** | Synthesizes real stereo 44.1 kHz 16-bit PCM WAV across all 8 templates (`Soft Chime`, `Simple Notification Tone`, `Short Whoosh`, `Gentle Transition`, `Celebration Tone`, `Ambient Pad`, `Memory Reveal`, `Simple Cinematic Impact`); Preview, Download WAV, and Save to IndexedDB. |
+| 9 | Section 9 5-State Audio Rights Lifecycle & Server Export Gate | **VERIFIED** | Enforces `pending`, `approved`, `restricted`, `expired`, `revoked` on client (`audioRightsService.ts`) and server (`validateServerAudioExportRequest`); preserves attributions; blocks discovery & revoked/expired tracks. |
+| 10 | Wrapped Studio Soundtrack Panel (`startOffsetSec`, AI/Extracted/Procedural selection & scene cues) | **VERIFIED** | `StorySoundtrackPanel.tsx` + `Mp4ExportPanel.tsx` + `WrappedStudio.tsx` integrated end-to-end. |
 
 ---
 
-## Automated Verification Results
+## Known Boundaries & Honest Disclosures
 
-- **Legacy Core Suite (`tests/run-tests.mjs`):** 31/31 passed.
-- **v3.2 Cloud Sync, Hosting, AI & Security Suite (`tests/v32-features.test.ts`):** 9/9 passed.
-- **v3.3 Sound Studio & Discovery Suite (`tests/sound-studio.test.ts`):** 7/7 passed (parameter validation, honest unconfigured state, embeddable filtering, quota handling, Express rate limiting & export rights rejection, magic-byte validation, WAV synthesis, collections, soundtrack editor, workspace migration).
-- **Workspace Analytics Suite (`src/lib/workspaceAnalytics.test.ts`):** 5/5 passed.
-- **Typecheck & Syntax Lint (`npm run lint`):** 65 TypeScript/TSX files, 0 syntax diagnostics.
-- **Production Build (`npm run build`):** Succeeded cleanly.
-
----
-
-## Optional External Configuration (Not Blocked for Local/Offline Use)
-
-- **`YOUTUBE_API_KEY` (Server Environment):** Currently **NOT CONFIGURED** in the default container environment.
-  - Impact: Live YouTube Data API v3 search and Most Popular Music Videos charts display an honest unconfigured notice (zero fabricated data).
-  - Working without key: Apple Music Public RSS regional charts, direct visible `youtube-nocookie.com` video previews, all 14 licensed studio themes, all 16 original sound effects, private *My Audio* imports, collections, Wrapped soundtrack editing, and MP4 audio mixing.
-  - To enable: Add `YOUTUBE_API_KEY=<your_server_key>` to the server environment (see `API_REFERENCE.md` and `.env.example`).
+- **YouTube Live Data Requires Optional Key:** When `YOUTUBE_DATA_API_KEY` is not set on the server, the YouTube Data API v3 feed honestly reports unconfigured status and never displays fabricated chart rankings. Apple Music Public RSS charts continue to operate without an API key where reachable.
+- **ACE-Step 1.5 Is External:** AI music generation happens externally on ACE Music's free web interface (`https://acemusic.ai`). A Year of Us does not scrape ACE Music or invoke the paid ACE developer API.
+- **MP4 Video Rendering:** True H.264 MP4 rendering depends on browser WebCodecs support (`mp4-muxer`); browsers without WebCodecs H.264 fall back transparently to `.webm` and never mislabel WebM files as `.mp4`.

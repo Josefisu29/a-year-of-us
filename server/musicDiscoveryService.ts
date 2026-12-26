@@ -157,7 +157,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
   private quotaExhaustedUntil = 0;
 
   constructor(options?: { apiKey?: string; fetchImpl?: FetchLike }) {
-    this.getApiKey = () => (options?.apiKey ?? process.env.YOUTUBE_API_KEY ?? '').trim();
+    this.getApiKey = () => (options?.apiKey ?? process.env.YOUTUBE_DATA_API_KEY ?? process.env.YOUTUBE_API_KEY ?? '').trim();
     this.fetchImpl = options?.fetchImpl ?? fetch;
   }
 
@@ -177,7 +177,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       attributionLabel: this.attributionLabel,
       quotaLimited,
       note: !configured
-        ? 'YouTube Data API v3 is not configured on this server. Set YOUTUBE_API_KEY in the server environment to enable official YouTube search and Most Popular Music Videos charts.'
+        ? 'YouTube Data API v3 is not configured on this server. Set YOUTUBE_DATA_API_KEY in the server environment to enable official YouTube search and Most Popular Music Videos charts.'
         : quotaLimited
           ? 'YouTube Data API daily quota was recently reached. Please try again later.'
           : 'Connected via official YouTube Data API v3 (embeddable videos only, category 10 Music).',
@@ -196,7 +196,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       return {
         ok: false,
         status: 503,
-        errorReason: 'YouTube Data API v3 key (YOUTUBE_API_KEY) is not configured on the server.',
+        errorReason: 'YouTube Data API v3 key (YOUTUBE_DATA_API_KEY) is not configured on the server.',
       };
     }
     if (Date.now() < this.quotaExhaustedUntil) {
@@ -312,7 +312,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
         fetchedAt,
         cached: false,
         available: false,
-        unavailableReason: 'YOUTUBE_API_KEY is not configured on the server. Add YOUTUBE_API_KEY in the server environment to load live YouTube Most Popular Music Videos.',
+        unavailableReason: 'YOUTUBE_DATA_API_KEY is not configured on the server. Add YOUTUBE_DATA_API_KEY in the server environment to load live YouTube Most Popular Music Videos.',
         tracks: [],
       };
     }
@@ -375,7 +375,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       return {
         tracks: [],
         available: false,
-        unavailableReason: 'YouTube search requires YOUTUBE_API_KEY configured on the server.',
+        unavailableReason: 'YouTube search requires YOUTUBE_DATA_API_KEY configured on the server.',
       };
     }
 
@@ -418,7 +418,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       return {
         track: null,
         available: false,
-        unavailableReason: 'YOUTUBE_API_KEY is not configured on the server.',
+        unavailableReason: 'YOUTUBE_DATA_API_KEY is not configured on the server.',
       };
     }
     const params = new URLSearchParams({
@@ -581,6 +581,7 @@ export class AppleRssChartProvider implements MusicDiscoveryProvider {
 export function validateServerAudioExportRequest(request: Partial<AudioExportRequest> | null | undefined): AudioExportValidationResult {
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const attributions: string[] = [];
   const verifiedAssetIds: string[] = [];
 
   if (!request || typeof request !== 'object' || !request.mix || typeof request.mix !== 'object') {
@@ -588,6 +589,7 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
       allowed: false,
       reasons: ['Invalid audio export request payload.'],
       warnings,
+      attributions,
       verifiedAssetIds,
     };
   }
@@ -598,8 +600,13 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
 
   if (soundtrack) {
     const src = String(soundtrack.source || '');
-    if (src !== 'licensed-catalogue' && src !== 'user-local') {
+    const allowedSources = ['licensed-catalogue', 'user-local', 'ai-imported', 'extracted-local', 'original-sound'];
+    if (!allowedSources.includes(src)) {
       reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" is a discovery-only source (${src}) and is not licensed for video export.`);
+    }
+    const lifecycle = soundtrack.rights?.lifecycleState;
+    if (lifecycle === 'revoked' || lifecycle === 'expired' || lifecycle === 'restricted' || lifecycle === 'pending') {
+      reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" has licence state "${lifecycle}" and cannot be exported.`);
     }
     if (!soundtrack.rights?.audiovisualSync) {
       reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" does not grant audiovisual synchronisation rights.`);
@@ -623,8 +630,13 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
     if (soundtrack.trimEndSec > 0 && soundtrack.trimStartSec >= soundtrack.trimEndSec) {
       reasons.push('Soundtrack trim start must be earlier than trim end.');
     }
-    if (src === 'user-local') {
-      warnings.push('User-imported audio relies on your personal rights confirmation and does not guarantee third-party copyright clearance.');
+    if (src === 'user-local' || src === 'extracted-local') {
+      warnings.push('User-imported or video-extracted audio relies on your personal rights confirmation and does not prove copyright ownership.');
+    } else if (src === 'ai-imported') {
+      warnings.push('Imported AI-generated audio follows provider terms and does not guarantee copyright ownership or exclusivity.');
+    }
+    if (soundtrack.rights?.attributionRequired && soundtrack.rights.attributionText) {
+      attributions.push(soundtrack.rights.attributionText);
     }
     if (reasons.length === 0) {
       verifiedAssetIds.push(soundtrack.trackId);
@@ -644,6 +656,9 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
       if (!cue.rights?.audiovisualSync || !cue.rights?.userGeneratedExport) {
         reasons.push(`Sound effect "${cue.soundEffectId}" is not permitted for audiovisual export.`);
       } else {
+        if (cue.rights.attributionRequired && cue.rights.attributionText) {
+          attributions.push(cue.rights.attributionText);
+        }
         verifiedAssetIds.push(cue.soundEffectId);
       }
     }
@@ -653,6 +668,7 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
     allowed: reasons.length === 0,
     reasons,
     warnings,
+    attributions: Array.from(new Set(attributions)),
     verifiedAssetIds: Array.from(new Set(verifiedAssetIds)),
   };
 }

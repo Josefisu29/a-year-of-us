@@ -71,7 +71,12 @@ export default function StorySoundtrackPanel({
   );
 
   const confirmedUserAudio = useMemo(
-    () => userAudioAssets.filter(a => a.userRightsConfirmed),
+    () => userAudioAssets.filter(a => a.userRightsConfirmed || a.source === 'original-sound'),
+    [userAudioAssets]
+  );
+
+  const savedProceduralSfx = useMemo(
+    () => userAudioAssets.filter(a => a.source === 'original-sound'),
     [userAudioAssets]
   );
 
@@ -233,18 +238,18 @@ export default function StorySoundtrackPanel({
           </label>
 
           <label>
-            Or select from rights-confirmed My Audio ({confirmedUserAudio.length})
+            Or select from rights-confirmed My Audio / AI / Extracted ({confirmedUserAudio.length})
             <select
-              value={st?.source === 'user-local' ? st.trackId : ''}
+              value={st && st.source !== 'licensed-catalogue' ? st.trackId : ''}
               onChange={e => { if (e.target.value) selectUserAudio(e.target.value); }}
               disabled={confirmedUserAudio.length === 0}
             >
               <option value="">
-                {confirmedUserAudio.length ? 'Choose your confirmed local audio…' : 'Import & confirm audio in Sound Studio first'}
+                {confirmedUserAudio.length ? 'Choose your local, AI, or extracted audio…' : 'Import & confirm audio in Sound Studio first'}
               </option>
               {confirmedUserAudio.map(a => (
                 <option key={a.id} value={a.id}>
-                  {a.title} ({formatDurationTime(a.durationSec)})
+                  {a.title} · {a.originLabel || 'Personal Audio'} ({formatDurationTime(a.durationSec)})
                 </option>
               ))}
             </select>
@@ -260,13 +265,24 @@ export default function StorySoundtrackPanel({
               <span className="eyebrow-small">ACTIVE STORY SOUNDTRACK</span>
               <h4>{st.title}</h4>
               <p className="sound-meta-line">
-                {st.artist} · {st.source === 'licensed-catalogue' ? 'Licensed Studio Original' : 'Personal Local Audio'} ·{' '}
+                {st.artist} ·{' '}
+                {st.source === 'licensed-catalogue'
+                  ? 'Licensed Studio Original'
+                  : st.source === 'ai-imported'
+                    ? 'ACE-Step AI Import'
+                    : st.source === 'extracted-local'
+                      ? 'Extracted Local Video Audio'
+                      : st.source === 'original-sound'
+                        ? 'Procedural Audio'
+                        : 'Personal Local Audio'}{' '}
+                ·{' '}
                 <span className="sound-time-num">
                   {st.trimStartSec.toFixed(1)}s – {st.trimEndSec.toFixed(1)}s
+                  {st.startOffsetSec ? ` · offset +${st.startOffsetSec.toFixed(1)}s` : ''}
                 </span>
               </p>
               <p className="sound-rights-line">
-                <ShieldCheck size={13} /> {st.rightsVerified ? 'Verified for Wrapped preview & MP4 video export' : 'Requires rights confirmation before export'}
+                <ShieldCheck size={13} /> {st.rightsVerified ? 'Verified for Wrapped preview & video export' : 'Requires rights confirmation before export'}
               </p>
             </div>
             <div className="story-active-actions">
@@ -313,6 +329,19 @@ export default function StorySoundtrackPanel({
                 onChange={e => updateSoundtrack({ trimEndSec: Number(e.target.value) })}
               />
               <small className="sound-time-num">{st.trimEndSec.toFixed(1)}s</small>
+            </label>
+
+            <label>
+              <span>Story start offset</span>
+              <input
+                type="range"
+                min={0}
+                max={20}
+                step={0.5}
+                value={st.startOffsetSec || 0}
+                onChange={e => updateSoundtrack({ startOffsetSec: Number(e.target.value) })}
+              />
+              <small className="sound-time-num">+{(st.startOffsetSec || 0).toFixed(1)}s</small>
             </label>
 
             <label>
@@ -430,6 +459,9 @@ export default function StorySoundtrackPanel({
           {scenes.filter(s => !s.hidden).map((scene, idx) => {
             const currentSfxId = scene.soundEffectId || st?.sceneCues?.find(c => c.sceneId === scene.id)?.soundEffectId || '';
             const currentSfx = currentSfxId ? getSoundEffectById(currentSfxId) : undefined;
+            const currentCustomSfx = !currentSfx && currentSfxId
+              ? savedProceduralSfx.find(a => a.id === currentSfxId)
+              : undefined;
             return (
               <div key={scene.id} className="story-scene-sfx-row">
                 <div className="story-scene-sfx-label">
@@ -446,18 +478,32 @@ export default function StorySoundtrackPanel({
                     aria-label={`Sound effect for scene ${scene.title}`}
                   >
                     <option value="">No sound effect</option>
-                    {ORIGINAL_SOUND_EFFECTS.map(sfx => (
-                      <option key={sfx.id} value={sfx.id}>
-                        {sfx.title} ({sfx.categoryLabel} · {sfx.durationSec.toFixed(1)}s)
-                      </option>
-                    ))}
+                    <optgroup label="Built-in Original Sound Effects">
+                      {ORIGINAL_SOUND_EFFECTS.map(sfx => (
+                        <option key={sfx.id} value={sfx.id}>
+                          {sfx.title} ({sfx.categoryLabel} · {sfx.durationSec.toFixed(1)}s)
+                        </option>
+                      ))}
+                    </optgroup>
+                    {savedProceduralSfx.length > 0 && (
+                      <optgroup label="My Procedural Sound Effects">
+                        {savedProceduralSfx.map(sfx => (
+                          <option key={sfx.id} value={sfx.id}>
+                            {sfx.title} (Procedural · {sfx.durationSec.toFixed(1)}s)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
-                  {currentSfx && (
+                  {(currentSfx || currentCustomSfx) && (
                     <button
                       type="button"
                       className="sound-icon-btn"
-                      onClick={() => void audioPlaybackService.playItem(sfxToPlayable(currentSfx))}
-                      aria-label={`Preview ${currentSfx.title}`}
+                      onClick={() => {
+                        if (currentSfx) void audioPlaybackService.playItem(sfxToPlayable(currentSfx));
+                        else if (currentCustomSfx) void audioPlaybackService.playItem(userAudioToPlayable(currentCustomSfx));
+                      }}
+                      aria-label={`Preview ${(currentSfx || currentCustomSfx)!.title}`}
                       title="Preview sound effect"
                     >
                       <Play size={14} />

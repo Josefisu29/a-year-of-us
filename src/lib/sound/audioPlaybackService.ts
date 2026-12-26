@@ -59,15 +59,23 @@ export function sfxToPlayable(sfx: SoundEffect): PlayableAudioItem {
 }
 
 export function userAudioToPlayable(asset: AudioAsset): PlayableAudioItem {
+  const origin = asset.originLabel || (asset.source === 'ai-imported'
+    ? 'ACE-Step AI Import'
+    : asset.source === 'extracted-local'
+      ? 'Extracted Video Audio'
+      : asset.source === 'original-sound'
+        ? 'Procedural Sound Effect'
+        : 'My Audio');
+  const canUse = asset.userRightsConfirmed || asset.source === 'original-sound';
   return {
     id: asset.id,
     title: asset.title,
     artist: asset.artist,
-    source: 'user-local',
+    source: asset.source,
     durationSec: asset.durationSec,
-    subtitle: asset.userRightsConfirmed ? 'My Audio · Rights Confirmed' : 'My Audio · Local Preview',
+    subtitle: canUse ? `${origin} · Ready for Wrapped` : `${origin} · Local Preview`,
     mediaBlobId: asset.mediaBlobId,
-    canUseInWrapped: asset.userRightsConfirmed,
+    canUseInWrapped: canUse,
   };
 }
 

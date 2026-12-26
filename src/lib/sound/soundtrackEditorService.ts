@@ -21,6 +21,7 @@ export function createSoundtrackFromLicensedTrack(
     durationSec: duration,
     trimStartSec: 0,
     trimEndSec: duration,
+    startOffsetSec: existing?.startOffsetSec ?? 0,
     volume: existing?.volume ?? 0.68,
     fadeInSec: existing?.fadeInSec ?? 1.2,
     fadeOutSec: existing?.fadeOutSec ?? 1.8,
@@ -31,6 +32,7 @@ export function createSoundtrackFromLicensedTrack(
     musicDuckingVolume: existing?.musicDuckingVolume ?? 0.28,
     sceneCues: existing?.sceneCues || [],
     licenceSummary: track.licence.summary,
+    attributionText: track.licence.rights.attributionText,
     rightsVerified: true,
   };
 }
@@ -47,7 +49,7 @@ export function createSoundtrackFromUserAudio(
   const duration = Math.max(1, asset.durationSec || 20);
   return {
     trackId: asset.id,
-    source: 'user-local',
+    source: asset.source,
     title: asset.title,
     artist: asset.artist,
     mood: mood || existing?.mood,
@@ -55,6 +57,7 @@ export function createSoundtrackFromUserAudio(
     durationSec: duration,
     trimStartSec: 0,
     trimEndSec: duration,
+    startOffsetSec: existing?.startOffsetSec ?? 0,
     volume: existing?.volume ?? 0.72,
     fadeInSec: existing?.fadeInSec ?? 1.0,
     fadeOutSec: existing?.fadeOutSec ?? 1.5,
@@ -65,7 +68,8 @@ export function createSoundtrackFromUserAudio(
     musicDuckingVolume: existing?.musicDuckingVolume ?? 0.28,
     sceneCues: existing?.sceneCues || [],
     licenceSummary: asset.licence.summary,
-    rightsVerified: asset.userRightsConfirmed,
+    attributionText: asset.licence.rights.attributionText,
+    rightsVerified: asset.userRightsConfirmed || asset.source === 'original-sound',
   };
 }
 
@@ -77,6 +81,7 @@ export function clampSoundtrackPatch(
   const maxDur = Math.max(1, next.durationSec || 20);
   next.trimStartSec = Math.max(0, Math.min(maxDur - 0.5, Number(next.trimStartSec) || 0));
   next.trimEndSec = Math.max(next.trimStartSec + 0.5, Math.min(maxDur, Number(next.trimEndSec) || maxDur));
+  next.startOffsetSec = Math.max(0, Math.min(60, Number(next.startOffsetSec) || 0));
   next.volume = Math.max(0, Math.min(1, Number(next.volume)));
   next.narrationVolume = Math.max(0, Math.min(1, Number(next.narrationVolume)));
   next.musicDuckingVolume = Math.max(0, Math.min(1, Number(next.musicDuckingVolume)));

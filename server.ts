@@ -8,6 +8,10 @@ import {
   isValidYouTubeVideoId,
   validateServerAudioExportRequest,
 } from './server/musicDiscoveryService.ts';
+import {
+  FfmpegAudioExtractor,
+  type ExtractAudioFormat,
+} from './server/ffmpegAudioExtractor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,7 +19,11 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-export function createApiApp(store = new HostedStore(), musicService = new MusicDiscoveryService()) {
+export function createApiApp(
+  store = new HostedStore(),
+  musicService = new MusicDiscoveryService(),
+  ffmpegExtractor = new FfmpegAudioExtractor()
+) {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -60,7 +68,7 @@ export function createApiApp(store = new HostedStore(), musicService = new Music
     await store.init();
     res.json({
       ok: true,
-      version: '3.3.0',
+      version: '3.4.0',
       ai: {
         configured: defaultAiStoryProvider.isConfigured(),
         provider: defaultAiStoryProvider.name,
@@ -71,6 +79,8 @@ export function createApiApp(store = new HostedStore(), musicService = new Music
       music: {
         youtubeConfigured: musicService.youtubeProvider.isConfigured(),
         defaultRegion: 'NG',
+        freeFirstMode: true,
+        ffmpegExtractionAvailable: (await ffmpegExtractor.getStatus()).available,
       },
       hosting: {
         guestHostingAvailable: true,
@@ -553,6 +563,69 @@ export function createApiApp(store = new HostedStore(), musicService = new Music
     const verdict = validateServerAudioExportRequest(req.body);
     res.status(verdict.allowed ? 200 : 403).json(verdict);
   });
+
+  // ---------------------------------------------------------------------------
+  // Free-First Local Video Audio Extraction (Open-Source FFmpeg; User Files Only)
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/audio/extract/status', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await ffmpegExtractor.getStatus());
+  });
+
+  app.post(
+    '/api/audio/extract-from-video',
+    express.raw({ type: '*/*', limit: '62mb' }),
+    async (req: Request, res: Response) => {
+      const verdict = ffmpegExtractor.rateLimiter.check(getClientIp(req));
+      res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+      if (!verdict.allowed) {
+        res.setHeader('Retry-After', String(verdict.retryAfterSec));
+        res.status(429).json({
+          error: `Audio extraction rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+        });
+        return;
+      }
+
+      const rightsConfirmed = String(req.headers['x-rights-confirmed'] || '').toLowerCase() === 'true';
+      const rawName = String(req.headers['x-video-name'] || 'local-video.mp4');
+      let fileName = 'local-video.mp4';
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+      const mimeType = String(req.headers['x-video-mime'] || req.headers['content-type'] || 'video/mp4');
+      const fmtRaw = String(req.headers['x-output-format'] || 'mp3').toLowerCase();
+      const outputFormat: ExtractAudioFormat = fmtRaw === 'wav' || fmtRaw === 'm4a' ? fmtRaw : 'mp3';
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+
+      try {
+        const extracted = await ffmpegExtractor.extractAudioFromVideo({
+          buffer,
+          fileName,
+          mimeType,
+          outputFormat,
+          rightsConfirmed,
+        });
+        res.setHeader('Content-Type', extracted.mimeType);
+        res.setHeader('Content-Length', String(extracted.buffer.length));
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Extracted-Duration', String(extracted.durationSec));
+        res.setHeader('X-Extracted-Sample-Rate', String(extracted.sampleRate));
+        res.setHeader('X-Extracted-Channels', String(extracted.channels));
+        res.setHeader('X-Extracted-Filename', encodeURIComponent(extracted.outputFileName));
+        res.send(extracted.buffer);
+      } catch (error) {
+        const statusCode = (error as { statusCode?: number })?.statusCode || 422;
+        const code = (error as { code?: string })?.code || 'EXTRACTION_FAILED';
+        res.status(statusCode).json({
+          error: error instanceof Error ? error.message : 'Could not extract audio from video.',
+          code,
+        });
+      }
+    }
+  );
 
   return app;
 }

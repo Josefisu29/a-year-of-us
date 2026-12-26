@@ -32,9 +32,21 @@ export type AudioSourceKind =
   | 'public-chart-discovery'
   | 'licensed-catalogue'
   | 'original-sound'
-  | 'user-local';
+  | 'user-local'
+  | 'ai-imported'
+  | 'extracted-local';
 
 export type VerificationStatus = 'verified' | 'pending' | 'user-declared' | 'unlicensed-discovery';
+
+export type LicenceLifecycleState = 'pending' | 'approved' | 'restricted' | 'expired' | 'revoked';
+
+export type AudioAssetType =
+  | 'music'
+  | 'sound-effect'
+  | 'ai-generated'
+  | 'user-audio'
+  | 'extracted-audio'
+  | 'discovery-preview';
 
 export interface MusicArtist {
   id: string;
@@ -56,19 +68,31 @@ export interface AudioRights {
   download: boolean;
   socialSharing: boolean;
   userGeneratedExport: boolean;
+  commercialUse?: boolean;
+  modificationPermitted?: boolean;
+  inAppDistribution?: boolean;
+  offlineUse?: boolean;
   attributionRequired: boolean;
   attributionText?: string;
   commercialRestrictions: string;
   explicitContent: boolean;
   verificationStatus: VerificationStatus;
+  lifecycleState?: LicenceLifecycleState;
 }
 
 export interface AudioLicence {
   licenceId: string;
+  licenceName?: string;
+  licenceUrl?: string;
   provider: string;
+  sourceUrl?: string;
+  assetType?: AudioAssetType;
   reference: string;
   permittedTerritories: string[]; // ['GLOBAL'] or ISO-3166 codes
+  validFrom?: string;
   expiresAt?: string; // ISO date or undefined for perpetual
+  generationModel?: string;
+  generationDate?: string;
   summary: string;
   rights: AudioRights;
 }
@@ -139,7 +163,13 @@ export interface AudioAsset {
   sampleRate?: number;
   channels?: number;
   createdAt: string;
-  source: 'user-local';
+  source: 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+  originLabel?: string;
+  generationModel?: string;
+  generationDate?: string;
+  generationProvider?: string;
+  generationTermsUrl?: string;
+  commercialAuthorised?: boolean;
   privateLocalOnly: boolean;
   userRightsConfirmed: boolean;
   userRightsConfirmedAt?: string;
@@ -180,7 +210,7 @@ export interface SceneSoundCue {
 
 export interface SoundtrackSelection {
   trackId: string;
-  source: 'licensed-catalogue' | 'user-local';
+  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
   title: string;
   artist: string;
   mood?: StoryMood;
@@ -189,6 +219,7 @@ export interface SoundtrackSelection {
   durationSec: number;
   trimStartSec: number;
   trimEndSec: number;
+  startOffsetSec?: number;
   volume: number; // 0..1
   fadeInSec: number;
   fadeOutSec: number;
@@ -199,6 +230,7 @@ export interface SoundtrackSelection {
   musicDuckingVolume: number; // 0..1 when narration is active
   sceneCues: SceneSoundCue[];
   licenceSummary: string;
+  attributionText?: string;
   rightsVerified: boolean;
 }
 
@@ -208,10 +240,11 @@ export interface AudioMixConfiguration {
   channels: 2;
   soundtrack?: {
     trackId: string;
-    source: 'licensed-catalogue' | 'user-local';
+    source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
     title: string;
     trimStartSec: number;
     trimEndSec: number;
+    startOffsetSec?: number;
     volume: number;
     fadeInSec: number;
     fadeOutSec: number;
@@ -248,6 +281,7 @@ export interface AudioExportValidationResult {
   allowed: boolean;
   reasons: string[];
   warnings: string[];
+  attributions?: string[];
   verifiedAssetIds: string[];
 }
 
@@ -275,4 +309,15 @@ export interface SupportedMusicRegion {
   name: string;
   appleStorefront: string;
   group: 'Africa' | 'Europe' | 'Americas' | 'Asia-Pacific & Middle East';
+}
+
+export interface PendingSoundtrackApply {
+  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+  id: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  startOffsetSec?: number;
+  volume?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
 }

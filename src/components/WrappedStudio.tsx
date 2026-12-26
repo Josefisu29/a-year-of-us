@@ -8,7 +8,7 @@ import {
 import type {
   HostedLinkEntry, MediaAsset, Person, StorageMode, SyncConflictEntry, WrappedProject, WrappedScene
 } from '../data/seed';
-import type { SoundStudioState } from '../types/soundStudio';
+import type { PendingSoundtrackApply, SoundStudioState } from '../types/soundStudio';
 import { WRAPPED_TEMPLATES, getWrappedPalette, getWrappedTemplate, type WrappedTemplate } from '../data/wrappedTemplates';
 import { saveMediaBlob, getMediaBlob, readFileAsDataUrl, stripJpegMetadata, hasExpectedMediaSignature } from '../lib/mediaStore';
 import { buildFragmentLink, type PublicWrappedPayload } from '../lib/sharing';
@@ -17,7 +17,7 @@ import { buildDefaultScenes } from '../lib/sceneHistory';
 import { deriveProjectSyncState, formatSyncStateLabel } from '../lib/storageProvider';
 import { buildHostedLinkUrl, publishHostedExperience } from '../lib/hostedLinksClient';
 import { getLicensedTrackById } from '../lib/sound/licensedAudioService';
-import { createSoundtrackFromLicensedTrack, createSoundtrackFromUserAudio } from '../lib/sound/soundtrackEditorService';
+import { clampSoundtrackPatch, createSoundtrackFromLicensedTrack, createSoundtrackFromUserAudio } from '../lib/sound/soundtrackEditorService';
 import { MediaPreview } from './MediaPreview';
 import SceneEditorWorkspace from './SceneEditorWorkspace';
 import VideoEditorStudio from './VideoEditorStudio';
@@ -40,7 +40,7 @@ type Props = {
   hostedLinks?: HostedLinkEntry[];
   syncConflicts?: SyncConflictEntry[];
   soundStudio?: SoundStudioState;
-  pendingSoundtrack?: { source: 'licensed-catalogue' | 'user-local'; id: string } | null;
+  pendingSoundtrack?: PendingSoundtrackApply | null;
   onConsumePendingSoundtrack?: () => void;
   onOpenSoundStudio?: () => void;
   onProjectsChange: (projects: WrappedProject[]) => void;
@@ -225,6 +225,23 @@ export default function WrappedStudio({
         const asset = userAudioAssets.find(a => a.id === pendingSoundtrack.id);
         if (!asset) throw new Error('Selected personal audio file could not be found.');
         selection = createSoundtrackFromUserAudio(asset, baseProject.soundtrack);
+      }
+      if (
+        pendingSoundtrack.trimStartSec !== undefined ||
+        pendingSoundtrack.trimEndSec !== undefined ||
+        pendingSoundtrack.startOffsetSec !== undefined ||
+        pendingSoundtrack.volume !== undefined ||
+        pendingSoundtrack.fadeInSec !== undefined ||
+        pendingSoundtrack.fadeOutSec !== undefined
+      ) {
+        selection = clampSoundtrackPatch(selection, {
+          trimStartSec: pendingSoundtrack.trimStartSec ?? selection.trimStartSec,
+          trimEndSec: pendingSoundtrack.trimEndSec ?? selection.trimEndSec,
+          startOffsetSec: pendingSoundtrack.startOffsetSec ?? selection.startOffsetSec,
+          volume: pendingSoundtrack.volume ?? selection.volume,
+          fadeInSec: pendingSoundtrack.fadeInSec ?? selection.fadeInSec,
+          fadeOutSec: pendingSoundtrack.fadeOutSec ?? selection.fadeOutSec,
+        });
       }
       const updated = { ...baseProject, soundtrack: selection, updatedAt: nowIso() };
       setActiveProject(updated);

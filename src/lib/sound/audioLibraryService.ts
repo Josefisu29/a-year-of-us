@@ -2,6 +2,9 @@ import type { AudioAsset, AudioCollection, SoundStudioState } from '../../types/
 import type { WrappedProject } from '../../data/seed';
 import { deleteMediaBlob, saveMediaBlob } from '../mediaStore';
 import { buildUserAudioLicence, createUserAudioAssetRecord, extractAudioMetadata, validateAudioUpload } from './audioMetadataService';
+import { createAiImportedAudioAsset } from './aiMusicProvider';
+import { createExtractedAudioAsset } from './localVideoAudioExtractor';
+import { buildProceduralSfxBlob, createProceduralSfxAudioAsset, type ProceduralSfxConfig } from './proceduralSfxGenerator';
 
 const DEFAULT_COLLECTION_SPECS: Array<{ id: string; name: string; description: string; starterItems: string[] }> = [
   { id: 'col-favourites', name: 'My Favourite Sounds', description: 'Quick access to your starred tracks and effects.', starterItems: [] },
@@ -111,7 +114,17 @@ export function updateUserAudioRights(state: SoundStudioState, assetId: string, 
         ...asset,
         userRightsConfirmed: confirmed,
         userRightsConfirmedAt: confirmed ? now : undefined,
-        licence: buildUserAudioLicence(asset.id, asset.title, confirmed),
+        licence: {
+          ...(asset.licence || buildUserAudioLicence(asset.id, asset.title, confirmed)),
+          rights: {
+            ...(asset.licence || buildUserAudioLicence(asset.id, asset.title, confirmed)).rights,
+            audiovisualSync: confirmed,
+            socialSharing: confirmed,
+            userGeneratedExport: confirmed,
+            verificationStatus: confirmed ? 'user-declared' : 'pending',
+            lifecycleState: confirmed ? 'approved' : 'pending',
+          },
+        },
       };
     }),
   };
@@ -146,6 +159,119 @@ export async function importUserAudioFile(params: {
     channels: meta.channels,
     userRightsConfirmed: params.userRightsConfirmed,
     notes: params.notes,
+  });
+}
+
+export async function importAiGeneratedAudioFile(params: {
+  file: File;
+  title?: string;
+  generationModel?: string;
+  generationDate?: string;
+  generationProvider?: string;
+  generationTermsUrl?: string;
+  commercialAuthorised: boolean;
+  userRightsConfirmed: boolean;
+  notes?: string;
+}): Promise<AudioAsset> {
+  const check = await validateAudioUpload(params.file);
+  if (!check.valid) {
+    throw new Error(check.error || 'Could not validate this AI-generated audio file.');
+  }
+  const meta = await extractAudioMetadata(params.file);
+  const id = `aiaudio-${crypto.randomUUID().slice(0, 10)}`;
+  const mediaBlobId = `soundblob-${id}`;
+  await saveMediaBlob(mediaBlobId, params.file);
+
+  return createAiImportedAudioAsset({
+    id,
+    mediaBlobId,
+    fileName: params.file.name,
+    title: params.title,
+    mimeType: check.mimeType,
+    sizeBytes: params.file.size,
+    durationSec: meta.durationSec,
+    sampleRate: meta.sampleRate,
+    channels: meta.channels,
+    generationModel: params.generationModel,
+    generationDate: params.generationDate,
+    generationProvider: params.generationProvider,
+    generationTermsUrl: params.generationTermsUrl,
+    commercialAuthorised: params.commercialAuthorised,
+    userRightsConfirmed: params.userRightsConfirmed,
+    notes: params.notes,
+  });
+}
+
+export async function saveExtractedVideoAudio(params: {
+  blob: Blob;
+  sourceVideoName: string;
+  outputFileName: string;
+  mimeType: string;
+  durationSec: number;
+  sampleRate?: number;
+  channels?: number;
+  engineUsed: 'browser-web-audio-worker' | 'local-ffmpeg';
+  userRightsConfirmed: boolean;
+}): Promise<AudioAsset> {
+  const id = `extaudio-${crypto.randomUUID().slice(0, 10)}`;
+  const mediaBlobId = `soundblob-${id}`;
+  await saveMediaBlob(mediaBlobId, params.blob);
+
+  return createExtractedAudioAsset({
+    id,
+    mediaBlobId,
+    sourceVideoName: params.sourceVideoName,
+    outputFileName: params.outputFileName,
+    mimeType: params.mimeType,
+    sizeBytes: params.blob.size,
+    durationSec: params.durationSec,
+    sampleRate: params.sampleRate,
+    channels: params.channels,
+    engineUsed: params.engineUsed,
+    userRightsConfirmed: params.userRightsConfirmed,
+  });
+}
+
+export async function saveProceduralSfxAsset(config: ProceduralSfxConfig): Promise<AudioAsset> {
+  const { blob, durationSec } = buildProceduralSfxBlob(config);
+  const id = `procsfx-${crypto.randomUUID().slice(0, 10)}`;
+  const mediaBlobId = `soundblob-${id}`;
+  await saveMediaBlob(mediaBlobId, blob);
+
+  return createProceduralSfxAudioAsset({
+    id,
+    mediaBlobId,
+    config: { ...config, durationSec },
+    sizeBytes: blob.size,
+  });
+}
+
+export async function saveTrimmedAudioAsset(params: {
+  blob: Blob;
+  title: string;
+  sourceLabel: string;
+  durationSec: number;
+  sampleRate?: number;
+  channels?: number;
+  userRightsConfirmed: boolean;
+}): Promise<AudioAsset> {
+  const id = `edited-${crypto.randomUUID().slice(0, 10)}`;
+  const mediaBlobId = `soundblob-${id}`;
+  await saveMediaBlob(mediaBlobId, params.blob);
+  const safeSlug = params.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 50) || 'edited-audio';
+  return createUserAudioAssetRecord({
+    id,
+    mediaBlobId,
+    fileName: `${safeSlug}.wav`,
+    title: params.title,
+    artist: `Audio Studio Edit · ${params.sourceLabel}`,
+    mimeType: 'audio/wav',
+    sizeBytes: params.blob.size,
+    durationSec: params.durationSec,
+    sampleRate: params.sampleRate ?? 44100,
+    channels: params.channels ?? 2,
+    userRightsConfirmed: params.userRightsConfirmed,
+    notes: `Trimmed & exported in A Year of Us Audio Studio (${params.sourceLabel})`,
   });
 }
 

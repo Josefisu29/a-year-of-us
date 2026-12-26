@@ -55,6 +55,7 @@ import QrCodeModal from './components/QrCodeModal';
 import SoundStudio from './components/SoundStudio';
 import SoundPlayerBar from './components/SoundPlayerBar';
 import { getLicensedTrackById } from './lib/sound/licensedAudioService';
+import type { PendingSoundtrackApply } from './types/soundStudio';
 
 type Page = 'home' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
@@ -340,7 +341,7 @@ function WorkspaceApp({
   const [passConfirm, setPassConfirm] = useState('');
   const [passError, setPassError] = useState('');
   const [passBusy, setPassBusy] = useState(false);
-  const [pendingSoundtrack, setPendingSoundtrack] = useState<{ source: 'licensed-catalogue' | 'user-local'; id: string } | null>(null);
+  const [pendingSoundtrack, setPendingSoundtrack] = useState<PendingSoundtrackApply | null>(null);
 
   const photoRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -2574,7 +2575,11 @@ function WorkspaceApp({
       <SoundPlayerBar
         onApplyToWrapped={itemId => {
           const isLic = Boolean(getLicensedTrackById(itemId));
-          setPendingSoundtrack({ source: isLic ? 'licensed-catalogue' : 'user-local', id: itemId });
+          const localAsset = !isLic ? data.soundStudio?.userAudioAssets.find(a => a.id === itemId) : undefined;
+          setPendingSoundtrack({
+            source: isLic ? 'licensed-catalogue' : (localAsset?.source || 'user-local'),
+            id: itemId,
+          });
           setNav('wrapped');
         }}
       />

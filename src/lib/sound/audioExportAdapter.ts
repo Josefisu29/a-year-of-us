@@ -27,6 +27,7 @@ export function buildAudioExportRequest(params: {
   const regionCode = (params.regionCode || 'NG').toUpperCase();
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const attributions: string[] = [];
   const verifiedAssetIds: string[] = [];
 
   const mix: AudioMixConfiguration = {
@@ -47,12 +48,14 @@ export function buildAudioExportRequest(params: {
         const exportCheck = checkAudioRights(track, 'userGeneratedExport', { regionCode });
         if (!syncCheck.allowed) reasons.push(syncCheck.reason || 'Track cannot be synced.');
         if (!exportCheck.allowed) reasons.push(exportCheck.reason || 'Track cannot be exported.');
+        if (exportCheck.attributionNotice) attributions.push(exportCheck.attributionNotice);
         mix.soundtrack = {
           trackId: track.id,
           source: 'licensed-catalogue',
           title: track.title,
           trimStartSec: st.trimStartSec,
           trimEndSec: st.trimEndSec,
+          startOffsetSec: st.startOffsetSec || 0,
           volume: st.volume,
           fadeInSec: st.fadeInSec,
           fadeOutSec: st.fadeOutSec,
@@ -64,26 +67,34 @@ export function buildAudioExportRequest(params: {
         };
         if (syncCheck.allowed && exportCheck.allowed) verifiedAssetIds.push(track.id);
       }
-    } else if (st.source === 'user-local') {
+    } else if (
+      st.source === 'user-local' ||
+      st.source === 'ai-imported' ||
+      st.source === 'extracted-local' ||
+      st.source === 'original-sound'
+    ) {
       const asset = params.userAudioAssets.find(a => a.id === st.trackId);
       if (!asset) {
-        reasons.push(`Selected personal audio "${st.title}" is missing from My Audio.`);
+        reasons.push(`Selected local audio "${st.title}" is missing from your local audio library.`);
       } else {
         const check = checkAudioRights(asset, 'userGeneratedExport', { regionCode });
-        if (!check.allowed) reasons.push(check.reason || 'User rights confirmation required before export.');
+        if (!check.allowed) reasons.push(check.reason || 'Rights confirmation required before export.');
         if (check.disclaimer) warnings.push(check.disclaimer);
+        if (check.attributionNotice) attributions.push(check.attributionNotice);
         mix.soundtrack = {
           trackId: asset.id,
-          source: 'user-local',
+          source: asset.source,
           title: asset.title,
           trimStartSec: st.trimStartSec,
           trimEndSec: st.trimEndSec,
+          startOffsetSec: st.startOffsetSec || 0,
           volume: st.volume,
           fadeInSec: st.fadeInSec,
           fadeOutSec: st.fadeOutSec,
           loop: st.loop,
           rights: asset.licence.rights,
           licenceId: asset.licence.licenceId,
+          licenceExpiresAt: asset.licence.expiresAt,
           permittedTerritories: asset.licence.permittedTerritories,
         };
         if (check.allowed) verifiedAssetIds.push(asset.id);
@@ -149,6 +160,7 @@ export function buildAudioExportRequest(params: {
       allowed: reasons.length === 0,
       reasons,
       warnings,
+      attributions: Array.from(new Set(attributions)),
       verifiedAssetIds: Array.from(new Set(verifiedAssetIds)),
     },
   };
@@ -185,7 +197,12 @@ async function loadSoundtrackBlob(project: WrappedProject, userAudioAssets: Audi
         return getSynthesizedAudioBlob(preset);
       }
     }
-    if (st.source === 'user-local') {
+    if (
+      st.source === 'user-local' ||
+      st.source === 'ai-imported' ||
+      st.source === 'extracted-local' ||
+      st.source === 'original-sound'
+    ) {
       const asset = userAudioAssets.find(a => a.id === st.trackId);
       const blobId = st.mediaBlobId || asset?.mediaBlobId;
       if (blobId) return await getMediaBlob(blobId);
@@ -248,22 +265,23 @@ export async function renderVerifiedAudioMixBuffer(params: {
       const fadeIn = Math.max(0, Math.min(totalDurationSec / 2, st?.fadeInSec ?? legacy?.fadeInSec ?? 0));
       const fadeOut = Math.max(0, Math.min(totalDurationSec / 2, st?.fadeOutSec ?? legacy?.fadeOutSec ?? 0));
 
+      const startOffsetSec = Math.max(0, Math.min(totalDurationSec - 0.5, st?.startOffsetSec || 0));
       const gain = offline.createGain();
       const clampedVol = Math.max(0.001, Math.min(1, baseVol));
       if (fadeIn > 0) {
-        gain.gain.setValueAtTime(0.0001, 0);
-        gain.gain.linearRampToValueAtTime(clampedVol, fadeIn);
+        gain.gain.setValueAtTime(0.0001, startOffsetSec);
+        gain.gain.linearRampToValueAtTime(clampedVol, Math.min(totalDurationSec, startOffsetSec + fadeIn));
       } else {
-        gain.gain.setValueAtTime(clampedVol, 0);
+        gain.gain.setValueAtTime(clampedVol, startOffsetSec);
       }
       if (fadeOut > 0) {
-        const fadeStart = Math.max(fadeIn, totalDurationSec - fadeOut);
+        const fadeStart = Math.max(startOffsetSec + fadeIn, totalDurationSec - fadeOut);
         gain.gain.setValueAtTime(clampedVol, fadeStart);
         gain.gain.linearRampToValueAtTime(0.0001, totalDurationSec);
       }
       gain.connect(offline.destination);
 
-      let offset = 0;
+      let offset = startOffsetSec;
       while (offset < totalDurationSec) {
         const src = offline.createBufferSource();
         src.buffer = decoded;

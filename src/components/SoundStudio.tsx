@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, CheckCircle2, Compass, Disc3, ExternalLink, FolderHeart, FolderPlus,
-  Globe, Heart, Info, ListMusic, Music2, Pause, Play, RefreshCw, Search, ShieldCheck,
-  Sparkles, Trash2, Upload, Volume2, Youtube
+  AlertCircle, CheckCircle2, Compass, Disc3, ExternalLink, Film, FolderHeart, FolderPlus,
+  Globe, Heart, Info, ListMusic, Music2, Pause, Play, RefreshCw, Scissors, Search, ShieldCheck,
+  Sliders, Sparkles, Trash2, Upload, Volume2, Wand2, Youtube
 } from 'lucide-react';
 import type { WrappedProject } from '../data/seed';
 import type {
@@ -10,6 +10,7 @@ import type {
   DiscoveryProviderStatus,
   MusicChart,
   MusicTrack,
+  PendingSoundtrackApply,
   SoundEffect,
   SoundEffectCategory,
   SoundStudioState,
@@ -22,6 +23,7 @@ import {
   ensureSoundStudioState,
   importUserAudioFile,
   removeUserAudioAsset,
+  saveExtractedVideoAudio,
   toggleFavouriteItem,
   toggleItemInCollection,
   updateUserAudioRights,
@@ -34,7 +36,7 @@ import {
   userAudioToPlayable,
   type AudioPlayerSnapshot,
 } from '../lib/sound/audioPlaybackService';
-import { checkAudioRights, formatRightsSummaryLine } from '../lib/sound/audioRightsService';
+import { checkAudioRights, formatRightsSummaryLine, resolveLicenceLifecycleState } from '../lib/sound/audioRightsService';
 import {
   LICENSED_MUSIC_CATALOGUE,
   STORY_MOODS,
@@ -54,15 +56,24 @@ import {
   filterSoundEffects,
   getSoundEffectById,
 } from '../lib/sound/originalSoundService';
+import {
+  extractAudioFromLocalVideo,
+  fetchExtractionCapabilities,
+  type ExtractionStatusInfo,
+  type LocalExtractFormat,
+} from '../lib/sound/localVideoAudioExtractor';
 import YouTubePreviewPlayer from './YouTubePreviewPlayer';
+import AiMusicImportPanel from './AiMusicImportPanel';
+import AudioStudioPanel from './AudioStudioPanel';
 
-type SoundTab = 'discover' | 'licensed' | 'original' | 'my-audio' | 'youtube' | 'collections';
+type SoundTab = 'discover' | 'ai-music' | 'sound-library' | 'my-audio' | 'audio-studio';
+type LibrarySubTab = 'licensed' | 'original' | 'collections';
 
 type Props = {
   soundStudio?: SoundStudioState;
   wrappedProjects: WrappedProject[];
   onSoundStudioChange: (next: SoundStudioState) => void;
-  onApplySoundtrackToWrapped: (item: { source: 'licensed-catalogue' | 'user-local'; id: string }) => void;
+  onApplySoundtrackToWrapped: (item: PendingSoundtrackApply) => void;
   notify: (message: string) => void;
 };
 
@@ -85,6 +96,8 @@ export default function SoundStudio({
 }: Props) {
   const state = useMemo(() => ensureSoundStudioState(soundStudio), [soundStudio]);
   const [tab, setTab] = useState<SoundTab>('discover');
+  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('licensed');
+  const [audioStudioTargetId, setAudioStudioTargetId] = useState<string | undefined>(undefined);
   const [playerSnap, setPlayerSnap] = useState<AudioPlayerSnapshot>(() => audioPlaybackService.getSnapshot());
 
   // Discover state
@@ -99,8 +112,10 @@ export default function SoundStudio({
   const [searchNotice, setSearchNotice] = useState('');
   const [searchLoading, setSearchLoading] = useState(false);
 
-  // YouTube visible preview state
+  // YouTube visible preview state (lives inside Discover)
   const [previewTrack, setPreviewTrack] = useState<MusicTrack | null>(null);
+  const [showYouTubePlayer, setShowYouTubePlayer] = useState(false);
+  const youtubePlayerRef = useRef<HTMLDivElement>(null);
 
   // Licensed catalogue filters
   const [licQuery, setLicQuery] = useState('');
@@ -122,12 +137,32 @@ export default function SoundStudio({
   const [importError, setImportError] = useState('');
   const audioFileInput = useRef<HTMLInputElement>(null);
 
+  // Local Video-to-Audio Extractor state
+  const [extractCaps, setExtractCaps] = useState<ExtractionStatusInfo | null>(null);
+  const [extractFormat, setExtractFormat] = useState<LocalExtractFormat>('mp3');
+  const [extractRightsChecked, setExtractRightsChecked] = useState(false);
+  const [extractBusy, setExtractBusy] = useState(false);
+  const [extractStage, setExtractStage] = useState('');
+  const [extractError, setExtractError] = useState('');
+  const videoFileInput = useRef<HTMLInputElement>(null);
+
   // Collections state
   const [selectedCollectionId, setSelectedCollectionId] = useState<string>(state.collections[0]?.id || 'col-favourites');
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newCollectionDesc, setNewCollectionDesc] = useState('');
 
   useEffect(() => audioPlaybackService.subscribe(setPlayerSnap), []);
+
+  useEffect(() => {
+    fetchExtractionCapabilities()
+      .then(caps => {
+        setExtractCaps(caps);
+        if (!caps.ffmpegServerAvailable) {
+          setExtractFormat('wav');
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const loadDiscovery = async (targetRegion: string) => {
     setDiscoverLoading(true);
@@ -186,11 +221,15 @@ export default function SoundStudio({
   const openYouTubePreview = (track: MusicTrack) => {
     audioPlaybackService.pause();
     setPreviewTrack(track);
+    setShowYouTubePlayer(true);
     if (track.youtubeVideoId) {
       const recent = [track.youtubeVideoId, ...state.recentPreviewVideoIds.filter(id => id !== track.youtubeVideoId)].slice(0, 12);
       onSoundStudioChange({ ...state, recentPreviewVideoIds: recent });
     }
-    setTab('youtube');
+    setTab('discover');
+    window.setTimeout(() => {
+      youtubePlayerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
   };
 
   const filteredLicensed = useMemo(() => filterLicensedTracks({
@@ -204,6 +243,11 @@ export default function SoundStudio({
     category: sfxCategory,
     query: sfxQuery,
   }), [sfxCategory, sfxQuery]);
+
+  const aiImportedAssets = useMemo(
+    () => state.userAudioAssets.filter(a => a.source === 'ai-imported'),
+    [state.userAudioAssets]
+  );
 
   const licensedQueue = useMemo(() => filteredLicensed.map(trackToPlayable), [filteredLicensed]);
   const sfxQueue = useMemo(() => filteredSfx.map(sfxToPlayable), [filteredSfx]);
@@ -249,6 +293,13 @@ export default function SoundStudio({
     onSoundStudioChange(toggleItemInCollection(state, collectionId, itemId));
   };
 
+  const handleAddAssetToState = (asset: AudioAsset) => {
+    onSoundStudioChange({
+      ...state,
+      userAudioAssets: [asset, ...state.userAudioAssets],
+    });
+  };
+
   const handleImportAudioFile = async (file: File | undefined) => {
     if (!file) return;
     setImportError('');
@@ -260,10 +311,7 @@ export default function SoundStudio({
         artist: importArtist.trim() || undefined,
         userRightsConfirmed: importRightsChecked,
       });
-      onSoundStudioChange({
-        ...state,
-        userAudioAssets: [asset, ...state.userAudioAssets],
-      });
+      handleAddAssetToState(asset);
       setImportTitle('');
       setImportArtist('');
       setImportRightsChecked(false);
@@ -273,6 +321,51 @@ export default function SoundStudio({
       setImportError(err instanceof Error ? err.message : 'Audio import failed.');
     } finally {
       setImportBusy(false);
+    }
+  };
+
+  const handleExtractVideoAudio = async (file: File | undefined) => {
+    if (!file) return;
+    setExtractError('');
+    if (!extractRightsChecked) {
+      setExtractError('Please confirm that you own or hold permission to extract audio from this local video file.');
+      if (videoFileInput.current) videoFileInput.current.value = '';
+      return;
+    }
+    setExtractBusy(true);
+    setExtractStage('Validating local video file…');
+    try {
+      const extracted = await extractAudioFromLocalVideo({
+        file,
+        outputFormat: extractFormat,
+        rightsConfirmed: extractRightsChecked,
+        onProgress: setExtractStage,
+      });
+      setExtractStage('Saving extracted audio privately to IndexedDB…');
+      const asset = await saveExtractedVideoAudio({
+        blob: extracted.blob,
+        sourceVideoName: file.name,
+        outputFileName: extracted.fileName,
+        mimeType: extracted.mimeType,
+        durationSec: extracted.durationSec,
+        sampleRate: extracted.sampleRate,
+        channels: extracted.channels,
+        engineUsed: extracted.engineUsed,
+        userRightsConfirmed: true,
+      });
+      handleAddAssetToState(asset);
+      setExtractRightsChecked(false);
+      if (videoFileInput.current) videoFileInput.current.value = '';
+      notify(
+        `Extracted ${extractFormat.toUpperCase()} audio "${asset.title}" (${formatDurationTime(asset.durationSec)}) via ${
+          extracted.engineUsed === 'browser-web-audio-worker' ? 'browser Web Worker' : 'open-source FFmpeg'
+        }.`
+      );
+    } catch (err) {
+      setExtractError(err instanceof Error ? err.message : 'Could not extract audio from this video file.');
+    } finally {
+      setExtractBusy(false);
+      setExtractStage('');
     }
   };
 
@@ -299,6 +392,11 @@ export default function SoundStudio({
     notify('Collection created.');
   };
 
+  const openInAudioStudio = (assetId: string) => {
+    setAudioStudioTargetId(assetId);
+    setTab('audio-studio');
+  };
+
   const resolveCollectionItem = (itemId: string): {
     id: string;
     title: string;
@@ -307,7 +405,7 @@ export default function SoundStudio({
     durationSec: number;
     playable: () => void;
     canApply: boolean;
-    applySource?: 'licensed-catalogue' | 'user-local';
+    applySource?: PendingSoundtrackApply['source'];
   } | null => {
     const lic = getLicensedTrackById(itemId);
     if (lic) {
@@ -340,11 +438,11 @@ export default function SoundStudio({
         id: userAsset.id,
         title: userAsset.title,
         artist: userAsset.artist,
-        kindLabel: `My Audio · ${userAsset.userRightsConfirmed ? 'Rights Confirmed' : 'Local Only'}`,
+        kindLabel: `${userAsset.originLabel || 'My Audio'} · ${userAsset.userRightsConfirmed || userAsset.source === 'original-sound' ? 'Rights Confirmed' : 'Local Only'}`,
         durationSec: userAsset.durationSec,
         playable: () => handlePlayUserAudio(userAsset),
-        canApply: userAsset.userRightsConfirmed,
-        applySource: 'user-local',
+        canApply: userAsset.userRightsConfirmed || userAsset.source === 'original-sound',
+        applySource: userAsset.source,
       };
     }
     return null;
@@ -362,11 +460,11 @@ export default function SoundStudio({
     <section className="sound-studio-page">
       <div className="page-intro sound-studio-intro">
         <div>
-          <span className="eyebrow-small">SOUND STUDIO · AN EXPERIENCE BY THE TECHSPACE</span>
-          <h1>Music &amp; Soundtracks for Your Stories</h1>
+          <span className="eyebrow-small">FREE-FIRST SOUND STUDIO · AN EXPERIENCE BY THE TECHSPACE</span>
+          <h1>Music, Soundtracks &amp; Audio Production</h1>
           <p>
-            Discover trending music across Nigeria and global territories, preview official YouTube videos visibly,
-            explore licensed original themes and sound effects, or import your own private audio for Wrapped stories.
+            Discover trending music across Nigeria and global territories with visible YouTube previews, import free ACE-Step 1.5
+            AI soundtracks, browse licensed studio themes, extract audio from your own local videos, and trim or synthesize effects right in your browser.
           </p>
         </div>
         <div className="sound-intro-metrics">
@@ -380,33 +478,31 @@ export default function SoundStudio({
           </div>
           <div>
             <strong>{state.userAudioAssets.length}</strong>
-            <span>My audio files</span>
+            <span>My local audio</span>
           </div>
         </div>
       </div>
 
-      <nav className="sound-tabs" role="tablist" aria-label="Sound Studio sections">
+      {/* 5 PRIMARY SOUND STUDIO SECTIONS (Section 6) */}
+      <nav className="sound-tabs" role="tablist" aria-label="Sound Studio primary sections">
         <button type="button" role="tab" aria-selected={tab === 'discover'} className={tab === 'discover' ? 'active' : ''} onClick={() => setTab('discover')}>
           <Compass size={15} /> Discover
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'licensed'} className={tab === 'licensed' ? 'active' : ''} onClick={() => setTab('licensed')}>
-          <Music2 size={15} /> Licensed Music
+        <button type="button" role="tab" aria-selected={tab === 'ai-music'} className={tab === 'ai-music' ? 'active' : ''} onClick={() => setTab('ai-music')}>
+          <Wand2 size={15} /> AI Music Import
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'original'} className={tab === 'original' ? 'active' : ''} onClick={() => setTab('original')}>
-          <Volume2 size={15} /> Original Sounds
+        <button type="button" role="tab" aria-selected={tab === 'sound-library'} className={tab === 'sound-library' ? 'active' : ''} onClick={() => setTab('sound-library')}>
+          <Music2 size={15} /> Sound Library
         </button>
         <button type="button" role="tab" aria-selected={tab === 'my-audio'} className={tab === 'my-audio' ? 'active' : ''} onClick={() => setTab('my-audio')}>
           <Upload size={15} /> My Audio
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'youtube'} className={tab === 'youtube' ? 'active' : ''} onClick={() => setTab('youtube')}>
-          <Youtube size={15} /> YouTube Preview
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'collections'} className={tab === 'collections' ? 'active' : ''} onClick={() => setTab('collections')}>
-          <FolderHeart size={15} /> Favourites &amp; Collections
+        <button type="button" role="tab" aria-selected={tab === 'audio-studio'} className={tab === 'audio-studio' ? 'active' : ''} onClick={() => setTab('audio-studio')}>
+          <Scissors size={15} /> Audio Studio
         </button>
       </nav>
 
-      {/* 1. DISCOVER */}
+      {/* 1. DISCOVER (Charts + Search + Visible Official YouTube IFrame Preview) */}
       {tab === 'discover' && (
         <div className="sound-section">
           <div className="sound-discover-toolbar">
@@ -446,6 +542,14 @@ export default function SoundStudio({
             <button
               type="button"
               className="btn btn-outline"
+              onClick={() => setShowYouTubePlayer(prev => !prev)}
+            >
+              <Youtube size={14} /> {showYouTubePlayer ? 'Hide YouTube Player' : 'Open YouTube Preview'}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-outline"
               onClick={() => void loadDiscovery(regionCode)}
               disabled={discoverLoading}
             >
@@ -470,6 +574,26 @@ export default function SoundStudio({
             ))}
           </div>
 
+          {/* Visible Official YouTube IFrame Player Panel */}
+          {(showYouTubePlayer || previewTrack) && (
+            <div ref={youtubePlayerRef}>
+              <YouTubePreviewPlayer
+                activeTrack={previewTrack}
+                recentVideoIds={state.recentPreviewVideoIds}
+                onSelectVideoId={(videoId, track) => {
+                  if (track) setPreviewTrack(track);
+                  const recent = [videoId, ...state.recentPreviewVideoIds.filter(id => id !== videoId)].slice(0, 12);
+                  onSoundStudioChange({ ...state, recentPreviewVideoIds: recent });
+                }}
+                onClear={() => {
+                  setPreviewTrack(null);
+                  setShowYouTubePlayer(false);
+                }}
+                notify={notify}
+              />
+            </div>
+          )}
+
           <div className="sound-provider-bar">
             {providers.map(p => (
               <div key={p.id} className="sound-provider-row">
@@ -480,7 +604,8 @@ export default function SoundStudio({
               </div>
             ))}
             <p className="sound-rights-banner">
-              <Info size={14} /> Discovered chart tracks and YouTube previews are for <strong>discovery and inspiration only</strong> and are never licensed for A Year of Us video exports.
+              <Info size={14} /> Discovered chart tracks and YouTube previews are for <strong>discovery and inspiration only</strong>.
+              YouTube audio is never extracted, hidden, downloaded, or inserted into exported videos.
             </p>
           </div>
 
@@ -599,365 +724,646 @@ export default function SoundStudio({
             </div>
           )}
 
-          {/* Editorial Bridge to Licensed Library */}
+          {/* Editorial Bridge to Free AI Import & Licensed Library */}
           <div className="sound-bridge-callout">
             <div>
               <span className="eyebrow-small">READY FOR STORY SOUNDTRACKS &amp; VIDEO EXPORT</span>
               <h3>Need music cleared for your 2026 Wrapped video?</h3>
               <p>
-                Explore {LICENSED_MUSIC_CATALOGUE.length} original studio compositions — including Nigerian Afro-Acoustic,
-                Warm Rhodes, Editorial Piano, and Celebration themes — verified for in-app playback and MP4/WebM exports.
+                Choose from {LICENSED_MUSIC_CATALOGUE.length} verified studio compositions in Sound Library, or compose a free custom
+                track externally with ACE-Step 1.5 and import it privately in AI Music Import.
               </p>
             </div>
-            <button type="button" className="btn btn-dark" onClick={() => setTab('licensed')}>
-              Browse Licensed Music
-            </button>
+            <div className="sound-bridge-actions">
+              <button type="button" className="btn btn-outline" onClick={() => setTab('ai-music')}>
+                <Wand2 size={14} /> Free AI Music Import
+              </button>
+              <button type="button" className="btn btn-dark" onClick={() => setTab('sound-library')}>
+                Browse Sound Library
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* 2. LICENSED MUSIC */}
-      {tab === 'licensed' && (
+      {/* 2. AI MUSIC IMPORT (ACE-Step 1.5 Free Workflow + 10 Prompt Templates + Self-Hosted Slot) */}
+      {tab === 'ai-music' && (
+        <AiMusicImportPanel
+          aiAssets={aiImportedAssets}
+          playingId={playerSnap.currentItem?.id || null}
+          isPlaying={playerSnap.status === 'playing'}
+          onAssetImported={handleAddAssetToState}
+          onPlayAsset={handlePlayUserAudio}
+          onDeleteAsset={asset => void handleDeleteUserAudio(asset)}
+          onApplyToWrapped={asset => onApplySoundtrackToWrapped({ source: asset.source, id: asset.id })}
+          onEditInAudioStudio={openInAudioStudio}
+          notify={notify}
+        />
+      )}
+
+      {/* 3. SOUND LIBRARY (Licensed Music + Original Sounds + Favourites & Collections) */}
+      {tab === 'sound-library' && (
         <div className="sound-section">
-          <div className="sound-filter-toolbar">
-            <div className="sound-search-inline">
-              <Search size={15} />
-              <input
-                type="search"
-                value={licQuery}
-                onChange={e => setLicQuery(e.target.value)}
-                placeholder="Filter by title, mood, genre, or collection…"
-                aria-label="Filter licensed music"
-              />
-            </div>
-
-            <select value={licMood} onChange={e => setLicMood(e.target.value as StoryMood | 'all')} aria-label="Filter by story mood">
-              <option value="all">All 12 story moods</option>
-              {STORY_MOODS.map(m => (
-                <option key={m.id} value={m.id}>{m.label}</option>
-              ))}
-            </select>
-
-            <select value={licGenre} onChange={e => setLicGenre(e.target.value)} aria-label="Filter by genre">
-              <option value="all">All genres</option>
-              {genres.map(g => (
-                <option key={g} value={g}>{g}</option>
-              ))}
-            </select>
-
-            <select value={licCollection} onChange={e => setLicCollection(e.target.value)} aria-label="Filter by collection">
-              <option value="all">All collections</option>
-              {studioCollections.map(c => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="sound-mood-strip">
-            <button type="button" className={`sound-filter-btn ${licMood === 'all' ? 'active' : ''}`} onClick={() => setLicMood('all')}>
-              All moods
+          <div className="sound-subtabs" role="tablist" aria-label="Sound Library views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={librarySubTab === 'licensed'}
+              className={`sound-filter-btn ${librarySubTab === 'licensed' ? 'active' : ''}`}
+              onClick={() => setLibrarySubTab('licensed')}
+            >
+              <Music2 size={14} /> Licensed Music ({LICENSED_MUSIC_CATALOGUE.length})
             </button>
-            {STORY_MOODS.map(m => (
-              <button
-                key={m.id}
-                type="button"
-                className={`sound-filter-btn ${licMood === m.id ? 'active' : ''}`}
-                onClick={() => setLicMood(m.id)}
-              >
-                {m.label}
-              </button>
-            ))}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={librarySubTab === 'original'}
+              className={`sound-filter-btn ${librarySubTab === 'original' ? 'active' : ''}`}
+              onClick={() => setLibrarySubTab('original')}
+            >
+              <Volume2 size={14} /> Original Sound Effects ({ORIGINAL_SOUND_EFFECTS.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={librarySubTab === 'collections'}
+              className={`sound-filter-btn ${librarySubTab === 'collections' ? 'active' : ''}`}
+              onClick={() => setLibrarySubTab('collections')}
+            >
+              <FolderHeart size={14} /> Favourites &amp; Collections ({state.collections.length})
+            </button>
           </div>
 
-          {filteredLicensed.length === 0 ? (
-            <div className="sound-unavailable-box">
-              <Music2 size={18} />
-              <div>
-                <strong>No licensed tracks match your filters</strong>
-                <p>Reset your mood, genre, or search filter to browse all {LICENSED_MUSIC_CATALOGUE.length} cleared compositions.</p>
+          {librarySubTab === 'licensed' && (
+            <>
+              <div className="sound-filter-toolbar">
+                <div className="sound-search-inline">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    value={licQuery}
+                    onChange={e => setLicQuery(e.target.value)}
+                    placeholder="Filter by title, mood, genre, or collection…"
+                    aria-label="Filter licensed music"
+                  />
+                </div>
+
+                <select value={licMood} onChange={e => setLicMood(e.target.value as StoryMood | 'all')} aria-label="Filter by story mood">
+                  <option value="all">All 12 story moods</option>
+                  {STORY_MOODS.map(m => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </select>
+
+                <select value={licGenre} onChange={e => setLicGenre(e.target.value)} aria-label="Filter by genre">
+                  <option value="all">All genres</option>
+                  {genres.map(g => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
+
+                <select value={licCollection} onChange={e => setLicCollection(e.target.value)} aria-label="Filter by collection">
+                  <option value="all">All collections</option>
+                  {studioCollections.map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
               </div>
-            </div>
-          ) : (
-            <div className="sound-track-list">
-              {filteredLicensed.map(track => {
-                const playing = isTrackPlaying(track.id);
-                const isFav = state.favouriteIds.includes(track.id);
-                return (
-                  <article key={track.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
-                    <button
-                      type="button"
-                      className="sound-play-circle"
-                      onClick={() => handlePlayLicensed(track)}
-                      aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
-                    >
-                      {playing ? <Pause size={16} /> : <Play size={16} />}
-                    </button>
 
-                    <div className="sound-track-info">
-                      <strong>{track.title}</strong>
-                      <p className="sound-meta-line">
-                        {track.artist} · {track.genre} · {track.collection} · <span className="sound-time-num">{formatDurationTime(track.durationSec)}</span>
-                        {track.bpm ? ` · ${track.bpm} BPM` : ''}
-                      </p>
-                      {track.description && <p className="sound-track-desc">{track.description}</p>}
+              <div className="sound-mood-strip">
+                <button type="button" className={`sound-filter-btn ${licMood === 'all' ? 'active' : ''}`} onClick={() => setLicMood('all')}>
+                  All moods
+                </button>
+                {STORY_MOODS.map(m => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`sound-filter-btn ${licMood === m.id ? 'active' : ''}`}
+                    onClick={() => setLicMood(m.id)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredLicensed.length === 0 ? (
+                <div className="sound-unavailable-box">
+                  <Music2 size={18} />
+                  <div>
+                    <strong>No licensed tracks match your filters</strong>
+                    <p>Reset your mood, genre, or search filter to browse all {LICENSED_MUSIC_CATALOGUE.length} cleared compositions.</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="sound-track-list">
+                  {filteredLicensed.map(track => {
+                    const playing = isTrackPlaying(track.id);
+                    const isFav = state.favouriteIds.includes(track.id);
+                    return (
+                      <article key={track.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
+                        <button
+                          type="button"
+                          className="sound-play-circle"
+                          onClick={() => handlePlayLicensed(track)}
+                          aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
+                        >
+                          {playing ? <Pause size={16} /> : <Play size={16} />}
+                        </button>
+
+                        <div className="sound-track-info">
+                          <strong>{track.title}</strong>
+                          <p className="sound-meta-line">
+                            {track.artist} · {track.genre} · {track.collection} · <span className="sound-time-num">{formatDurationTime(track.durationSec)}</span>
+                            {track.bpm ? ` · ${track.bpm} BPM` : ''}
+                          </p>
+                          {track.description && <p className="sound-track-desc">{track.description}</p>}
+                          <p className="sound-rights-line">
+                            <ShieldCheck size={13} /> {formatRightsSummaryLine(track)}
+                          </p>
+                        </div>
+
+                        <div className="sound-track-actions">
+                          <button
+                            type="button"
+                            className={`sound-icon-btn ${isFav ? 'active' : ''}`}
+                            onClick={() => handleFavourite(track.id)}
+                            aria-label={isFav ? `Remove ${track.title} from favourites` : `Add ${track.title} to favourites`}
+                            title="Favourite"
+                          >
+                            <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
+                          </button>
+                          <button
+                            type="button"
+                            className="sound-icon-btn"
+                            onClick={() => setCollectionPickerItemId(collectionPickerItemId === track.id ? null : track.id)}
+                            aria-label={`Add ${track.title} to collection`}
+                            title="Add to collection"
+                          >
+                            <ListMusic size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => openInAudioStudio(track.id)}
+                          >
+                            <Sliders size={14} /> Trim
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => setInspectLicenceTrack(track)}
+                          >
+                            Licence
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-dark"
+                            onClick={() => onApplySoundtrackToWrapped({ source: 'licensed-catalogue', id: track.id })}
+                          >
+                            <Sparkles size={14} /> Use in Wrapped
+                          </button>
+                        </div>
+
+                        {collectionPickerItemId === track.id && (
+                          <div className="sound-collection-popover">
+                            <span className="eyebrow-small">ADD TO COLLECTION</span>
+                            <div className="sound-collection-checks">
+                              {state.collections.filter(c => c.id !== 'col-favourites').map(col => {
+                                const checked = col.itemIds.includes(track.id);
+                                return (
+                                  <label key={col.id}>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => handleToggleInCollection(col.id, track.id)}
+                                    />
+                                    <span>{col.name}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+
+              {inspectLicenceTrack && (
+                <div className="modal-backdrop" onClick={() => setInspectLicenceTrack(null)}>
+                  <div className="modal-card sound-licence-modal" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Audio licence details">
+                    <div className="modal-head">
+                      <div>
+                        <span className="eyebrow-small">VERIFIED AUDIO RIGHTS &amp; LICENCE RECORD</span>
+                        <h2>{inspectLicenceTrack.title}</h2>
+                      </div>
+                      <button type="button" className="icon-button" onClick={() => setInspectLicenceTrack(null)} aria-label="Close licence details">✕</button>
+                    </div>
+                    <div className="sound-licence-details">
+                      <p>{inspectLicenceTrack.licence.summary}</p>
+                      <dl className="sound-licence-dl">
+                        <dt>Lifecycle Status</dt><dd className="sound-lifecycle-value">{resolveLicenceLifecycleState(inspectLicenceTrack).toUpperCase()}</dd>
+                        <dt>Licence Provider</dt><dd>{inspectLicenceTrack.licence.provider}</dd>
+                        <dt>Licence Name</dt><dd>{inspectLicenceTrack.licence.licenceName || 'First-Party Studio Original'}</dd>
+                        <dt>Reference ID</dt><dd className="sound-time-num">{inspectLicenceTrack.licence.reference}</dd>
+                        <dt>Territories</dt><dd>{inspectLicenceTrack.licence.permittedTerritories.join(', ')}</dd>
+                        <dt>In-App Playback</dt><dd>{inspectLicenceTrack.licence.rights.websitePlayback ? 'Permitted' : 'Not permitted'}</dd>
+                        <dt>Audiovisual Sync</dt><dd>{inspectLicenceTrack.licence.rights.audiovisualSync ? 'Permitted' : 'Not permitted'}</dd>
+                        <dt>User Video Export</dt><dd>{inspectLicenceTrack.licence.rights.userGeneratedExport ? 'Permitted' : 'Not permitted'}</dd>
+                        <dt>Commercial Use</dt><dd>{inspectLicenceTrack.licence.rights.commercialUse ? 'Permitted' : 'Personal / non-commercial'}</dd>
+                        <dt>Modification / Trim</dt><dd>{inspectLicenceTrack.licence.rights.modificationPermitted !== false ? 'Permitted' : 'Not permitted'}</dd>
+                        <dt>Offline Use</dt><dd>{inspectLicenceTrack.licence.rights.offlineUse !== false ? 'Permitted' : 'Not permitted'}</dd>
+                        <dt>Attribution</dt><dd>{inspectLicenceTrack.licence.rights.attributionText || 'Not required'}</dd>
+                        <dt>Restrictions</dt><dd>{inspectLicenceTrack.licence.rights.commercialRestrictions}</dd>
+                      </dl>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {librarySubTab === 'original' && (
+            <>
+              <div className="sound-filter-toolbar">
+                <div className="sound-search-inline">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    value={sfxQuery}
+                    onChange={e => setSfxQuery(e.target.value)}
+                    placeholder="Search original sound effects, transitions, and stingers…"
+                    aria-label="Search original sound effects"
+                  />
+                </div>
+                <select
+                  value={sfxCategory}
+                  onChange={e => setSfxCategory(e.target.value as SoundEffectCategory | 'all')}
+                  aria-label="Filter sound effects by category"
+                >
+                  <option value="all">All 13 categories ({ORIGINAL_SOUND_EFFECTS.length})</option>
+                  {SOUND_EFFECT_CATEGORIES.map(cat => (
+                    <option key={cat.id} value={cat.id}>{cat.label}</option>
+                  ))}
+                </select>
+                <button type="button" className="btn btn-dark" onClick={() => setTab('audio-studio')}>
+                  <Scissors size={14} /> Procedural SFX Generator
+                </button>
+              </div>
+
+              <div className="sound-mood-strip">
+                <button type="button" className={`sound-filter-btn ${sfxCategory === 'all' ? 'active' : ''}`} onClick={() => setSfxCategory('all')}>
+                  All categories
+                </button>
+                {SOUND_EFFECT_CATEGORIES.map(cat => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`sound-filter-btn ${sfxCategory === cat.id ? 'active' : ''}`}
+                    onClick={() => setSfxCategory(cat.id)}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="sound-sfx-grid">
+                {filteredSfx.map(sfx => {
+                  const playing = isTrackPlaying(sfx.id);
+                  const isFav = state.favouriteIds.includes(sfx.id);
+                  return (
+                    <article key={sfx.id} className={`sound-sfx-card ${playing ? 'is-playing' : ''}`}>
+                      <div className="sound-sfx-top">
+                        <button
+                          type="button"
+                          className="sound-play-circle"
+                          onClick={() => handlePlaySfx(sfx)}
+                          aria-label={playing ? `Pause ${sfx.title}` : `Preview ${sfx.title}`}
+                        >
+                          {playing ? <Pause size={15} /> : <Play size={15} />}
+                        </button>
+                        <div className="sound-sfx-head-copy">
+                          <strong>{sfx.title}</strong>
+                          <p className="sound-meta-line">
+                            {sfx.categoryLabel} · <span className="sound-time-num">{sfx.durationSec.toFixed(1)}s</span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className={`sound-icon-btn ${isFav ? 'active' : ''}`}
+                          onClick={() => handleFavourite(sfx.id)}
+                          aria-label={isFav ? `Remove ${sfx.title} from favourites` : `Favourite ${sfx.title}`}
+                        >
+                          <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
+                        </button>
+                      </div>
+                      <p className="sound-track-desc">{sfx.description}</p>
                       <p className="sound-rights-line">
-                        <ShieldCheck size={13} /> {formatRightsSummaryLine(track)}
+                        <ShieldCheck size={13} /> Cleared for Wrapped scene cues &amp; video export · Best for: {sfx.sceneCompatibility.join(', ')}
                       </p>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {librarySubTab === 'collections' && (
+            <div className="sound-collections-layout">
+              <aside className="sound-collections-sidebar">
+                <span className="eyebrow-small">AUDIO COLLECTIONS</span>
+                <div className="sound-collections-nav">
+                  {state.collections.map(col => {
+                    const count = col.id === 'col-favourites'
+                      ? new Set([...state.favouriteIds, ...col.itemIds]).size
+                      : col.itemIds.length;
+                    return (
+                      <button
+                        key={col.id}
+                        type="button"
+                        className={`sound-col-item ${activeCollection?.id === col.id ? 'active' : ''}`}
+                        onClick={() => setSelectedCollectionId(col.id)}
+                      >
+                        <strong>{col.name}</strong>
+                        <span className="sound-time-num">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="sound-new-col-box">
+                  <span className="eyebrow-small">CREATE COLLECTION</span>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={newCollectionName}
+                    onChange={e => setNewCollectionName(e.target.value)}
+                    placeholder="e.g. Mum's 60th Birthday"
+                  />
+                  <input
+                    type="text"
+                    maxLength={180}
+                    value={newCollectionDesc}
+                    onChange={e => setNewCollectionDesc(e.target.value)}
+                    placeholder="Short description (optional)"
+                  />
+                  <button type="button" className="btn btn-dark" onClick={handleCreateCollection} disabled={!newCollectionName.trim()}>
+                    <FolderPlus size={14} /> Create collection
+                  </button>
+                </div>
+              </aside>
+
+              <div className="sound-collections-main">
+                {activeCollection && (
+                  <>
+                    <div className="sound-block-head">
+                      <div>
+                        <span className="eyebrow-small">{activeCollection.isDefault ? 'CURATED COLLECTION' : 'CUSTOM COLLECTION'}</span>
+                        <h2>{activeCollection.name}</h2>
+                        <p className="sound-meta-line">{activeCollection.description}</p>
+                      </div>
+                      {!activeCollection.isDefault && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => {
+                            const next = deleteCustomCollection(state, activeCollection.id);
+                            onSoundStudioChange(next);
+                            setSelectedCollectionId(next.collections[0]?.id || 'col-favourites');
+                            notify(`Deleted collection "${activeCollection.name}".`);
+                          }}
+                        >
+                          <Trash2 size={14} /> Delete
+                        </button>
+                      )}
                     </div>
 
-                    <div className="sound-track-actions">
-                      <button
-                        type="button"
-                        className={`sound-icon-btn ${isFav ? 'active' : ''}`}
-                        onClick={() => handleFavourite(track.id)}
-                        aria-label={isFav ? `Remove ${track.title} from favourites` : `Add ${track.title} to favourites`}
-                        title="Favourite"
-                      >
-                        <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
-                      </button>
-                      <button
-                        type="button"
-                        className="sound-icon-btn"
-                        onClick={() => setCollectionPickerItemId(collectionPickerItemId === track.id ? null : track.id)}
-                        aria-label={`Add ${track.title} to collection`}
-                        title="Add to collection"
-                      >
-                        <ListMusic size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        onClick={() => setInspectLicenceTrack(track)}
-                      >
-                        Licence
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-dark"
-                        onClick={() => onApplySoundtrackToWrapped({ source: 'licensed-catalogue', id: track.id })}
-                      >
-                        <Sparkles size={14} /> Use in Wrapped
-                      </button>
-                    </div>
-
-                    {collectionPickerItemId === track.id && (
-                      <div className="sound-collection-popover">
-                        <span className="eyebrow-small">ADD TO COLLECTION</span>
-                        <div className="sound-collection-checks">
-                          {state.collections.filter(c => c.id !== 'col-favourites').map(col => {
-                            const checked = col.itemIds.includes(track.id);
-                            return (
-                              <label key={col.id}>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => handleToggleInCollection(col.id, track.id)}
-                                />
-                                <span>{col.name}</span>
-                              </label>
-                            );
-                          })}
+                    {activeCollectionItemIds.length === 0 ? (
+                      <div className="sound-unavailable-box">
+                        <FolderHeart size={18} />
+                        <div>
+                          <strong>No sounds in this collection yet</strong>
+                          <p>Star tracks in Licensed Music or Original Sounds, or use the collection menu on any track to organize sounds here.</p>
                         </div>
                       </div>
+                    ) : (
+                      <div className="sound-track-list">
+                        {activeCollectionItemIds.map(id => {
+                          const item = resolveCollectionItem(id);
+                          if (!item) return null;
+                          const playing = isTrackPlaying(item.id);
+                          return (
+                            <article key={item.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
+                              <button type="button" className="sound-play-circle" onClick={item.playable} aria-label={playing ? `Pause ${item.title}` : `Play ${item.title}`}>
+                                {playing ? <Pause size={16} /> : <Play size={16} />}
+                              </button>
+                              <div className="sound-track-info">
+                                <strong>{item.title}</strong>
+                                <p className="sound-meta-line">
+                                  {item.artist} · {item.kindLabel} · <span className="sound-time-num">{formatDurationTime(item.durationSec)}</span>
+                                </p>
+                              </div>
+                              <div className="sound-track-actions">
+                                {item.canApply && item.applySource && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-dark"
+                                    onClick={() => onApplySoundtrackToWrapped({ source: item.applySource!, id: item.id })}
+                                  >
+                                    <Sparkles size={14} /> Use in Wrapped
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="sound-icon-btn"
+                                  onClick={() => {
+                                    if (activeCollection.id === 'col-favourites') {
+                                      handleFavourite(item.id);
+                                    } else {
+                                      handleToggleInCollection(activeCollection.id, item.id);
+                                    }
+                                  }}
+                                  aria-label={`Remove ${item.title}`}
+                                  title="Remove from collection"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
                     )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-
-          {inspectLicenceTrack && (
-            <div className="modal-backdrop" onClick={() => setInspectLicenceTrack(null)}>
-              <div className="modal-card sound-licence-modal" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Audio licence details">
-                <div className="modal-head">
-                  <div>
-                    <span className="eyebrow-small">VERIFIED AUDIO RIGHTS RECORD</span>
-                    <h2>{inspectLicenceTrack.title}</h2>
-                  </div>
-                  <button type="button" className="icon-button" onClick={() => setInspectLicenceTrack(null)} aria-label="Close licence details">✕</button>
-                </div>
-                <div className="sound-licence-details">
-                  <p>{inspectLicenceTrack.licence.summary}</p>
-                  <dl className="sound-licence-dl">
-                    <dt>Licence Provider</dt><dd>{inspectLicenceTrack.licence.provider}</dd>
-                    <dt>Reference ID</dt><dd className="sound-time-num">{inspectLicenceTrack.licence.reference}</dd>
-                    <dt>Territories</dt><dd>{inspectLicenceTrack.licence.permittedTerritories.join(', ')}</dd>
-                    <dt>Verification Status</dt><dd>{inspectLicenceTrack.licence.rights.verificationStatus}</dd>
-                    <dt>In-App Playback</dt><dd>{inspectLicenceTrack.licence.rights.websitePlayback ? 'Permitted' : 'Not permitted'}</dd>
-                    <dt>Audiovisual Sync</dt><dd>{inspectLicenceTrack.licence.rights.audiovisualSync ? 'Permitted' : 'Not permitted'}</dd>
-                    <dt>User Video Export</dt><dd>{inspectLicenceTrack.licence.rights.userGeneratedExport ? 'Permitted' : 'Not permitted'}</dd>
-                    <dt>Attribution</dt><dd>{inspectLicenceTrack.licence.rights.attributionText || 'Not required'}</dd>
-                    <dt>Restrictions</dt><dd>{inspectLicenceTrack.licence.rights.commercialRestrictions}</dd>
-                  </dl>
-                </div>
+                  </>
+                )}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* 3. ORIGINAL SOUNDS */}
-      {tab === 'original' && (
-        <div className="sound-section">
-          <div className="sound-filter-toolbar">
-            <div className="sound-search-inline">
-              <Search size={15} />
-              <input
-                type="search"
-                value={sfxQuery}
-                onChange={e => setSfxQuery(e.target.value)}
-                placeholder="Search original sound effects, transitions, and stingers…"
-                aria-label="Search original sound effects"
-              />
-            </div>
-            <select
-              value={sfxCategory}
-              onChange={e => setSfxCategory(e.target.value as SoundEffectCategory | 'all')}
-              aria-label="Filter sound effects by category"
-            >
-              <option value="all">All 13 categories ({ORIGINAL_SOUND_EFFECTS.length})</option>
-              {SOUND_EFFECT_CATEGORIES.map(cat => (
-                <option key={cat.id} value={cat.id}>{cat.label}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="sound-mood-strip">
-            <button type="button" className={`sound-filter-btn ${sfxCategory === 'all' ? 'active' : ''}`} onClick={() => setSfxCategory('all')}>
-              All categories
-            </button>
-            {SOUND_EFFECT_CATEGORIES.map(cat => (
-              <button
-                key={cat.id}
-                type="button"
-                className={`sound-filter-btn ${sfxCategory === cat.id ? 'active' : ''}`}
-                onClick={() => setSfxCategory(cat.id)}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="sound-sfx-grid">
-            {filteredSfx.map(sfx => {
-              const playing = isTrackPlaying(sfx.id);
-              const isFav = state.favouriteIds.includes(sfx.id);
-              return (
-                <article key={sfx.id} className={`sound-sfx-card ${playing ? 'is-playing' : ''}`}>
-                  <div className="sound-sfx-top">
-                    <button
-                      type="button"
-                      className="sound-play-circle"
-                      onClick={() => handlePlaySfx(sfx)}
-                      aria-label={playing ? `Pause ${sfx.title}` : `Preview ${sfx.title}`}
-                    >
-                      {playing ? <Pause size={15} /> : <Play size={15} />}
-                    </button>
-                    <div className="sound-sfx-head-copy">
-                      <strong>{sfx.title}</strong>
-                      <p className="sound-meta-line">
-                        {sfx.categoryLabel} · <span className="sound-time-num">{sfx.durationSec.toFixed(1)}s</span>
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className={`sound-icon-btn ${isFav ? 'active' : ''}`}
-                      onClick={() => handleFavourite(sfx.id)}
-                      aria-label={isFav ? `Remove ${sfx.title} from favourites` : `Favourite ${sfx.title}`}
-                    >
-                      <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
-                    </button>
-                  </div>
-                  <p className="sound-track-desc">{sfx.description}</p>
-                  <p className="sound-rights-line">
-                    <ShieldCheck size={13} /> Cleared for Wrapped scene cues &amp; video export · Best for: {sfx.sceneCompatibility.join(', ')}
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* 4. MY AUDIO */}
+      {/* 4. MY AUDIO (Private Local Audio Import + Local Video-to-Audio Extraction + Library) */}
       {tab === 'my-audio' && (
         <div className="sound-section">
-          <div className="sound-import-card">
-            <div>
-              <span className="eyebrow-small">PRIVATE LOCAL STORAGE · INDEXEDDB</span>
-              <h2>Import Personal Audio</h2>
-              <p>
-                Import voice notes, personal recordings, or licensed audio files (MP3, WAV, M4A, OGG, WebM, AAC, FLAC up to 30 MB).
-                Files remain private on this device and are never uploaded without your explicit action.
-              </p>
+          <div className="sound-my-audio-grid">
+            {/* Import Personal Audio */}
+            <div className="sound-import-card">
+              <div>
+                <span className="eyebrow-small">PRIVATE LOCAL STORAGE · INDEXEDDB</span>
+                <h2>Import Personal Audio</h2>
+                <p>
+                  Import voice notes, personal recordings, or licensed audio files (MP3, WAV, M4A, OGG, WebM, AAC, FLAC up to 30 MB).
+                  Files remain private on this device.
+                </p>
+              </div>
+
+              <div className="sound-import-grid">
+                <label>
+                  Track title (optional)
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={importTitle}
+                    onChange={e => setImportTitle(e.target.value)}
+                    placeholder="Defaults to filename"
+                  />
+                </label>
+                <label>
+                  Creator / Voice (optional)
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={importArtist}
+                    onChange={e => setImportArtist(e.target.value)}
+                    placeholder="e.g. My Voice Note"
+                  />
+                </label>
+              </div>
+
+              <label className="sound-rights-checkbox">
+                <input
+                  type="checkbox"
+                  checked={importRightsChecked}
+                  onChange={e => setImportRightsChecked(e.target.checked)}
+                />
+                <span>
+                  I confirm that I own this audio or have permission to use it in my personal A Year of Us stories.
+                  <small>
+                    Confirming here enables Wrapped soundtrack syncing locally, but does not legally prove third-party copyright clearance.
+                  </small>
+                </span>
+              </label>
+
+              {importError && (
+                <p className="sound-notice sound-notice-warn"><AlertCircle size={15} /> {importError}</p>
+              )}
+
+              <div className="sound-import-actions">
+                <button
+                  type="button"
+                  className="btn btn-dark"
+                  disabled={importBusy}
+                  onClick={() => audioFileInput.current?.click()}
+                >
+                  <Upload size={15} /> {importBusy ? 'Verifying audio header…' : 'Choose audio file'}
+                </button>
+                <input
+                  ref={audioFileInput}
+                  type="file"
+                  accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/x-m4a,audio/webm,audio/flac,audio/aac,.mp3,.wav,.m4a,.ogg,.webm,.flac,.aac"
+                  hidden
+                  onChange={e => void handleImportAudioFile(e.target.files?.[0])}
+                />
+                <span className="sound-meta-line">Magic-byte signature verified locally</span>
+              </div>
             </div>
 
-            <div className="sound-import-grid">
-              <label>
-                Track title (optional)
+            {/* Extract Audio from My Video (Section 7 — Local User Video Only, Zero YouTube) */}
+            <div className="sound-import-card sound-extract-card">
+              <div>
+                <span className="eyebrow-small">LOCAL VIDEO-TO-AUDIO · OPEN-SOURCE FFMPEG / WEB WORKER</span>
+                <h2><Film size={17} /> Extract Audio from My Video</h2>
+                <p>
+                  Extract the audio track from a video file stored on your device (MP4, MOV, WebM, M4V, MKV up to {extractCaps?.maxVideoMb ?? 60} MB).
+                  Only local files you select are accepted — YouTube or external URLs are never supported.
+                </p>
+              </div>
+
+              <div className="sound-import-grid">
+                <label>
+                  Output audio format
+                  <select
+                    value={extractFormat}
+                    onChange={e => setExtractFormat(e.target.value as LocalExtractFormat)}
+                    disabled={extractBusy}
+                  >
+                    <option value="wav">WAV (Browser Web Worker / FFmpeg — lossless)</option>
+                    <option value="mp3" disabled={extractCaps ? !extractCaps.ffmpegServerAvailable : false}>
+                      MP3 (Open-source FFmpeg · 192 kbps)
+                    </option>
+                    <option value="m4a" disabled={extractCaps ? !extractCaps.ffmpegServerAvailable : false}>
+                      M4A / AAC (Open-source FFmpeg · 192 kbps)
+                    </option>
+                  </select>
+                </label>
+                <div className="sound-extract-engine-box">
+                  <span className="eyebrow-small">EXTRACTION ENGINE</span>
+                  <strong>
+                    {extractCaps?.ffmpegServerAvailable
+                      ? 'Browser Web Worker + Local Open-Source FFmpeg'
+                      : 'Browser-Native Web Audio + Web Worker (WAV)'}
+                  </strong>
+                  <small>Processed locally with zero paid APIs; temporary files are erased immediately.</small>
+                </div>
+              </div>
+
+              <label className="sound-rights-checkbox">
                 <input
-                  type="text"
-                  maxLength={120}
-                  value={importTitle}
-                  onChange={e => setImportTitle(e.target.value)}
-                  placeholder="Defaults to filename"
+                  type="checkbox"
+                  checked={extractRightsChecked}
+                  onChange={e => setExtractRightsChecked(e.target.checked)}
                 />
+                <span>
+                  I confirm I own or hold permission to extract audio from this local video file for my personal stories.
+                  <small>
+                    Tip: For very large videos (&gt;{extractCaps?.maxVideoMb ?? 60} MB) on mobile devices, extract audio on a desktop first and import the MP3/WAV.
+                  </small>
+                </span>
               </label>
-              <label>
-                Creator / Voice (optional)
+
+              {extractStage && (
+                <p className="sound-notice" role="status" aria-live="polite">{extractStage}</p>
+              )}
+              {extractError && (
+                <p className="sound-notice sound-notice-warn"><AlertCircle size={15} /> {extractError}</p>
+              )}
+
+              <div className="sound-import-actions">
+                <button
+                  type="button"
+                  className="btn btn-dark"
+                  disabled={extractBusy || !extractRightsChecked}
+                  onClick={() => videoFileInput.current?.click()}
+                >
+                  <Film size={15} /> {extractBusy ? 'Extracting audio…' : 'Select My Local Video'}
+                </button>
                 <input
-                  type="text"
-                  maxLength={100}
-                  value={importArtist}
-                  onChange={e => setImportArtist(e.target.value)}
-                  placeholder="e.g. My Voice Note"
+                  ref={videoFileInput}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,video/x-m4v,video/x-matroska,.mp4,.webm,.mov,.m4v,.mkv"
+                  hidden
+                  onChange={e => void handleExtractVideoAudio(e.target.files?.[0])}
                 />
-              </label>
-            </div>
-
-            <label className="sound-rights-checkbox">
-              <input
-                type="checkbox"
-                checked={importRightsChecked}
-                onChange={e => setImportRightsChecked(e.target.checked)}
-              />
-              <span>
-                I confirm that I own this audio or have permission to use it in my personal A Year of Us stories.
-                <small>
-                  Note: Confirming permission here records your declaration locally and enables Wrapped soundtrack syncing,
-                  but does not legally guarantee third-party copyright clearance.
-                </small>
-              </span>
-            </label>
-
-            {importError && (
-              <p className="sound-notice sound-notice-warn"><AlertCircle size={15} /> {importError}</p>
-            )}
-
-            <div className="sound-import-actions">
-              <button
-                type="button"
-                className="btn btn-dark"
-                disabled={importBusy}
-                onClick={() => audioFileInput.current?.click()}
-              >
-                <Upload size={15} /> {importBusy ? 'Verifying audio header…' : 'Choose audio file'}
-              </button>
-              <input
-                ref={audioFileInput}
-                type="file"
-                accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/x-m4a,audio/webm,audio/flac,audio/aac,.mp3,.wav,.m4a,.ogg,.webm,.flac,.aac"
-                hidden
-                onChange={e => void handleImportAudioFile(e.target.files?.[0])}
-              />
-              <span className="sound-meta-line">Magic-byte signature verified locally before saving</span>
+                <span className="sound-meta-line">Saved privately to IndexedDB</span>
+              </div>
             </div>
           </div>
 
           <div className="sound-card-block">
             <div className="sound-block-head">
               <div>
-                <span className="eyebrow-small">YOUR LOCAL AUDIO FILES</span>
+                <span className="eyebrow-small">YOUR LOCAL AUDIO FILES (PERSONAL, AI IMPORTS, EXTRACTIONS &amp; PROCEDURAL)</span>
                 <h2>My Audio Library ({state.userAudioAssets.length})</h2>
               </div>
             </div>
@@ -966,14 +1372,16 @@ export default function SoundStudio({
               <div className="sound-unavailable-box">
                 <Upload size={18} />
                 <div>
-                  <strong>No personal audio imported yet</strong>
-                  <p>Upload a personal recording or voice narration above to preview it or attach it to a Wrapped story.</p>
+                  <strong>No local audio saved yet</strong>
+                  <p>Import a personal recording, extract audio from your own video above, import an ACE-Step AI track, or generate a procedural sound effect in Audio Studio.</p>
                 </div>
               </div>
             ) : (
               <div className="sound-track-list">
                 {state.userAudioAssets.map(asset => {
                   const playing = isTrackPlaying(asset.id);
+                  const isProcedural = asset.source === 'original-sound';
+                  const canApply = asset.userRightsConfirmed || isProcedural;
                   return (
                     <article key={asset.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
                       <button
@@ -988,33 +1396,46 @@ export default function SoundStudio({
                       <div className="sound-track-info">
                         <strong>{asset.title}</strong>
                         <p className="sound-meta-line">
-                          {asset.artist} · {asset.fileName} · <span className="sound-time-num">{formatDurationTime(asset.durationSec)}</span> · {(asset.sizeBytes / 1024 / 1024).toFixed(2)} MB · Private Local
+                          {asset.originLabel || 'My Audio'} · {asset.fileName} · <span className="sound-time-num">{formatDurationTime(asset.durationSec)}</span> · {(asset.sizeBytes / 1024 / 1024).toFixed(2)} MB · Private Local
                         </p>
-                        <label className="sound-inline-confirm">
-                          <input
-                            type="checkbox"
-                            checked={asset.userRightsConfirmed}
-                            onChange={e => {
-                              onSoundStudioChange(updateUserAudioRights(state, asset.id, e.target.checked));
-                              notify(e.target.checked
-                                ? `Rights confirmed for "${asset.title}". Ready for Wrapped stories.`
-                                : `Rights confirmation removed for "${asset.title}".`);
-                            }}
-                          />
-                          <span>
-                            {asset.userRightsConfirmed
-                              ? 'User rights confirmed — eligible for Wrapped soundtrack & narration'
-                              : 'Confirm rights before attaching to Wrapped stories or video exports'}
-                          </span>
-                        </label>
+                        {isProcedural ? (
+                          <p className="sound-rights-line">
+                            <ShieldCheck size={13} /> First-party procedural effect — verified for Wrapped scenes &amp; export
+                          </p>
+                        ) : (
+                          <label className="sound-inline-confirm">
+                            <input
+                              type="checkbox"
+                              checked={asset.userRightsConfirmed}
+                              onChange={e => {
+                                onSoundStudioChange(updateUserAudioRights(state, asset.id, e.target.checked));
+                                notify(e.target.checked
+                                  ? `Rights confirmed for "${asset.title}". Ready for Wrapped stories.`
+                                  : `Rights confirmation removed for "${asset.title}".`);
+                              }}
+                            />
+                            <span>
+                              {asset.userRightsConfirmed
+                                ? 'User rights confirmed — eligible for Wrapped soundtrack & narration'
+                                : 'Confirm rights before attaching to Wrapped stories or video exports'}
+                            </span>
+                          </label>
+                        )}
                       </div>
 
                       <div className="sound-track-actions">
                         <button
                           type="button"
+                          className="btn btn-outline"
+                          onClick={() => openInAudioStudio(asset.id)}
+                        >
+                          <Sliders size={14} /> Edit
+                        </button>
+                        <button
+                          type="button"
                           className="btn btn-dark"
-                          disabled={!asset.userRightsConfirmed}
-                          onClick={() => onApplySoundtrackToWrapped({ source: 'user-local', id: asset.id })}
+                          disabled={!canApply}
+                          onClick={() => onApplySoundtrackToWrapped({ source: asset.source, id: asset.id })}
                         >
                           <Sparkles size={14} /> Use in Wrapped
                         </button>
@@ -1037,161 +1458,23 @@ export default function SoundStudio({
         </div>
       )}
 
-      {/* 5. YOUTUBE PREVIEW */}
-      {tab === 'youtube' && (
-        <div className="sound-section">
-          <YouTubePreviewPlayer
-            activeTrack={previewTrack}
-            recentVideoIds={state.recentPreviewVideoIds}
-            onSelectVideoId={(videoId, track) => {
-              if (track) setPreviewTrack(track);
-              const recent = [videoId, ...state.recentPreviewVideoIds.filter(id => id !== videoId)].slice(0, 12);
-              onSoundStudioChange({ ...state, recentPreviewVideoIds: recent });
-            }}
-            onClear={() => setPreviewTrack(null)}
-            notify={notify}
-          />
-        </div>
-      )}
-
-      {/* 6. FAVOURITES & COLLECTIONS */}
-      {tab === 'collections' && (
-        <div className="sound-section sound-collections-layout">
-          <aside className="sound-collections-sidebar">
-            <span className="eyebrow-small">AUDIO COLLECTIONS</span>
-            <div className="sound-collections-nav">
-              {state.collections.map(col => {
-                const count = col.id === 'col-favourites'
-                  ? new Set([...state.favouriteIds, ...col.itemIds]).size
-                  : col.itemIds.length;
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    className={`sound-col-item ${activeCollection?.id === col.id ? 'active' : ''}`}
-                    onClick={() => setSelectedCollectionId(col.id)}
-                  >
-                    <strong>{col.name}</strong>
-                    <span className="sound-time-num">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="sound-new-col-box">
-              <span className="eyebrow-small">CREATE COLLECTION</span>
-              <input
-                type="text"
-                maxLength={80}
-                value={newCollectionName}
-                onChange={e => setNewCollectionName(e.target.value)}
-                placeholder="e.g. Mum's 60th Birthday"
-              />
-              <input
-                type="text"
-                maxLength={180}
-                value={newCollectionDesc}
-                onChange={e => setNewCollectionDesc(e.target.value)}
-                placeholder="Short description (optional)"
-              />
-              <button type="button" className="btn btn-dark" onClick={handleCreateCollection} disabled={!newCollectionName.trim()}>
-                <FolderPlus size={14} /> Create collection
-              </button>
-            </div>
-          </aside>
-
-          <div className="sound-collections-main">
-            {activeCollection && (
-              <>
-                <div className="sound-block-head">
-                  <div>
-                    <span className="eyebrow-small">{activeCollection.isDefault ? 'CURATED COLLECTION' : 'CUSTOM COLLECTION'}</span>
-                    <h2>{activeCollection.name}</h2>
-                    <p className="sound-meta-line">{activeCollection.description}</p>
-                  </div>
-                  {!activeCollection.isDefault && (
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      onClick={() => {
-                        const next = deleteCustomCollection(state, activeCollection.id);
-                        onSoundStudioChange(next);
-                        setSelectedCollectionId(next.collections[0]?.id || 'col-favourites');
-                        notify(`Deleted collection "${activeCollection.name}".`);
-                      }}
-                    >
-                      <Trash2 size={14} /> Delete
-                    </button>
-                  )}
-                </div>
-
-                {activeCollectionItemIds.length === 0 ? (
-                  <div className="sound-unavailable-box">
-                    <FolderHeart size={18} />
-                    <div>
-                      <strong>No sounds in this collection yet</strong>
-                      <p>Star tracks in Licensed Music or Original Sounds, or use the collection menu on any track to organize sounds here.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="sound-track-list">
-                    {activeCollectionItemIds.map(id => {
-                      const item = resolveCollectionItem(id);
-                      if (!item) return null;
-                      const playing = isTrackPlaying(item.id);
-                      return (
-                        <article key={item.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
-                          <button type="button" className="sound-play-circle" onClick={item.playable} aria-label={playing ? `Pause ${item.title}` : `Play ${item.title}`}>
-                            {playing ? <Pause size={16} /> : <Play size={16} />}
-                          </button>
-                          <div className="sound-track-info">
-                            <strong>{item.title}</strong>
-                            <p className="sound-meta-line">
-                              {item.artist} · {item.kindLabel} · <span className="sound-time-num">{formatDurationTime(item.durationSec)}</span>
-                            </p>
-                          </div>
-                          <div className="sound-track-actions">
-                            {item.canApply && item.applySource && (
-                              <button
-                                type="button"
-                                className="btn btn-dark"
-                                onClick={() => onApplySoundtrackToWrapped({ source: item.applySource!, id: item.id })}
-                              >
-                                <Sparkles size={14} /> Use in Wrapped
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="sound-icon-btn"
-                              onClick={() => {
-                                if (activeCollection.id === 'col-favourites') {
-                                  handleFavourite(item.id);
-                                } else {
-                                  handleToggleInCollection(activeCollection.id, item.id);
-                                }
-                              }}
-                              aria-label={`Remove ${item.title}`}
-                              title="Remove from collection"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
+      {/* 5. AUDIO STUDIO (Trim / Fade / Offset / Web Worker WAV Export + Procedural SFX Generator) */}
+      {tab === 'audio-studio' && (
+        <AudioStudioPanel
+          userAudioAssets={state.userAudioAssets}
+          initialSelectedId={audioStudioTargetId}
+          onAssetCreated={handleAddAssetToState}
+          onDeleteAsset={asset => void handleDeleteUserAudio(asset)}
+          onApplyEditedToWrapped={params => onApplySoundtrackToWrapped(params)}
+          notify={notify}
+        />
       )}
 
       {/* Subtle footer assurance */}
       <div className="sound-footer-assurance">
         <CheckCircle2 size={14} />
         <span>
-          Discovery streams play via official external players only. Exportable soundtracks are strictly limited to verified Licensed Music, Original Sounds, and your rights-confirmed My Audio files.
+          Free-first architecture: zero paid music APIs required. YouTube previews play only via the visible official player and are never mixed into exported videos.
         </span>
       </div>
     </section>

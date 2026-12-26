@@ -202,8 +202,19 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
               <span>
                 <Music2 size={12} />{' '}
                 {project.soundtrack
-                  ? `${project.soundtrack.source === 'licensed-catalogue' ? 'Licensed Studio Original' : 'User Rights Confirmed'}${project.soundtrack.narrationTitle ? ` · Narration: ${project.soundtrack.narrationTitle}` : ''} · ${audioCheck.request.mix.sceneCues.length} scene cue(s)`
+                  ? `${project.soundtrack.source === 'licensed-catalogue'
+                    ? 'Licensed Studio Original'
+                    : project.soundtrack.source === 'ai-imported'
+                      ? 'ACE-Step AI Import (User Confirmed)'
+                      : project.soundtrack.source === 'extracted-local'
+                        ? 'Local Video Extraction (User Confirmed)'
+                        : project.soundtrack.source === 'original-sound'
+                          ? 'First-Party Procedural Audio'
+                          : 'User Rights Confirmed'}${project.soundtrack.narrationTitle ? ` · Narration: ${project.soundtrack.narrationTitle}` : ''} · ${audioCheck.request.mix.sceneCues.length} scene cue(s)`
                   : 'YouTube discovery tracks are never mixed into video exports.'}
+                {audioCheck.clientValidation.attributions && audioCheck.clientValidation.attributions.length > 0
+                  ? ` · Attribution: ${audioCheck.clientValidation.attributions[0]}`
+                  : ''}
               </span>
             </div>
           </>

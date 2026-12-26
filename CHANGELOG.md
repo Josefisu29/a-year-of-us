@@ -1,5 +1,15 @@
 # Changelog — A Year of Us
 
+## v3.4.0 — Free-First Sound Studio, ACE-Step 1.5 Workflow, Local Video Extraction & Audio Production Studio
+
+### Added
+- **5-Section Free-First Sound Studio (`SoundStudio.tsx`)**: Reorganized into **Discover** (with inline visible YouTube Preview), **AI Music Import**, **Sound Library** (Licensed Music, Original Sound Effects, and Collections), **My Audio**, and **Audio Studio**, operating with zero mandatory paid APIs.
+- **ACE-Step 1.5 Free External AI Music Workflow (`AiMusicImportPanel.tsx`, `aiMusicProvider.ts`)**: Step-by-step free external workflow linking to `https://acemusic.ai`, 10 copyable storytelling prompt templates (including *Nigerian instrumental fusion*), private IndexedDB MP3/WAV import with provenance (`generationModel`, `generationDate`, commercial-terms status, non-exclusivity disclaimer), and a disabled-by-default self-hosted open-source provider adapter slot.
+- **Local Video-to-Audio Extraction (`server/ffmpegAudioExtractor.ts`, `localVideoAudioExtractor.ts`)**: Extract MP3, WAV, or M4A audio from explicitly selected local video files (MP4/MOV/WebM/M4V/MKV up to 60 MB, zero YouTube URLs) using browser-native Web Audio + Web Worker WAV encoding or open-source FFmpeg (`execFile` only, magic-byte & audio-stream probing, isolated temp cleanup).
+- **Browser Audio Studio & Procedural SFX Generator (`AudioStudioPanel.tsx`, `wavEncoderWorker.ts`, `proceduralSfxGenerator.ts`)**: Interactive visual timeline editor with trim start/end, story start offset, volume, fade-in/out, non-blocking Web Worker WAV export, and an 8-template first-party Web Audio procedural sound effects synthesizer (*Soft Chime*, *Simple Notification Tone*, *Short Whoosh*, *Gentle Transition*, *Celebration Tone*, *Ambient Pad*, *Memory Reveal*, *Simple Cinematic Impact*).
+- **5-State Audio Rights Lifecycle & Attribution Gate (`audioRightsService.ts`, `musicDiscoveryService.ts`, `StorySoundtrackPanel.tsx`, `Mp4ExportPanel.tsx`)**: Enforces `pending`, `approved`, `restricted`, `expired`, and `revoked` lifecycle states on both client and server, preserves attribution lines on export, adds `startOffsetSec` to Wrapped soundtracks, and prefers `YOUTUBE_DATA_API_KEY` (with `YOUTUBE_API_KEY` fallback).
+- **Tests & Documentation**: Added `tests/free-sound-studio.test.ts` (bringing total verified automated tests to 57/57 including live FFmpeg extraction) and the complete 6-file documentation suite under `docs/integrations/sound-studio/`.
+
 ## v3.3.0 — Sound Studio, Official Music Discovery & Rights-Enforced Soundtrack Integration
 
 ### Added
