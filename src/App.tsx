@@ -46,10 +46,7 @@ import BackupHealthPanel from './components/BackupHealthPanel';
 import CloudSyncPanel from './components/CloudSyncPanel';
 import LiveCirclePanel from './components/LiveCirclePanel';
 import HostedRsvpLanding from './components/HostedRsvpLanding';
-<<<<<<< HEAD
 import WrappedStudio, { SharedWrappedPage } from './components/WrappedStudio';
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
 
 type Page = 'home' | 'wrapped' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
@@ -145,10 +142,7 @@ function App() {
   const route = useMemo(() => {
     void hashTick;
     const publicValue = readFragmentPayload<unknown>('share');
-<<<<<<< HEAD
     if (isValidPublicWrapped(publicValue)) return { kind: 'wrapped-share' as const, wrapped: publicValue };
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
     if (isValidPublicExperience(publicValue)) return { kind: 'share' as const, share: publicValue };
     const inviteValue = readFragmentPayload<unknown>('invite');
     if (isValidCircleInvite(inviteValue)) return { kind: 'invite' as const, invite: inviteValue };
@@ -163,10 +157,7 @@ function App() {
     setHashTick(t => t + 1);
   };
 
-<<<<<<< HEAD
   if (route.kind === 'wrapped-share') return <SharedWrappedPage wrapped={route.wrapped as PublicWrappedPayload} />;
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
   if (route.kind === 'share') return <PublicSharePage share={route.share} />;
   if (route.kind === 'invite') return <InviteLanding invite={route.invite} />;
   if (route.kind === 'rsvp') return <HostedRsvpLanding celebrationId={route.rsvpId} user={user} onExit={clearHash} />;
@@ -1253,11 +1244,32 @@ function WorkspaceApp({
         </div>
         <h3>{item.title}</h3>
         <p>For {item.recipient}</p>
-        <div className="row-between">
+        <div className="row-between experience-card-footer">
           <span className="muted tiny-text">{formatDate(item.date)}</span>
-          <button className="text-button" onClick={() => openPreview(item)}>
-            Open <ArrowRight size={13} />
-          </button>
+          <div className="experience-card-actions">
+            <button
+              type="button"
+              className="experience-quick-share"
+              onClick={() => void sharePublicExperience(item)}
+              aria-label={`Quick share ${item.title}`}
+              title="Copy public keepsake link"
+            >
+              <Share2 size={13} />
+              <span>Share</span>
+            </button>
+            <button
+              type="button"
+              className="icon-button tiny experience-quick-export"
+              onClick={() => void downloadExperienceImage(item)}
+              aria-label={`Export ${item.title} as PNG`}
+              title="Download shareable PNG card"
+            >
+              <Download size={13} />
+            </button>
+            <button type="button" className="text-button" onClick={() => openPreview(item)}>
+              Open <ArrowRight size={13} />
+            </button>
+          </div>
         </div>
       </div>
     </article>
@@ -1498,7 +1510,6 @@ function WorkspaceApp({
         <div className="hero-number">NO. 01 <span>—</span> A LIVING COLLECTION</div>
       </section>
 
-<<<<<<< HEAD
       <section className="home-wrapped-campaign">
         <div className="home-wrapped-copy">
           <span><Sparkles size={13}/> THE TECHSPACE PRESENTS · 2026 EDITION</span>
@@ -1509,9 +1520,6 @@ function WorkspaceApp({
         </div>
         <div className="home-wrapped-art" aria-hidden="true"><span>2026</span><strong>Wrapped</strong><i>Thank you.</i><b>ONE YEAR · COUNTLESS STORIES</b></div>
       </section>
-
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
       {data?.demoMode && (
         <div className="demo-strip">
           <Info size={15} />
@@ -1742,10 +1750,7 @@ function WorkspaceApp({
       letters={data!.letters}
       journalEntries={data!.journalEntries}
       celebrations={data!.celebrations}
-<<<<<<< HEAD
       wrappedProjects={data!.wrappedProjects || []}
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
       onChange={patch => updateData(patch)}
       notify={notify}
       focusMemoryId={focusMemoryId}
@@ -2157,7 +2162,6 @@ function WorkspaceApp({
     />
   );
 
-<<<<<<< HEAD
   const renderWrapped = () => (
     <WrappedStudio
       projects={data!.wrappedProjects || []}
@@ -2172,8 +2176,6 @@ function WorkspaceApp({
     />
   );
 
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
   const renderYearbook = () => (
     <YearReview
       memories={data!.memories}
@@ -2339,10 +2341,7 @@ function WorkspaceApp({
     if (!data) return <div className="loading-state"><div className="loader-orbit" /><p>Preparing your space...</p></div>;
     switch (page) {
       case 'home': return renderHome();
-<<<<<<< HEAD
       case 'wrapped': return renderWrapped();
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
       case 'create': return renderCreate();
       case 'appreciation': return renderExperiences('appreciation');
       case 'greetings': return renderExperiences('greetings');
@@ -2452,15 +2451,9 @@ function WorkspaceApp({
       <nav className="mobile-nav">
         {[
           { id: 'home' as Page, icon: LayoutDashboard, label: 'Home' },
-<<<<<<< HEAD
           { id: 'wrapped' as Page, icon: Sparkles, label: 'Wrapped' },
           { id: 'create' as Page, icon: Plus, label: 'Create' },
           { id: 'memories' as Page, icon: BookHeart, label: 'Memories' },
-=======
-          { id: 'create' as Page, icon: Plus, label: 'Create' },
-          { id: 'memories' as Page, icon: BookHeart, label: 'Memories' },
-          { id: 'people' as Page, icon: Users, label: 'People' },
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
           { id: 'space' as Page, icon: CircleUserRound, label: 'My space' },
         ].map(x => {
           const I = x.icon;

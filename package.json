@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "node tests/run-tests.mjs",
     "check:syntax": "node tests/check-syntax.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit && node tests/check-syntax.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

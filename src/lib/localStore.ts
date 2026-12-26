@@ -160,10 +160,7 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     celebrations: celebrations as Workspace['celebrations'],
     journalEntries: journalEntries as Workspace['journalEntries'],
     designs: designs as Workspace['designs'],
-<<<<<<< HEAD
     wrappedProjects: wrappedProjects as Workspace['wrappedProjects'],
-=======
->>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
     notificationSettings: {
       enabled: Boolean(settings?.enabled),
       time: validDateTime(settings?.time, '09:00'),
