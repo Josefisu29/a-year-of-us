@@ -1,5 +1,31 @@
 # Changelog — A Year of Us
 
+## v3.2.0 — Wrapped Studio, Cloud Sync, Media Intelligence & Secure Sharing Upgrade
+
+### Added
+- **Full Cloud Media Synchronisation**: Pluggable `MediaStorageProvider` architecture (`LocalIndexedDbProvider` + `CloudApiStorageProvider`) with single and resumable chunked uploads, SHA-256 verification and duplicate detection, explicit sync states, versioned project sync and recoverable `409 Conflict` snapshots (`CloudMediaSyncPanel`).
+- **Guest Cloud Media Hosting**: Controlled server-side Express hosting routes (`/api/hosted/*`) allowing unauthenticated guests to publish photo/video Wrapped stories with explicit consent, configurable retention (1–30 days), upload progress, cancellation, deletion and automatic expiry sweeping.
+- **QR Code Generation**: Local scannable PNG and SVG QR code generator (`qrService.ts` + `QrCodeModal.tsx`) with High error correction, safe centered brand mark, quiet zones, Light/Dark/Editorial themes and printable keepsake cards across Wrapped Studio, Appreciation experiences, Hosted Links and Appreciation Campaigns.
+- **Video Trimming & Advanced Editing (`VideoEditorStudio`)**: Real HTML5 playback preview, start/end trim controls with frame-nudge buttons, cover-frame capture, mute/volume, 90° rotation, aspect ratio selection, clip captions, background soundtrack upload with fade-in/fade-out, codec capability indicator and undo/redo.
+- **MP4 Video Rendering (`mp4Renderer.ts` + `Mp4ExportPanel`)**: Real client-side Canvas 2D + WebCodecs (`VideoEncoder` H.264 + `AudioEncoder` AAC) + `mp4-muxer` renderer producing genuine `.mp4` (`video/mp4`) files, with upfront capability detection and honest `.webm` (`MediaRecorder`) fallback (never renames `.webm` to `.mp4`).
+- **Advanced Scene Drag-and-Drop (`SceneEditorWorkspace`)**: Three-area workspace (scene & media library, live scene stage, selected scene properties) + horizontal timeline with drag-and-drop scene reordering and media assignment, insert/duplicate/delete/lock/hide/group/transition/duration controls, keyboard `Alt+Arrow` reordering, 50-step undo/redo and autosave.
+- **AI-Assisted Storytelling (`server/aiStoryService.ts` + `AiStoryAssistant`)**: Provider-independent server-side `/api/ai/story` endpoint backed by `@google/genai` (`ai.interactions.create`), offering 15 storytelling tasks and 10 writing tones with explicit opt-in consent, strict anti-fabrication guardrails, side-by-side comparison/restore and honest unconfigured fallback when `GEMINI_API_KEY` is unset.
+- **Individual Recipient Campaign Manager (`AppreciationCampaignManager`)**: Dedicated personal appreciation campaign workflow ("My Appreciation Campaigns") linked to My People and Wrapped templates, with per-recipient personalization, strictly isolated hosted/fragment links + QR codes, HTML keepsake and CSV export, and honest status states (`draft`, `ready`, `published`, `shared`, `archived`).
+- **Hosted Link Revocation (`HostedLinksManager` + `HostedExperienceViewer`)**: Full server-side hosted link lifecycle (`draft`, `published`, `active`, `password-protected`, `expired`, `revoked`, `deleted`) with unpredictable share IDs, SHA-256 hashed owner tokens, immediate blocking of both story manifest and hosted media upon revocation/expiry/deletion, and republishing with version increment.
+- **Password-Protected Sharing**: Server-side `crypto.scryptSync` + 16-byte salt + `crypto.timingSafeEqual` verification, per-(IP, shareId) progressive brute-force rate limiting, uniform error responses, short-lived HMAC-SHA256 Bearer tokens held strictly in memory (never `localStorage`) enforced on both manifest and hosted media fetches, and instant `passwordVersion` invalidation on password change/removal.
+
+### Improved
+- Express backend (`server.ts`) serves `/api/*` alongside Vite middleware in development and `dist/` in production on port 3000.
+- `MemoryLibrary` protects campaign-attached media from accidental deletion and surfaces sync states.
+- `migrateWorkspace()` preserves all legacy v2/v3.1 records while normalizing `appreciationCampaigns`, `hostedLinks` and `syncConflicts`.
+- Added `tests/v32-features.test.ts` (9 new unit/integration tests covering all backend security controls, sync conflicts, AI consent, QR generation, scene history and migration).
+
+### Explicit limitations & external configuration
+- Live AI storytelling requires `GEMINI_API_KEY` configured in the server environment; without it, `/api/ai/status` reports `configured: false` and the UI remains honest and non-blocking.
+- Client-side genuine `.mp4` rendering requires browser WebCodecs H.264 support; browsers without WebCodecs fall back transparently to `.webm` via `MediaRecorder` or self-contained HTML keepsake export.
+- Local `#share=` URL-fragment links remain static client-side links and cannot be revoked remotely; only server-hosted `#hosted=` links support revocation, expiration and server-enforced passwords.
+- Cloud media and hosted link storage uses the server filesystem directory configured by `HOSTED_STORAGE_DIR` (defaults to `.data/hosted`); for multi-instance production deployments, attach durable shared storage or an object-storage adapter implementing `MediaStorageProvider`.
+
 ## v3.1.0 — 2026 Wrapped Studio
 
 ### Added

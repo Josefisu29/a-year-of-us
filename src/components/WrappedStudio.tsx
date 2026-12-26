@@ -1,15 +1,28 @@
 import { useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowLeft, ArrowRight, BarChart3, BookOpen, Check, CheckCircle2, ChevronLeft, ChevronRight,
-  Clapperboard, Download, Eye, FileImage, Film, Heart, Image as ImageIcon, Layers, Link2,
-  LockKeyhole, Plus, Save, Share2, Sparkles, Trash2, Upload, Users, Video, X
+  Clapperboard, Cloud, Copy, Download, Eye, FileImage, Film, Globe, Heart, Image as ImageIcon,
+  Layers, Link2, LockKeyhole, Plus, QrCode, Save, Scissors, Share2, Sliders, Sparkles, Square,
+  Trash2, Upload, Users, Video, X
 } from 'lucide-react';
-import type { MediaAsset, Person, WrappedProject } from '../data/seed';
+import type {
+  HostedLinkEntry, MediaAsset, Person, StorageMode, SyncConflictEntry, WrappedProject, WrappedScene
+} from '../data/seed';
 import { WRAPPED_TEMPLATES, getWrappedPalette, getWrappedTemplate, type WrappedTemplate } from '../data/wrappedTemplates';
 import { saveMediaBlob, getMediaBlob, readFileAsDataUrl, stripJpegMetadata, hasExpectedMediaSignature } from '../lib/mediaStore';
 import { buildFragmentLink, type PublicWrappedPayload } from '../lib/sharing';
 import { printHtmlDocument } from '../lib/printHtml';
+import { buildDefaultScenes } from '../lib/sceneHistory';
+import { deriveProjectSyncState, formatSyncStateLabel } from '../lib/storageProvider';
+import { buildHostedLinkUrl, publishHostedExperience } from '../lib/hostedLinksClient';
 import { MediaPreview } from './MediaPreview';
+import SceneEditorWorkspace from './SceneEditorWorkspace';
+import VideoEditorStudio from './VideoEditorStudio';
+import Mp4ExportPanel from './Mp4ExportPanel';
+import AiStoryAssistant from './AiStoryAssistant';
+import QrCodeModal from './QrCodeModal';
+import HostedLinksManager from './HostedLinksManager';
+import CloudMediaSyncPanel from './CloudMediaSyncPanel';
 
 type Props = {
   projects: WrappedProject[];
@@ -17,13 +30,20 @@ type Props = {
   people: Person[];
   ownerName: string;
   isRegistered: boolean;
+  ownerId?: string;
   cloudSyncEnabled: boolean;
+  cloudMediaSecret?: string;
+  hostedLinks?: HostedLinkEntry[];
+  syncConflicts?: SyncConflictEntry[];
   onProjectsChange: (projects: WrappedProject[]) => void;
   onMediaChange: (assets: MediaAsset[]) => void;
+  onHostedLinksChange?: (links: HostedLinkEntry[]) => void;
+  onConflictsChange?: (conflicts: SyncConflictEntry[]) => void;
+  onEnsureCloudSecret?: (secret: string) => void;
   notify: (message: string) => void;
 };
 
-type EditorTab = 'story' | 'media' | 'people' | 'design';
+type EditorTab = 'story' | 'media' | 'people' | 'scenes' | 'video' | 'design' | 'export' | 'share';
 type View = 'library' | 'templates' | 'editor' | 'preview';
 type Slide = { kind: string; title: string; body: string; mediaId?: string };
 
@@ -58,17 +78,28 @@ function makeProject(template: WrappedTemplate, ownerName: string, type: Wrapped
     outputFormat: template.format, theme: template.id === 'the-year-in-frames' || template.id === 'our-family-album' || template.id === 'a-thousand-thank-yous' || template.id === 'a-letter-to-my-people' ? 'warm' : 'midnight',
     intro: 'Before the year ends, let’s remember the moments and people that made it matter.',
     highlights: '', achievements: '', lessons: '', gratitude: '', wishes: 'Here’s to a new year filled with good people, meaningful moments and fresh possibilities.',
-    people: [], mediaIds: [], status: 'draft', createdAt: date, updatedAt: date,
+    people: [], mediaIds: [], status: 'draft', storageMode: 'local-only', syncState: 'local-only', createdAt: date, updatedAt: date,
   };
 }
 
 function buildSlides(project: WrappedProject, assets: MediaAsset[] = [], includeStats = true): Slide[] {
+  if (project.scenes && project.scenes.length > 0) {
+    const visible = project.scenes.filter(s => !s.hidden);
+    if (visible.length > 0) {
+      return visible.map(s => ({
+        kind: s.label || s.kind,
+        title: s.title,
+        body: s.body,
+        mediaId: s.mediaId,
+      }));
+    }
+  }
   const template = getWrappedTemplate(project.templateId);
   const slides: Slide[] = [{ kind: 'Opening', title: project.title || `${project.year}, in stories`, body: project.intro || 'The people. The moments. The memories.' }];
   const orderedAssets = project.mediaIds.map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const mediaSlides = orderedAssets.map((asset, index) => ({
     kind: asset.kind === 'video' ? 'A year in motion' : 'A moment to keep',
-    title: asset.caption || `${asset.kind === 'video' ? 'Moving memory' : 'Memory'} · ${index + 1}`,
+    title: project.videoEdits?.[asset.id]?.caption || asset.caption || `${asset.kind === 'video' ? 'Moving memory' : 'Memory'} · ${index + 1}`,
     body: asset.name,
     mediaId: asset.id,
   }));
@@ -123,7 +154,11 @@ function templateIcon(style: WrappedTemplate['storyStyle']) {
   }
 }
 
-export default function WrappedStudio({ projects, mediaAssets, people, ownerName, isRegistered, cloudSyncEnabled, onProjectsChange, onMediaChange, notify }: Props) {
+export default function WrappedStudio({
+  projects, mediaAssets, people, ownerName, isRegistered, ownerId = '',
+  cloudSyncEnabled, cloudMediaSecret, hostedLinks = [], syncConflicts = [],
+  onProjectsChange, onMediaChange, onHostedLinksChange, onConflictsChange, onEnsureCloudSecret, notify
+}: Props) {
   const [view, setView] = useState<View>('library');
   const [tab, setTab] = useState<EditorTab>('story');
   const [activeProject, setActiveProject] = useState<WrappedProject | null>(null);
@@ -131,11 +166,31 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
   const [previewIndex, setPreviewIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [personInput, setPersonInput] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const [showAiPanel, setShowAiPanel] = useState(false);
+  const [showLibraryCloudPanel, setShowLibraryCloudPanel] = useState(false);
+
+  // Guest / Registered Hosted Sharing state
+  const [storageMode, setStorageMode] = useState<StorageMode>(isRegistered ? 'registered-cloud' : 'guest-cloud');
+  const [hostRetentionDays, setHostRetentionDays] = useState(14);
+  const [hostPassword, setHostPassword] = useState('');
+  const [hostConsent, setHostConsent] = useState(false);
+  const [hostProgress, setHostProgress] = useState<{ pct: number; label: string } | null>(null);
+  const [lastPublishedUrl, setLastPublishedUrl] = useState('');
+  const [lastTextLink, setLastTextLink] = useState('');
+  const [qrModal, setQrModal] = useState<{ title: string; recipient?: string; url: string } | null>(null);
+  const publishAbortRef = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const activeTemplate = activeProject ? getWrappedTemplate(activeProject.templateId) : null;
   const visualMediaAssets = useMemo(() => mediaAssets.filter(asset => asset.kind === 'image' || asset.kind === 'video'), [mediaAssets]);
   const selectedAssets = useMemo(() => activeProject ? activeProject.mediaIds.map(id => visualMediaAssets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset)) : [], [activeProject, visualMediaAssets]);
+  const effectiveScenes: WrappedScene[] = useMemo(() => {
+    if (!activeProject) return [];
+    return activeProject.scenes && activeProject.scenes.length > 0
+      ? activeProject.scenes
+      : buildDefaultScenes(activeProject, selectedAssets);
+  }, [activeProject, selectedAssets]);
   const slides = useMemo(() => activeProject ? buildSlides(activeProject, selectedAssets) : [], [activeProject, selectedAssets]);
   const collections = ['All templates', ...Array.from(new Set(WRAPPED_TEMPLATES.map(item => item.collection)))];
   const visibleTemplates = collection === 'All templates' ? WRAPPED_TEMPLATES : WRAPPED_TEMPLATES.filter(item => item.collection === collection);
@@ -164,12 +219,17 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
     setActiveProject(project);
     setTab('story');
     setView('editor');
+    if (project.hostedShareId) {
+      setLastPublishedUrl(buildHostedLinkUrl(project.hostedShareId));
+    } else {
+      setLastPublishedUrl('');
+    }
   };
 
   const deleteProject = (project: WrappedProject) => {
-    if (!window.confirm(`Delete “${project.title}” from this workspace? Its media files will remain in your Media Library.`)) return;
     onProjectsChange(projects.filter(item => item.id !== project.id));
     if (activeProject?.id === project.id) setActiveProject(null);
+    setConfirmDeleteId('');
     notify('Wrapped project removed. Media remains in your library.');
   };
 
@@ -195,7 +255,6 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
         }
         const id = `wrapped-media-${crypto.randomUUID()}`;
         const safeFile = isImage && file.type === 'image/jpeg' ? await stripJpegMetadata(file) : file;
-        // Avoid reading very large video files into an additional in-memory buffer just to hash them.
         const checksum = safeFile.size <= 25 * 1024 * 1024
           ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await safeFile.arrayBuffer())), byte => byte.toString(16).padStart(2, '0')).join('')
           : undefined;
@@ -207,7 +266,7 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
         created.push({
           id, name: file.name.slice(0, 180), mimeType: safeFile.type, size: safeFile.size,
           createdAt: new Date(file.lastModified || Date.now()).toISOString(), kind: isVideo ? 'video' : 'image',
-          caption: '', tags: [`wrapped-${activeProject.year}`], people: [], ...(checksum ? { checksum } : {}),
+          caption: '', tags: [`wrapped-${activeProject.year}`], people: [], syncState: 'local-only', ...(checksum ? { checksum } : {}),
         });
         if (!checksum) checksumSkipped.push(file.name);
       } catch (error) {
@@ -256,7 +315,7 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
       const blob = await getMediaBlob(asset.id);
       if (!blob) throw new Error(`The selected media file “${asset.name}” is missing from this browser. Restore it to the Media Library or remove it from this Wrapped before exporting.`);
       totalBytes += blob.size;
-      if (totalBytes > 24 * 1024 * 1024) throw new Error('This keepsake is larger than the 24 MB local export limit. Remove some media or export the full encrypted workspace backup.');
+      if (totalBytes > 24 * 1024 * 1024) throw new Error('This keepsake is larger than the 24 MB local export limit. Remove some media or publish a hosted link / MP4 export.');
       embedded.set(asset.id, { asset, dataUrl: await readFileAsDataUrl(blob) });
     }
 
@@ -284,7 +343,7 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
         notify('Print view opened. Choose Save as PDF in your browser.');
       } else {
         downloadBlob(`a-year-of-us-${activeProject?.year || 2026}-wrapped.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
-        notify('Self-contained HTML keepsake downloaded with selected media. You can send the file to recipients.');
+        notify('Self-contained HTML keepsake downloaded with selected media.');
       }
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not export this Wrapped.');
@@ -303,16 +362,80 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
       gratitude: clean(activeProject.gratitude, 1200), wishes: clean(activeProject.wishes, 1000),
       people: activeProject.people.slice(0, 20), publishedAt: nowIso(),
     };
-    if (!window.confirm('This share link contains the written story only, not your selected photos or videos. Anyone who receives or is forwarded the link can read the included text. Continue?')) return;
     try {
       const link = buildFragmentLink('share', payload as unknown as Record<string, unknown>);
-      if (navigator.share) await navigator.share({ title: payload.title, text: 'A little piece of my year, made with A Year of Us.', url: link });
-      else if (navigator.clipboard) {
+      setLastTextLink(link);
+      if (navigator.clipboard) {
         await navigator.clipboard.writeText(link);
-        notify('Text-only Wrapped link copied. Photos and videos are not included in this link; download the HTML keepsake to share your selected media.');
-      } else downloadBlob('a-year-of-us-wrapped-link.txt', new Blob([link], { type: 'text/plain' }));
+        notify('Text-only Wrapped link copied. Note: static text links carry text in the URL and cannot be remotely revoked.');
+      } else {
+        notify('Text-only Wrapped link generated below.');
+      }
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not create a share link. Shorten the text and try again.');
+    }
+  };
+
+  const publishHostedWrapped = async () => {
+    if (!activeProject) return;
+    if (!hostConsent) return notify('Please confirm upload consent before publishing a hosted link.');
+    if (hostPassword && hostPassword.trim().length < 6) return notify('Choose a password with at least 6 characters, or leave blank.');
+
+    const mode: 'guest-cloud' | 'registered-cloud' =
+      storageMode === 'registered-cloud' && isRegistered ? 'registered-cloud' : 'guest-cloud';
+
+    setBusy(true);
+    setHostProgress({ pct: 5, label: 'Initialising hosted publication…' });
+    const controller = new AbortController();
+    publishAbortRef.current = controller;
+
+    try {
+      const entry = await publishHostedExperience({
+        storageMode: mode,
+        ownerId: isRegistered ? ownerId : undefined,
+        sourceKind: 'wrapped',
+        sourceId: activeProject.id,
+        retentionDays: mode === 'guest-cloud' ? hostRetentionDays : undefined,
+        password: hostPassword.trim() || undefined,
+        consentAccepted: true,
+        mediaAssets: selectedAssets,
+        payload: {
+          kind: 'hosted-wrapped',
+          version: 1,
+          title: activeProject.title || `My ${activeProject.year} Wrapped`,
+          ownerName: activeProject.ownerName || ownerName || 'With gratitude',
+          recipient: activeProject.recipient || undefined,
+          year: activeProject.year,
+          theme: activeProject.theme,
+          templateId: activeProject.templateId,
+          outputFormat: activeProject.outputFormat,
+          story: {
+            intro: activeProject.intro,
+            highlights: activeProject.highlights,
+            achievements: activeProject.achievements,
+            lessons: activeProject.lessons,
+            gratitude: activeProject.gratitude,
+            wishes: activeProject.wishes,
+            people: activeProject.people,
+          },
+          scenes: effectiveScenes.map(s => ({ ...s })),
+          mediaIds: selectedAssets.map(a => a.id),
+        },
+        onProgress: (pct, label) => setHostProgress({ pct, label }),
+        signal: controller.signal,
+      });
+
+      const url = buildHostedLinkUrl(entry.shareId);
+      setLastPublishedUrl(url);
+      setHostPassword('');
+      update({ status: 'published', storageMode: mode, hostedShareId: entry.shareId });
+      onHostedLinksChange?.([entry, ...hostedLinks.filter(l => l.shareId !== entry.shareId)]);
+      notify(`Hosted Wrapped link published (${entry.mediaCount} media file(s) uploaded${entry.passwordProtected ? ', password-protected' : ''}).`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Hosted upload was interrupted or failed.');
+    } finally {
+      setBusy(false);
+      publishAbortRef.current = null;
     }
   };
 
@@ -330,15 +453,20 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
     <section className="wrapped-page">
       <div className="wrapped-hero">
         <div className="wrapped-hero-copy">
-          <span className="wrapped-kicker"><Sparkles size={14} /> THE TECHSPACE PRESENTS · 2026 EDITION</span>
+          <span className="wrapped-kicker"><Sparkles size={14} /> THE TECHSPACE PRESENTS · 2026 EDITION · v3.2</span>
           <h1>A Year of <em>Us.</em></h1>
           <h2>Your year. Your people. Your story.</h2>
-          <p>Bring your photographs, videos and favourite memories together. Create a personal 2026 Wrapped, thank the people who mattered and share a story worth keeping.</p>
+          <p>Bring your photographs, videos and favourite memories together. Edit scenes with drag-and-drop, trim clips, render real MP4 videos, and share via QR codes or password-protected hosted links.</p>
           <div className="wrapped-hero-actions">
             <button className="wrapped-primary" onClick={() => setView('templates')}><Sparkles size={16} /> Create your 2026 Wrapped <ArrowRight size={15} /></button>
-            <button className="wrapped-secondary" onClick={() => setView('templates')}>Explore templates <ArrowRight size={14} /></button>
+            <button className="wrapped-secondary" onClick={() => setShowLibraryCloudPanel(v => !v)}><Cloud size={15} /> {showLibraryCloudPanel ? 'Hide Sync & Hosted Links' : `Cloud Sync & Hosted Links (${hostedLinks.length})`}</button>
           </div>
-          <div className="wrapped-trust-row"><span><LockKeyhole size={13} /> Local-first creation</span><span><Users size={13} /> Guest friendly</span><span><Film size={13} /> Photos & video</span></div>
+          <div className="wrapped-trust-row">
+            <span><LockKeyhole size={13} /> Password & revocation</span>
+            <span><Users size={13} /> Guest Cloud Hosting</span>
+            <span><Film size={13} /> Trim & MP4 Render</span>
+            <span><QrCode size={13} /> Scannable QR</span>
+          </div>
         </div>
         <div className="wrapped-hero-art" aria-hidden="true">
           <div className="wrapped-art-orbit" />
@@ -350,39 +478,76 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
       </div>
 
       <div className="wrapped-access-note">
-        <div><span className="wrapped-status-dot" /> {isRegistered ? 'SIGNED-IN EXPERIENCE' : 'GUEST EXPERIENCE'} </div>
-        <p>{isRegistered ? 'Your workspace is connected to an account. Local media stays on this device unless you explicitly export or upload it through a configured media service.' : 'Create without an account. Projects and selected media are saved in this browser. Export a keepsake before changing devices or clearing browser data.'}</p>
-        {isRegistered && cloudSyncEnabled && <small>Optional cloud sync is enabled for workspace records. Local media blobs are not included in the existing cloud-sync service.</small>}
+        <div><span className="wrapped-status-dot" /> {isRegistered ? 'SIGNED-IN EXPERIENCE · CLOUD MEDIA SYNC READY' : 'GUEST EXPERIENCE · LOCAL & GUEST CLOUD HOSTING'} </div>
+        <p>{isRegistered ? 'Your account can synchronise Wrapped projects and media across devices via Cloud Media Sync, or publish revocable, password-protected hosted links.' : 'Create without an account. Keep projects 100% local in this browser, export a portable HTML keepsake / MP4 video, or opt into temporary Guest Cloud Hosting to share photos and videos via a revocable link.'}</p>
+        {isRegistered && cloudSyncEnabled && <small>Cloud workspace sync is enabled. Use Cloud Sync & Hosted Links above to upload or pull media across devices.</small>}
       </div>
 
+      {showLibraryCloudPanel && (
+        <div className="wrapped-cloud-hub">
+          <CloudMediaSyncPanel
+            isRegistered={isRegistered}
+            ownerId={ownerId}
+            cloudMediaSecret={cloudMediaSecret}
+            projects={projects}
+            mediaAssets={mediaAssets}
+            conflicts={syncConflicts}
+            onEnsureSecret={s => onEnsureCloudSecret?.(s)}
+            onProjectsChange={onProjectsChange}
+            onMediaChange={onMediaChange}
+            onConflictsChange={c => onConflictsChange?.(c)}
+            notify={notify}
+          />
+          <HostedLinksManager
+            links={hostedLinks}
+            onLinksChange={links => onHostedLinksChange?.(links)}
+            notify={notify}
+          />
+        </div>
+      )}
+
       <div className="wrapped-section-head">
-        <div><span className="eyebrow-small">YOUR STORIES</span><h2>Pick up where you left off</h2><p>Your drafts stay in this browser workspace. Registered workspace records may sync when cloud sync is enabled.</p></div>
+        <div><span className="eyebrow-small">YOUR STORIES</span><h2>Pick up where you left off</h2><p>Drafts save locally automatically and show their exact sync state.</p></div>
         <button className="wrapped-outline" onClick={() => setView('templates')}><Plus size={15} /> New Wrapped</button>
       </div>
       {projects.length ? <div className="wrapped-project-grid">{projects.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(project => {
         const template = getWrappedTemplate(project.templateId);
+        const syncState = deriveProjectSyncState(project, mediaAssets);
         return <article className="wrapped-project-card" key={project.id}>
           <div className="wrapped-project-preview" style={{ background: template.background, color: template.foreground, borderColor: `${template.accent}66` }}>
-            <span>{project.year} · A YEAR OF US</span><strong>{project.title}</strong><i>{template.name}</i><b>{project.mediaIds.length} selected memories</b>
+            <span>{project.year} · {formatSyncStateLabel(syncState).toUpperCase()}</span>
+            <strong>{project.title}</strong>
+            <i>{template.name}</i>
+            <b>{project.mediaIds.length} selected memories · {project.scenes?.length || 'Auto'} scenes</b>
           </div>
-          <div className="wrapped-project-meta"><div><strong>{project.title}</strong><small>{project.status === 'published' ? 'Published' : 'Draft'} · Updated {new Date(project.updatedAt).toLocaleDateString()}</small></div><button className="wrapped-icon-btn" onClick={() => deleteProject(project)} aria-label={`Delete ${project.title}`}><Trash2 size={15}/></button></div>
-          <button className="wrapped-card-open" onClick={() => openProject(project)}>Continue editing <ArrowRight size={14}/></button>
+          <div className="wrapped-project-meta">
+            <div>
+              <strong>{project.title}</strong>
+              <small>{project.status === 'published' ? 'Published' : 'Draft'} · Updated {new Date(project.updatedAt).toLocaleDateString()}</small>
+            </div>
+            {confirmDeleteId === project.id ? (
+              <button className="wrapped-outline compact danger-btn" onClick={() => deleteProject(project)}>Confirm</button>
+            ) : (
+              <button className="wrapped-icon-btn" onClick={() => setConfirmDeleteId(project.id)} aria-label={`Delete ${project.title}`}><Trash2 size={15} /></button>
+            )}
+          </div>
+          <button className="wrapped-card-open" onClick={() => openProject(project)}>Continue editing <ArrowRight size={14} /></button>
         </article>;
-      })}</div> : <div className="wrapped-empty"><div className="wrapped-empty-icon"><BookOpen size={26}/></div><h3>Your next favourite story starts here.</h3><p>You have no Wrapped projects yet. Choose a template and begin with your real memories.</p><button className="wrapped-primary" onClick={() => setView('templates')}><Sparkles size={15}/> Choose your first template</button></div>}
+      })}</div> : <div className="wrapped-empty"><div className="wrapped-empty-icon"><BookOpen size={26} /></div><h3>Your next favourite story starts here.</h3><p>You have no Wrapped projects yet. Choose a template and begin with your real memories.</p><button className="wrapped-primary" onClick={() => setView('templates')}><Sparkles size={15} /> Choose your first template</button></div>}
 
-      <div className="wrapped-collections-row"><div><span className="eyebrow-small">THE TEMPLATE UNIVERSE</span><h2>18 ways to tell your year.</h2><p>Different stories deserve different visual treatments. Pick the one that feels right.</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Browse all templates <ArrowRight size={14}/></button></div>
+      <div className="wrapped-collections-row"><div><span className="eyebrow-small">THE TEMPLATE UNIVERSE</span><h2>18 ways to tell your year.</h2><p>Different stories deserve different visual treatments. Pick the one that feels right.</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Browse all templates <ArrowRight size={14} /></button></div>
       <div className="wrapped-mini-templates">{WRAPPED_TEMPLATES.slice(0, 4).map(template => <button key={template.id} onClick={() => startProject(template)} style={{ background: template.background, color: template.foreground, borderColor: `${template.accent}77` }}><span>{template.badge}</span><strong>{template.name}</strong><small>{template.description}</small></button>)}</div>
     </section>
   );
 
   if (view === 'templates') return (
     <section className="wrapped-page">
-      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15}/> Back to Wrapped Studio</button><span>2026 WRAPPED · TEMPLATE LIBRARY</span></div>
+      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15} /> Back to Wrapped Studio</button><span>2026 WRAPPED · TEMPLATE LIBRARY</span></div>
       <div className="wrapped-section-head"><div><span className="eyebrow-small">START WITH A STORY SHAPE</span><h1>Choose your way to remember.</h1><p>Each template has its own scene structure, visual direction and preferred media.</p></div><span className="wrapped-template-count">18 ORIGINAL TEMPLATES</span></div>
       <div className="wrapped-filter-row">{collections.map(item => <button key={item} className={collection === item ? 'selected' : ''} onClick={() => setCollection(item)}>{item}</button>)}</div>
       <div className="wrapped-template-grid">{visibleTemplates.map(template => <button className="wrapped-template-card" key={template.id} onClick={() => startProject(template)} style={{ '--template-bg': template.background, '--template-fg': template.foreground, '--template-accent': template.accent } as CSSProperties}>
-        <div className="wrapped-template-art"><span className="wrapped-template-icon">{templateIcon(template.storyStyle)}</span><span className="wrapped-template-pill">{template.badge}</span><strong>{template.name}</strong><i>{template.storyStyle === 'stats' ? 'Your year, in real numbers.' : template.storyStyle === 'letter' ? 'A note worth keeping.' : template.storyStyle === 'video' ? 'The year, in motion.' : 'The people. The moments. The memories.'}</i><div className="wrapped-template-lines"><span/><span/><span/></div></div>
-        <div className="wrapped-template-info"><strong>{template.name}</strong><small>{template.collection}</small><p>{template.description}</p><span>Use this template <ArrowRight size={13}/></span></div>
+        <div className="wrapped-template-art"><span className="wrapped-template-icon">{templateIcon(template.storyStyle)}</span><span className="wrapped-template-pill">{template.badge}</span><strong>{template.name}</strong><i>{template.storyStyle === 'stats' ? 'Your year, in real numbers.' : template.storyStyle === 'letter' ? 'A note worth keeping.' : template.storyStyle === 'video' ? 'The year, in motion.' : 'The people. The moments. The memories.'}</i><div className="wrapped-template-lines"><span /><span /><span /></div></div>
+        <div className="wrapped-template-info"><strong>{template.name}</strong><small>{template.collection}</small><p>{template.description}</p><span>Use this template <ArrowRight size={13} /></span></div>
       </button>)}</div>
     </section>
   );
@@ -390,78 +555,366 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
   if (view === 'preview' && activeProject && activeTemplate) {
     const slide = slides[previewIndex] || slides[0];
     const asset = slide.mediaId ? mediaAssets.find(item => item.id === slide.mediaId) : undefined;
+    const hostedUrl = activeProject.hostedShareId ? buildHostedLinkUrl(activeProject.hostedShareId) : lastPublishedUrl;
     return <section className="wrapped-page">
-      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('editor')}><ArrowLeft size={15}/> Back to editor</button><span>RECIPIENT PREVIEW · {previewIndex + 1} / {slides.length}</span></div>
+      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('editor')}><ArrowLeft size={15} /> Back to editor</button><span>RECIPIENT PREVIEW · {previewIndex + 1} / {slides.length}</span></div>
       <div className="wrapped-preview-layout">
         <div className={`wrapped-preview-stage theme-${themeClass} format-${activeProject.outputFormat}`} style={{ '--preview-bg': activePalette.background, '--preview-fg': activePalette.foreground, '--preview-accent': activePalette.accent } as CSSProperties}>
           <span className="wrapped-preview-kicker">A YEAR OF US · {activeProject.year} WRAPPED</span>
-          <span className="wrapped-preview-progress">{slides.map((item, index) => <i key={`${item.kind}-${index}`} className={index <= previewIndex ? 'done' : ''}/>)}</span>
-          {asset ? <div className="wrapped-preview-media"><MediaPreview asset={asset} className="wrapped-preview-asset" objectFit="contain"/></div> : <div className="wrapped-preview-orbit"><span>✦</span></div>}
+          <span className="wrapped-preview-progress">{slides.map((item, index) => <i key={`${item.kind}-${index}`} className={index <= previewIndex ? 'done' : ''} />)}</span>
+          {asset ? <div className="wrapped-preview-media"><MediaPreview asset={asset} className="wrapped-preview-asset" objectFit="contain" /></div> : <div className="wrapped-preview-orbit"><span>✦</span></div>}
           <span className="wrapped-preview-type">{slide.kind.toUpperCase()}</span>
           <h1>{slide.title}</h1>
           {slide.body && <p>{slide.body}</p>}
           {previewIndex === slides.length - 1 && <small className="wrapped-preview-signature">{activeProject.ownerName} · THE TECHSPACE PRESENTS</small>}
-          <div className="wrapped-preview-controls"><button onClick={() => setPreviewIndex(index => Math.max(0, index - 1))} disabled={previewIndex === 0} aria-label="Previous scene"><ChevronLeft size={18}/></button><span>{previewIndex + 1} / {slides.length}</span><button onClick={() => setPreviewIndex(index => Math.min(slides.length - 1, index + 1))} disabled={previewIndex === slides.length - 1} aria-label="Next scene"><ChevronRight size={18}/></button></div>
+          <div className="wrapped-preview-controls"><button onClick={() => setPreviewIndex(index => Math.max(0, index - 1))} disabled={previewIndex === 0} aria-label="Previous scene"><ChevronLeft size={18} /></button><span>{previewIndex + 1} / {slides.length}</span><button onClick={() => setPreviewIndex(index => Math.min(slides.length - 1, index + 1))} disabled={previewIndex === slides.length - 1} aria-label="Next scene"><ChevronRight size={18} /></button></div>
         </div>
-        <aside className="wrapped-preview-side"><span className="eyebrow-small">YOUR STORY IS TAKING SHAPE</span><h2>{activeProject.title}</h2><p>Preview each scene in the order your recipient will experience it. This preview uses your selected memories and the words you supplied.</p><div className="wrapped-preview-counts"><span><ImageIcon size={15}/>{selectedAssets.filter(item => item.kind === 'image').length} photos</span><span><Video size={15}/>{selectedAssets.filter(item => item.kind === 'video').length} videos</span><span><Layers size={15}/>{slides.length} scenes</span></div><button className="wrapped-primary" onClick={() => setView('editor')}><Save size={15}/> Return to edit</button><button className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(false)}><Download size={15}/> {busy ? 'Preparing…' : 'Download keepsake with media'}</button><button className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(true)}><FileImage size={15}/> Print / Save as PDF</button><button className="wrapped-share-btn" onClick={() => void shareTextLink()}><Share2 size={15}/> Share text-only link</button><small className="wrapped-privacy-note">Text links do not carry photos or videos. The downloadable HTML keepsake embeds selected media within a local export size limit.</small></aside>
+        <aside className="wrapped-preview-side">
+          <span className="eyebrow-small">YOUR STORY IS TAKING SHAPE</span>
+          <h2>{activeProject.title}</h2>
+          <p>Preview each scene in the order your recipient will experience it.</p>
+          <div className="wrapped-preview-counts">
+            <span><ImageIcon size={15} />{selectedAssets.filter(item => item.kind === 'image').length} photos</span>
+            <span><Video size={15} />{selectedAssets.filter(item => item.kind === 'video').length} videos</span>
+            <span><Layers size={15} />{slides.length} scenes</span>
+          </div>
+          <button className="wrapped-primary" onClick={() => { setTab('share'); setView('editor'); }}><Globe size={15} /> Hosted link, Password & QR</button>
+          <button className="wrapped-outline" onClick={() => { setTab('export'); setView('editor'); }}><Clapperboard size={15} /> Render MP4 Video</button>
+          <button className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(false)}><Download size={15} /> {busy ? 'Preparing…' : 'Download HTML keepsake'}</button>
+          <button className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(true)}><FileImage size={15} /> Print / Save as PDF</button>
+          <button className="wrapped-share-btn" onClick={() => void shareTextLink()}><Share2 size={15} /> Copy text-only link</button>
+          {(hostedUrl || lastTextLink) && (
+            <button className="wrapped-outline" onClick={() => setQrModal({ title: activeProject.title, recipient: activeProject.recipient, url: hostedUrl || lastTextLink })}>
+              <QrCode size={15} /> Open QR Code
+            </button>
+          )}
+          <button className="wrapped-text-btn" onClick={() => setView('editor')}><Save size={14} /> Return to editor</button>
+        </aside>
       </div>
+      <QrCodeModal
+        open={Boolean(qrModal)}
+        title={qrModal?.title || activeProject.title}
+        recipient={qrModal?.recipient}
+        url={qrModal?.url || ''}
+        onClose={() => setQrModal(null)}
+        notify={notify}
+      />
     </section>;
   }
 
-  if (view === 'editor' && activeProject && activeTemplate) return (
-    <section className="wrapped-page">
-      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15}/> All projects</button><span>WRAPPED STUDIO · {activeProject.year}</span><div className="wrapped-subnav-actions"><span className="wrapped-saved-indicator"><CheckCircle2 size={13}/> Saved locally</span><button className="wrapped-outline compact" onClick={saveAndPreview}><Eye size={14}/> Preview</button></div></div>
-      <div className="wrapped-editor-heading"><div><span className="eyebrow-small">YOUR STORY, YOUR WAY</span><h1>Build your <em>2026 Wrapped.</em></h1><p>Start with your words, bring in the memories you choose, then preview the experience as a recipient.</p></div><div className="wrapped-editor-template"><span style={{ background: activeTemplate.background, color: activeTemplate.foreground, borderColor: activeTemplate.accent }}>{templateIcon(activeTemplate.storyStyle)}</span><div><strong>{activeTemplate.name}</strong><small>{activeTemplate.collection}</small></div><button className="wrapped-text-btn" onClick={() => setView('templates')}>Change</button></div></div>
-      <div className="wrapped-editor-progress"><button type="button" className={tab === 'story' ? 'active' : ''} onClick={() => setTab('story')}>01 · Your story</button><button type="button" className={tab === 'media' ? 'active' : ''} onClick={() => setTab('media')}>02 · Your media</button><button type="button" className={tab === 'people' ? 'active' : ''} onClick={() => setTab('people')}>03 · Your people</button><button type="button" className={tab === 'design' ? 'active' : ''} onClick={() => setTab('design')}>04 · Make it yours</button></div>
-      <div className="wrapped-editor-grid">
-        <div className="wrapped-editor-main">
-          {tab === 'story' && <div className="wrapped-form-card">
-            <div className="wrapped-form-heading"><span>01</span><div><h2>Start with the story.</h2><p>These details shape the opening and closing scenes. You can leave any optional section empty.</p></div></div>
-            <div className="wrapped-form-grid">
-              <label>Experience type<select value={activeProject.experienceType} onChange={event => update({ experienceType: event.target.value as WrappedProject['experienceType'] })}>{EXPERIENCE_TYPES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-              <label>Year<select value={activeProject.year} onChange={event => update({ year: Number(event.target.value) })}>{[2026, 2025, 2024, 2023].map(year => <option key={year} value={year}>{year}</option>)}</select></label>
-              <label className="full">Wrapped title<input maxLength={180} value={activeProject.title} onChange={event => update({ title: event.target.value })} placeholder="My 2026, in stories"/></label>
-              <label>Your name<input maxLength={100} value={activeProject.ownerName} onChange={event => update({ ownerName: event.target.value })} placeholder="Who is sharing this story?"/></label>
-              <label>For someone (optional)<input maxLength={120} value={activeProject.recipient} onChange={event => update({ recipient: event.target.value })} placeholder="A friend, family member or group"/></label>
-              <label className="full">Opening message<textarea rows={3} maxLength={2000} value={activeProject.intro} onChange={event => update({ intro: event.target.value })} placeholder="Before the year ends…"/></label>
-              <label className="full">Favourite moments<textarea rows={4} maxLength={6000} value={activeProject.highlights} onChange={event => update({ highlights: event.target.value })} placeholder="What moments do you want to remember?"/></label>
-              <label className="full">Achievements and milestones<textarea rows={3} maxLength={4000} value={activeProject.achievements} onChange={event => update({ achievements: event.target.value })} placeholder="What are you proud of this year?"/></label>
-              <label className="full">Lessons and reflections<textarea rows={3} maxLength={4000} value={activeProject.lessons} onChange={event => update({ lessons: event.target.value })} placeholder="What did this year teach you?"/></label>
-              <label className="full">A thank you<textarea rows={3} maxLength={4000} value={activeProject.gratitude} onChange={event => update({ gratitude: event.target.value })} placeholder="To everyone who made this year matter…"/></label>
-              <label className="full">Hopes for the next chapter<textarea rows={3} maxLength={3000} value={activeProject.wishes} onChange={event => update({ wishes: event.target.value })} placeholder="Here's to 2027…"/></label>
-            </div>
-          </div>}
-
-          {tab === 'media' && <div className="wrapped-form-card">
-            <div className="wrapped-form-heading"><span>02</span><div><h2>Bring your memories.</h2><p>Choose the photographs and videos you want to include. Files stay in this browser's media library until you export or configure a media-hosting service.</p></div></div>
-            <div className="wrapped-upload-panel"><div className="wrapped-upload-icon"><Upload size={22}/></div><h3>Add photos and videos</h3><p>JPG, PNG, WebP, GIF, AVIF, MP4, WebM or MOV. Images up to 25 MB and videos up to 100 MB each. File signatures are checked before saving. Duplicate checks use SHA-256 up to 25 MB; larger videos skip full-file hashing to reduce memory use. Common JPEG EXIF/IPTC metadata is removed locally; other formats are not metadata-stripped yet.</p><button className="wrapped-primary" onClick={() => fileInput.current?.click()} disabled={busy}><Plus size={15}/>{busy ? 'Adding media…' : 'Choose files'}</button><input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,video/ogg" multiple hidden onChange={event => { if (event.target.files) void addFiles(event.target.files); }}/></div>
-            <div className="wrapped-media-summary"><span><ImageIcon size={15}/> {selectedAssets.filter(asset => asset.kind === 'image').length} photos selected</span><span><Video size={15}/> {selectedAssets.filter(asset => asset.kind === 'video').length} videos selected</span><strong>{selectedAssets.length} memories</strong></div>
-            {selectedAssets.length > 0 && <div className="wrapped-selected-media">{selectedAssets.map((asset, index) => <article key={asset.id}><div className="wrapped-selected-thumb"><MediaPreview asset={asset} className="wrapped-media-thumb" objectFit="cover"/></div><div className="wrapped-selected-meta"><strong>{asset.name}</strong><small>{asset.kind} · {(asset.size / 1024 / 1024).toFixed(1)} MB</small></div><div className="wrapped-order-controls"><button onClick={() => moveMedia(asset.id, -1)} disabled={index === 0} aria-label="Move media earlier"><ChevronLeft size={14}/></button><button onClick={() => moveMedia(asset.id, 1)} disabled={index === selectedAssets.length - 1} aria-label="Move media later"><ChevronRight size={14}/></button><button onClick={() => toggleMedia(asset)} aria-label="Remove from this Wrapped"><X size={14}/></button></div></article>)}</div>}
-            <div className="wrapped-library-picker"><h3>Or choose from your existing Media Library</h3><p>Only items you select will appear in this Wrapped.</p>{visualMediaAssets.length ? <div className="wrapped-library-list">{visualMediaAssets.map(asset => <label key={asset.id} className={activeProject.mediaIds.includes(asset.id) ? 'chosen' : ''}><input type="checkbox" checked={activeProject.mediaIds.includes(asset.id)} onChange={() => toggleMedia(asset)}/><span className="wrapped-file-icon">{asset.kind === 'video' ? <Video size={15}/> : <ImageIcon size={15}/>}</span><span><strong>{asset.name}</strong><small>{asset.kind} · {(asset.size / 1024 / 1024).toFixed(1)} MB</small></span><Check size={15}/></label>)}</div> : <p className="wrapped-muted-empty">Your media library is empty. Choose files above to begin.</p>}</div>
-            <p className="wrapped-privacy-note"><LockKeyhole size={13}/> Media is stored locally in this browser. Do not assume it is included in cloud sync or a text-only share link.</p>
-          </div>}
-
-          {tab === 'people' && <div className="wrapped-form-card">
-            <div className="wrapped-form-heading"><span>03</span><div><h2>Celebrate your people.</h2><p>Add the people you want to recognise. Names are supplied by you; the app does not guess relationships from photographs.</p></div></div>
-            <div className="wrapped-add-person"><input value={personInput} onChange={event => setPersonInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addPerson(); }}} maxLength={80} placeholder="Add a name to this story"/><button className="wrapped-primary" onClick={addPerson} disabled={!personInput.trim()}><Plus size={14}/> Add person</button></div>
-            {people.length > 0 && <div className="wrapped-known-people"><h3>From your people directory</h3><div>{people.map(person => <button key={person.id} className={activeProject.people.includes(person.name) ? 'selected' : ''} onClick={() => update({ people: activeProject.people.includes(person.name) ? activeProject.people.filter(name => name !== person.name) : [...activeProject.people, person.name] })}><span>{person.initials || person.name.slice(0, 1)}</span>{person.name}{activeProject.people.includes(person.name) && <Check size={13}/>}</button>)}</div></div>}
-            <div className="wrapped-added-people"><h3>People in this Wrapped</h3>{activeProject.people.length ? activeProject.people.map(name => <span key={name}>{name}<button onClick={() => update({ people: activeProject.people.filter(item => item !== name) })} aria-label={`Remove ${name}`}><X size={12}/></button></span>) : <p>No names added yet. This section is optional.</p>}</div>
-            <label className="wrapped-full-label">Personal appreciation for your people<textarea rows={5} maxLength={4000} value={activeProject.gratitude} onChange={event => update({ gratitude: event.target.value })} placeholder="Thank you for showing up, for the laughter, the support and the memories…"/></label>
-          </div>}
-
-          {tab === 'design' && <div className="wrapped-form-card">
-            <div className="wrapped-form-heading"><span>04</span><div><h2>Make it feel like yours.</h2><p>Choose how your finished story should be presented.</p></div></div>
-            <div className="wrapped-choice-block"><h3>Visual theme</h3><div className="wrapped-theme-options"><button className={activeProject.theme === 'midnight' ? 'selected' : ''} onClick={() => update({ theme: 'midnight' })}><span className="theme-swatch midnight-swatch"/>Midnight Memories</button><button className={activeProject.theme === 'warm' ? 'selected' : ''} onClick={() => update({ theme: 'warm' })}><span className="theme-swatch warm-swatch"/>Our Little Moments</button><button className={activeProject.theme === 'celebration' ? 'selected' : ''} onClick={() => update({ theme: 'celebration' })}><span className="theme-swatch celebration-swatch"/>The Celebration</button></div></div>
-            <div className="wrapped-choice-block"><h3>Output format</h3><div className="wrapped-format-options"><button className={activeProject.outputFormat === 'vertical' ? 'selected' : ''} onClick={() => update({ outputFormat: 'vertical' })}><span className="format-shape vertical-shape"/>Vertical story <small>9:16</small></button><button className={activeProject.outputFormat === 'cinematic' ? 'selected' : ''} onClick={() => update({ outputFormat: 'cinematic' })}><span className="format-shape cinema-shape"/>Cinematic <small>16:9</small></button><button className={activeProject.outputFormat === 'square' ? 'selected' : ''} onClick={() => update({ outputFormat: 'square' })}><span className="format-shape square-shape"/>Square <small>1:1</small></button><button className={activeProject.outputFormat === 'print' ? 'selected' : ''} onClick={() => update({ outputFormat: 'print' })}><span className="format-shape print-shape"/>Print <small>A4</small></button></div></div>
-            <div className="wrapped-choice-block"><h3>Story template</h3><div className="wrapped-selected-template" style={{ background: activeTemplate.background, color: activeTemplate.foreground, borderColor: activeTemplate.accent }}><span>{activeTemplate.badge}</span><strong>{activeTemplate.name}</strong><p>{activeTemplate.description}</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Choose a different template <ArrowRight size={14}/></button></div>
-            <div className="wrapped-choice-block"><h3>Optional audio</h3><p className="wrapped-audio-note">Audio is not added automatically. The holiday edition preserves original video audio in the keepsake export. Background music and narration can be introduced as a separate licensed-media feature.</p></div>
-          </div>}
-          <div className="wrapped-editor-actions"><button className="wrapped-outline" onClick={() => setView('library')}><ArrowLeft size={14}/> Exit editor</button><button className="wrapped-primary" onClick={saveAndPreview}><Eye size={15}/> Preview my Wrapped <ArrowRight size={14}/></button></div>
+  if (view === 'editor' && activeProject && activeTemplate) {
+    const syncState = deriveProjectSyncState(activeProject, mediaAssets);
+    const fullWidthTab = tab === 'scenes' || tab === 'video' || tab === 'export' || tab === 'share';
+    return (
+      <section className="wrapped-page">
+        <div className="wrapped-subnav">
+          <button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15} /> All projects</button>
+          <span>WRAPPED STUDIO · {activeProject.year}</span>
+          <div className="wrapped-subnav-actions">
+            <span className="wrapped-saved-indicator"><CheckCircle2 size={13} /> {formatSyncStateLabel(syncState)}</span>
+            <button className="wrapped-outline compact" onClick={saveAndPreview}><Eye size={14} /> Preview</button>
+          </div>
         </div>
-        <aside className="wrapped-editor-aside"><div className="wrapped-aside-card"><span className="eyebrow-small">PROJECT CHECKLIST</span><h3>Your story, at a glance</h3><div><CheckCircle2 size={15}/> Title {activeProject.title.trim() ? 'added' : 'needed'}</div><div><CheckCircle2 size={15}/> Creator name {activeProject.ownerName.trim() ? 'added' : 'needed'}</div><div><CheckCircle2 size={15}/> {activeProject.mediaIds.length} media selected</div><div><CheckCircle2 size={15}/> {activeProject.people.length} people added</div><div><CheckCircle2 size={15}/> {slides.length} story scenes generated</div><p>All content is saved to your local workspace as you edit. Export a keepsake before clearing this browser's data.</p></div><div className="wrapped-aside-card wrapped-aside-tip"><Sparkles size={19}/><strong>A little creative tip</strong><p>Choose a few meaningful moments rather than every photograph you own. A thoughtful story feels more personal than a crowded timeline.</p></div></aside>
-      </div>
-    </section>
-  );
+
+        <div className="wrapped-editor-heading">
+          <div>
+            <span className="eyebrow-small">YOUR STORY, YOUR WAY</span>
+            <h1>Build your <em>{activeProject.year} Wrapped.</em></h1>
+            <p>Write with optional AI assistance, choreograph scenes, trim clips, render MP4 videos, or publish a revocable password-protected link.</p>
+          </div>
+          <div className="wrapped-editor-template">
+            <span style={{ background: activeTemplate.background, color: activeTemplate.foreground, borderColor: activeTemplate.accent }}>{templateIcon(activeTemplate.storyStyle)}</span>
+            <div><strong>{activeTemplate.name}</strong><small>{activeTemplate.collection}</small></div>
+            <button className="wrapped-text-btn" onClick={() => setView('templates')}>Change</button>
+          </div>
+        </div>
+
+        <div className="wrapped-editor-progress wrapped-editor-progress-v32" role="tablist" aria-label="Wrapped editor steps">
+          <button type="button" role="tab" aria-selected={tab === 'story'} className={tab === 'story' ? 'active' : ''} onClick={() => setTab('story')}>01 · Story</button>
+          <button type="button" role="tab" aria-selected={tab === 'media'} className={tab === 'media' ? 'active' : ''} onClick={() => setTab('media')}>02 · Media</button>
+          <button type="button" role="tab" aria-selected={tab === 'people'} className={tab === 'people' ? 'active' : ''} onClick={() => setTab('people')}>03 · People</button>
+          <button type="button" role="tab" aria-selected={tab === 'scenes'} className={tab === 'scenes' ? 'active' : ''} onClick={() => setTab('scenes')}><Sliders size={13} /> 04 · Scenes</button>
+          <button type="button" role="tab" aria-selected={tab === 'video'} className={tab === 'video' ? 'active' : ''} onClick={() => setTab('video')}><Scissors size={13} /> 05 · Video</button>
+          <button type="button" role="tab" aria-selected={tab === 'design'} className={tab === 'design' ? 'active' : ''} onClick={() => setTab('design')}>06 · Theme</button>
+          <button type="button" role="tab" aria-selected={tab === 'export'} className={tab === 'export' ? 'active' : ''} onClick={() => setTab('export')}><Clapperboard size={13} /> 07 · MP4</button>
+          <button type="button" role="tab" aria-selected={tab === 'share'} className={tab === 'share' ? 'active' : ''} onClick={() => setTab('share')}><Globe size={13} /> 08 · Share & QR</button>
+        </div>
+
+        <div className={`wrapped-editor-grid ${fullWidthTab ? 'wrapped-editor-full' : ''}`}>
+          <div className="wrapped-editor-main">
+            {tab === 'story' && <div className="wrapped-form-card">
+              <div className="wrapped-form-heading">
+                <span>01</span>
+                <div>
+                  <h2>Start with the story.</h2>
+                  <p>These details shape your opening, reflection, and closing scenes. Use the optional AI Storytelling Assistant whenever you want wording ideas.</p>
+                </div>
+                <button type="button" className="wrapped-outline compact" onClick={() => setShowAiPanel(v => !v)}>
+                  <Sparkles size={14} /> {showAiPanel ? 'Hide AI Assistant' : 'AI Story Assistant'}
+                </button>
+              </div>
+
+              {showAiPanel && (
+                <AiStoryAssistant
+                  fields={[
+                    { id: 'intro', label: 'Opening message', value: activeProject.intro },
+                    { id: 'highlights', label: 'Favourite moments', value: activeProject.highlights },
+                    { id: 'achievements', label: 'Achievements & milestones', value: activeProject.achievements },
+                    { id: 'lessons', label: 'Lessons & reflections', value: activeProject.lessons },
+                    { id: 'gratitude', label: 'A thank you', value: activeProject.gratitude },
+                    { id: 'wishes', label: 'Hopes for the next chapter', value: activeProject.wishes },
+                  ]}
+                  context={{
+                    title: activeProject.title,
+                    ownerName: activeProject.ownerName,
+                    recipient: activeProject.recipient,
+                    year: activeProject.year,
+                    people: activeProject.people,
+                    sceneTitles: effectiveScenes.map(s => s.title),
+                  }}
+                  onApply={(fieldId, text) => update({ [fieldId]: text })}
+                  notify={notify}
+                />
+              )}
+
+              <div className="wrapped-form-grid">
+                <label>Experience type<select value={activeProject.experienceType} onChange={event => update({ experienceType: event.target.value as WrappedProject['experienceType'] })}>{EXPERIENCE_TYPES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+                <label>Year<select value={activeProject.year} onChange={event => update({ year: Number(event.target.value) })}>{[2026, 2025, 2024, 2023].map(year => <option key={year} value={year}>{year}</option>)}</select></label>
+                <label className="full">Wrapped title<input maxLength={180} value={activeProject.title} onChange={event => update({ title: event.target.value })} placeholder="My 2026, in stories" /></label>
+                <label>Your name<input maxLength={100} value={activeProject.ownerName} onChange={event => update({ ownerName: event.target.value })} placeholder="Who is sharing this story?" /></label>
+                <label>For someone (optional)<input maxLength={120} value={activeProject.recipient} onChange={event => update({ recipient: event.target.value })} placeholder="A friend, family member or group" /></label>
+                <label className="full">Opening message<textarea rows={3} maxLength={2000} value={activeProject.intro} onChange={event => update({ intro: event.target.value })} placeholder="Before the year ends…" /></label>
+                <label className="full">Favourite moments<textarea rows={4} maxLength={6000} value={activeProject.highlights} onChange={event => update({ highlights: event.target.value })} placeholder="What moments do you want to remember?" /></label>
+                <label className="full">Achievements and milestones<textarea rows={3} maxLength={4000} value={activeProject.achievements} onChange={event => update({ achievements: event.target.value })} placeholder="What are you proud of this year?" /></label>
+                <label className="full">Lessons and reflections<textarea rows={3} maxLength={4000} value={activeProject.lessons} onChange={event => update({ lessons: event.target.value })} placeholder="What did this year teach you?" /></label>
+                <label className="full">A thank you<textarea rows={3} maxLength={4000} value={activeProject.gratitude} onChange={event => update({ gratitude: event.target.value })} placeholder="To everyone who made this year matter…" /></label>
+                <label className="full">Hopes for the next chapter<textarea rows={3} maxLength={3000} value={activeProject.wishes} onChange={event => update({ wishes: event.target.value })} placeholder="Here's to 2027…" /></label>
+              </div>
+            </div>}
+
+            {tab === 'media' && <div className="wrapped-form-card">
+              <div className="wrapped-form-heading"><span>02</span><div><h2>Bring your memories.</h2><p>Select photographs and videos for this Wrapped. Files save locally in IndexedDB and can optionally be synced or hosted when you publish.</p></div></div>
+              <div className="wrapped-upload-panel"><div className="wrapped-upload-icon"><Upload size={22} /></div><h3>Add photos and videos</h3><p>JPG, PNG, WebP, GIF, AVIF, MP4, WebM or MOV. Images up to 25 MB and videos up to 100 MB each. File signatures are verified and JPEG EXIF metadata is stripped locally.</p><button className="wrapped-primary" onClick={() => fileInput.current?.click()} disabled={busy}><Plus size={15} />{busy ? 'Adding media…' : 'Choose files'}</button><input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,video/ogg" multiple hidden onChange={event => { if (event.target.files) void addFiles(event.target.files); }} /></div>
+              <div className="wrapped-media-summary"><span><ImageIcon size={15} /> {selectedAssets.filter(asset => asset.kind === 'image').length} photos selected</span><span><Video size={15} /> {selectedAssets.filter(asset => asset.kind === 'video').length} videos selected</span><strong>{selectedAssets.length} memories</strong></div>
+              {selectedAssets.length > 0 && <div className="wrapped-selected-media">{selectedAssets.map((asset, index) => <article key={asset.id}><div className="wrapped-selected-thumb"><MediaPreview asset={asset} className="wrapped-media-thumb" objectFit="cover" /></div><div className="wrapped-selected-meta"><strong>{asset.name}</strong><small>{asset.kind} · {(asset.size / 1024 / 1024).toFixed(1)} MB · {formatSyncStateLabel(asset.syncState || 'local-only')}</small></div><div className="wrapped-order-controls"><button onClick={() => moveMedia(asset.id, -1)} disabled={index === 0} aria-label="Move media earlier"><ChevronLeft size={14} /></button><button onClick={() => moveMedia(asset.id, 1)} disabled={index === selectedAssets.length - 1} aria-label="Move media later"><ChevronRight size={14} /></button><button onClick={() => toggleMedia(asset)} aria-label="Remove from this Wrapped"><X size={14} /></button></div></article>)}</div>}
+              <div className="wrapped-library-picker"><h3>Or choose from your existing Media Library</h3><p>Only items you select will appear in this Wrapped.</p>{visualMediaAssets.length ? <div className="wrapped-library-list">{visualMediaAssets.map(asset => <label key={asset.id} className={activeProject.mediaIds.includes(asset.id) ? 'chosen' : ''}><input type="checkbox" checked={activeProject.mediaIds.includes(asset.id)} onChange={() => toggleMedia(asset)} /><span className="wrapped-file-icon">{asset.kind === 'video' ? <Video size={15} /> : <ImageIcon size={15} />}</span><span><strong>{asset.name}</strong><small>{asset.kind} · {(asset.size / 1024 / 1024).toFixed(1)} MB</small></span><Check size={15} /></label>)}</div> : <p className="wrapped-muted-empty">Your media library is empty. Choose files above to begin.</p>}</div>
+            </div>}
+
+            {tab === 'people' && <div className="wrapped-form-card">
+              <div className="wrapped-form-heading"><span>03</span><div><h2>Celebrate your people.</h2><p>Add the people you want to recognise. Names are supplied by you; the app never guesses identities from photographs.</p></div></div>
+              <div className="wrapped-add-person"><input value={personInput} onChange={event => setPersonInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addPerson(); } }} maxLength={80} placeholder="Add a name to this story" /><button className="wrapped-primary" onClick={addPerson} disabled={!personInput.trim()}><Plus size={14} /> Add person</button></div>
+              {people.length > 0 && <div className="wrapped-known-people"><h3>From your people directory</h3><div>{people.map(person => <button key={person.id} className={activeProject.people.includes(person.name) ? 'selected' : ''} onClick={() => update({ people: activeProject.people.includes(person.name) ? activeProject.people.filter(name => name !== person.name) : [...activeProject.people, person.name] })}><span>{person.initials || person.name.slice(0, 1)}</span>{person.name}{activeProject.people.includes(person.name) && <Check size={13} />}</button>)}</div></div>}
+              <div className="wrapped-added-people"><h3>People in this Wrapped</h3>{activeProject.people.length ? activeProject.people.map(name => <span key={name}>{name}<button onClick={() => update({ people: activeProject.people.filter(item => item !== name) })} aria-label={`Remove ${name}`}><X size={12} /></button></span>) : <p>No names added yet. This section is optional.</p>}</div>
+              <label className="wrapped-full-label">Personal appreciation for your people<textarea rows={5} maxLength={4000} value={activeProject.gratitude} onChange={event => update({ gratitude: event.target.value })} placeholder="Thank you for showing up, for the laughter, the support and the memories…" /></label>
+            </div>}
+
+            {tab === 'scenes' && (
+              <SceneEditorWorkspace
+                project={activeProject}
+                mediaAssets={mediaAssets}
+                onScenesChange={nextScenes => update({ scenes: nextScenes })}
+                notify={notify}
+              />
+            )}
+
+            {tab === 'video' && (
+              <VideoEditorStudio
+                project={activeProject}
+                mediaAssets={mediaAssets}
+                onProjectPatch={patch => update(patch)}
+                notify={notify}
+              />
+            )}
+
+            {tab === 'design' && <div className="wrapped-form-card">
+              <div className="wrapped-form-heading"><span>06</span><div><h2>Make it feel like yours.</h2><p>Choose how your finished story should be presented across previews, hosted links, and MP4 exports.</p></div></div>
+              <div className="wrapped-choice-block"><h3>Visual theme</h3><div className="wrapped-theme-options"><button className={activeProject.theme === 'midnight' ? 'selected' : ''} onClick={() => update({ theme: 'midnight' })}><span className="theme-swatch midnight-swatch" />Midnight Memories</button><button className={activeProject.theme === 'warm' ? 'selected' : ''} onClick={() => update({ theme: 'warm' })}><span className="theme-swatch warm-swatch" />Our Little Moments</button><button className={activeProject.theme === 'celebration' ? 'selected' : ''} onClick={() => update({ theme: 'celebration' })}><span className="theme-swatch celebration-swatch" />The Celebration</button></div></div>
+              <div className="wrapped-choice-block"><h3>Output format</h3><div className="wrapped-format-options"><button className={activeProject.outputFormat === 'vertical' ? 'selected' : ''} onClick={() => update({ outputFormat: 'vertical' })}><span className="format-shape vertical-shape" />Vertical story <small>9:16</small></button><button className={activeProject.outputFormat === 'cinematic' ? 'selected' : ''} onClick={() => update({ outputFormat: 'cinematic' })}><span className="format-shape cinema-shape" />Cinematic <small>16:9</small></button><button className={activeProject.outputFormat === 'square' ? 'selected' : ''} onClick={() => update({ outputFormat: 'square' })}><span className="format-shape square-shape" />Square <small>1:1</small></button><button className={activeProject.outputFormat === 'print' ? 'selected' : ''} onClick={() => update({ outputFormat: 'print' })}><span className="format-shape print-shape" />Print <small>A4</small></button></div></div>
+              <div className="wrapped-choice-block"><h3>Story template</h3><div className="wrapped-selected-template" style={{ background: activeTemplate.background, color: activeTemplate.foreground, borderColor: activeTemplate.accent }}><span>{activeTemplate.badge}</span><strong>{activeTemplate.name}</strong><p>{activeTemplate.description}</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Choose a different template <ArrowRight size={14} /></button></div>
+            </div>}
+
+            {tab === 'export' && (
+              <Mp4ExportPanel
+                project={activeProject}
+                scenes={effectiveScenes}
+                mediaAssets={mediaAssets}
+                notify={notify}
+              />
+            )}
+
+            {tab === 'share' && (
+              <div className="wrapped-share-studio">
+                <div className="wrapped-form-card">
+                  <div className="wrapped-form-heading">
+                    <span>08</span>
+                    <div>
+                      <h2>Publish, Protect & Share</h2>
+                      <p>Choose your storage mode: stay 100% local, publish via temporary Guest Cloud Hosting (no account needed) or Registered Cloud Hosting with real server-side password protection and revocation.</p>
+                    </div>
+                  </div>
+
+                  <div className="storage-mode-selector" role="radiogroup" aria-label="Storage and sharing mode">
+                    {([
+                      { id: 'guest-cloud', title: 'Guest Cloud Hosting', desc: 'Temporary hosted link with your photos & videos (no account required, configurable 1–30 day retention, revocable).' },
+                      { id: 'registered-cloud', title: 'Registered Cloud Hosting', desc: isRegistered ? 'Account-linked hosted link with full media delivery, password lock, and revocation.' : 'Sign in to link hosted experiences to your account (falls back to Guest Cloud if signed out).' },
+                      { id: 'local-only', title: 'Local Only / Text Link', desc: 'Zero server upload. Generate a static text-only URL fragment or print to PDF locally.' },
+                      { id: 'portable-keepsake', title: 'Portable HTML Keepsake', desc: 'Download a single self-contained HTML file with embedded photos & videos to send privately.' },
+                    ] as Array<{ id: StorageMode; title: string; desc: string }>).map(opt => (
+                      <button
+                        type="button"
+                        key={opt.id}
+                        className={`storage-mode-card ${storageMode === opt.id ? 'selected' : ''}`}
+                        onClick={() => { setStorageMode(opt.id); update({ storageMode: opt.id }); }}
+                      >
+                        <strong>{opt.title}</strong>
+                        <small>{opt.desc}</small>
+                      </button>
+                    ))}
+                  </div>
+
+                  {(storageMode === 'guest-cloud' || storageMode === 'registered-cloud') && (
+                    <div className="hosted-publish-form">
+                      <div className="wrapped-form-grid">
+                        <label>
+                          Optional password protection (min 6 characters)
+                          <input
+                            type="password"
+                            value={hostPassword}
+                            onChange={e => setHostPassword(e.target.value)}
+                            placeholder="Leave blank for open link, or set a password"
+                          />
+                        </label>
+                        <label>
+                          {storageMode === 'guest-cloud' ? 'Guest retention period' : 'Optional expiry'}
+                          <select value={hostRetentionDays} onChange={e => setHostRetentionDays(Number(e.target.value))}>
+                            <option value={7}>7 days</option>
+                            <option value={14}>14 days (default)</option>
+                            <option value={30}>30 days</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <label className="ai-consent-box">
+                        <input type="checkbox" checked={hostConsent} onChange={e => setHostConsent(e.target.checked)} />
+                        <span>I consent to uploading this Wrapped story and {selectedAssets.length} selected media file(s) to the hosted sharing service so recipients with the link can view it. I can revoke or delete this hosted link at any time.</span>
+                      </label>
+
+                      <div className="wrapped-hero-actions">
+                        {!busy ? (
+                          <button type="button" className="wrapped-primary" onClick={() => void publishHostedWrapped()} disabled={!hostConsent}>
+                            <Globe size={15} /> Publish Hosted Link ({selectedAssets.length} media)
+                          </button>
+                        ) : (
+                          <button type="button" className="wrapped-outline" onClick={() => publishAbortRef.current?.abort()}>
+                            <Square size={14} /> Cancel upload
+                          </button>
+                        )}
+                      </div>
+
+                      {hostProgress && (
+                        <div className="mp4-progress-box">
+                          <div className="mp4-progress-meta">
+                            <strong>{hostProgress.label}</strong>
+                            <span>{hostProgress.pct}%</span>
+                          </div>
+                          <div className="mp4-progress-track">
+                            <div className="mp4-progress-fill" style={{ width: `${hostProgress.pct}%` }} />
+                          </div>
+                        </div>
+                      )}
+
+                      {lastPublishedUrl && (
+                        <div className="published-link-banner">
+                          <div>
+                            <strong>Hosted Link Ready</strong>
+                            <code>{lastPublishedUrl}</code>
+                          </div>
+                          <div className="button-row">
+                            <button type="button" className="wrapped-outline compact" onClick={() => { void navigator.clipboard?.writeText(lastPublishedUrl); notify('Hosted link copied.'); }}>
+                              <Copy size={13} /> Copy
+                            </button>
+                            <button type="button" className="wrapped-primary compact" onClick={() => setQrModal({ title: activeProject.title, recipient: activeProject.recipient, url: lastPublishedUrl })}>
+                              <QrCode size={13} /> QR Code
+                            </button>
+                            <a className="wrapped-outline compact" href={lastPublishedUrl}>Open viewer</a>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {storageMode === 'local-only' && (
+                    <div className="hosted-publish-form">
+                      <p>No files leave your device. Generate a text-only link (photos/videos excluded) or print to PDF locally.</p>
+                      <div className="button-row">
+                        <button type="button" className="wrapped-primary" onClick={() => void shareTextLink()}><Share2 size={15} /> Generate text-only link</button>
+                        <button type="button" className="wrapped-outline" onClick={() => void exportHtml(true)}><FileImage size={15} /> Print / Save as PDF</button>
+                        {lastTextLink && (
+                          <button type="button" className="wrapped-outline" onClick={() => setQrModal({ title: activeProject.title, recipient: activeProject.recipient, url: lastTextLink })}>
+                            <QrCode size={15} /> QR Code
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {storageMode === 'portable-keepsake' && (
+                    <div className="hosted-publish-form">
+                      <p>Downloads a self-contained HTML keepsake with your selected photos and videos embedded directly inside the file (up to 24 MB).</p>
+                      <div className="button-row">
+                        <button type="button" className="wrapped-primary" disabled={busy} onClick={() => void exportHtml(false)}><Download size={15} /> Download HTML keepsake</button>
+                        <button type="button" className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(true)}><FileImage size={15} /> Print / Save as PDF</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <HostedLinksManager
+                  links={hostedLinks}
+                  onLinksChange={links => onHostedLinksChange?.(links)}
+                  notify={notify}
+                />
+              </div>
+            )}
+
+            <div className="wrapped-editor-actions">
+              <button className="wrapped-outline" onClick={() => setView('library')}><ArrowLeft size={14} /> Exit editor</button>
+              <button className="wrapped-primary" onClick={saveAndPreview}><Eye size={15} /> Preview my Wrapped <ArrowRight size={14} /></button>
+            </div>
+          </div>
+
+          {!fullWidthTab && (
+            <aside className="wrapped-editor-aside">
+              <div className="wrapped-aside-card">
+                <span className="eyebrow-small">PROJECT CHECKLIST</span>
+                <h3>Your story, at a glance</h3>
+                <div><CheckCircle2 size={15} /> Title {activeProject.title.trim() ? 'added' : 'needed'}</div>
+                <div><CheckCircle2 size={15} /> Creator name {activeProject.ownerName.trim() ? 'added' : 'needed'}</div>
+                <div><CheckCircle2 size={15} /> {activeProject.mediaIds.length} media selected</div>
+                <div><CheckCircle2 size={15} /> {activeProject.people.length} people added</div>
+                <div><CheckCircle2 size={15} /> {effectiveScenes.length} editable scenes</div>
+                <p>Switch to <strong>04 · Scenes</strong> for drag-and-drop choreography, <strong>05 · Video</strong> to trim clips, <strong>07 · MP4</strong> to render video, or <strong>08 · Share & QR</strong> to publish a revocable link.</p>
+              </div>
+              <div className="wrapped-aside-card wrapped-aside-tip">
+                <Sparkles size={19} />
+                <strong>A little creative tip</strong>
+                <p>Choose a few meaningful moments rather than every photograph you own. A thoughtful story feels more personal than a crowded timeline.</p>
+              </div>
+            </aside>
+          )}
+        </div>
+
+        <QrCodeModal
+          open={Boolean(qrModal)}
+          title={qrModal?.title || activeProject.title}
+          recipient={qrModal?.recipient}
+          url={qrModal?.url || ''}
+          onClose={() => setQrModal(null)}
+          notify={notify}
+        />
+      </section>
+    );
+  }
 
   return null;
 }
@@ -469,6 +922,7 @@ export default function WrappedStudio({ projects, mediaAssets, people, ownerName
 export function SharedWrappedPage({ wrapped }: { wrapped: PublicWrappedPayload }) {
   const [copied, setCopied] = useState(false);
   const [sceneIndex, setSceneIndex] = useState(0);
+  const [showQr, setShowQr] = useState(false);
   const palette = getWrappedPalette(wrapped.theme);
   const sharedProject: WrappedProject = {
     id: 'shared-wrapped', year: wrapped.year, title: wrapped.title, ownerName: wrapped.ownerName,
@@ -479,7 +933,6 @@ export function SharedWrappedPage({ wrapped }: { wrapped: PublicWrappedPayload }
     people: wrapped.people, mediaIds: [], status: 'published',
     createdAt: wrapped.publishedAt, updatedAt: wrapped.publishedAt,
   };
-  // Media is deliberately excluded from public URL payloads, so do not show zero-media statistics.
   const scenes = buildSlides(sharedProject, [], false);
   const currentScene = scenes[sceneIndex] || scenes[0];
   const copyLink = async () => {
@@ -494,7 +947,7 @@ export function SharedWrappedPage({ wrapped }: { wrapped: PublicWrappedPayload }
   return <main className="shared-wrapped-shell" style={{ background: palette.background, color: palette.foreground, '--shared-accent': palette.accent } as CSSProperties}>
     <header><span>A YEAR OF US</span><small>THE TECHSPACE PRESENTS</small></header>
     <div className="shared-wrapped-progress" aria-label={`Scene ${sceneIndex + 1} of ${scenes.length}`}>
-      {scenes.map((scene, index) => <span key={`${scene.kind}-${index}`} className={index <= sceneIndex ? 'active' : ''}/>) }
+      {scenes.map((scene, index) => <span key={`${scene.kind}-${index}`} className={index <= sceneIndex ? 'active' : ''} />)}
     </div>
     <article className={`shared-wrapped-scene ${sceneIndex === 0 ? 'opening' : sceneIndex === scenes.length - 1 ? 'closing' : ''}`}>
       <span className="shared-wrapped-kicker">{currentScene.kind.toUpperCase()} · {wrapped.year} WRAPPED</span>
@@ -505,12 +958,19 @@ export function SharedWrappedPage({ wrapped }: { wrapped: PublicWrappedPayload }
       {sceneIndex === scenes.length - 1 && <small>A YEAR OF US · {wrapped.year} → {wrapped.year + 1}</small>}
     </article>
     <nav className="shared-wrapped-controls" aria-label="Wrapped story navigation">
-      <button onClick={() => setSceneIndex(index => Math.max(0, index - 1))} disabled={sceneIndex === 0}><ArrowLeft size={15}/> Previous</button>
+      <button onClick={() => setSceneIndex(index => Math.max(0, index - 1))} disabled={sceneIndex === 0}><ArrowLeft size={15} /> Previous</button>
       <span>{sceneIndex + 1} / {scenes.length}</span>
-      <button onClick={() => setSceneIndex(index => Math.min(scenes.length - 1, index + 1))} disabled={sceneIndex === scenes.length - 1}>Next <ArrowRight size={15}/></button>
+      <button onClick={() => setSceneIndex(index => Math.min(scenes.length - 1, index + 1))} disabled={sceneIndex === scenes.length - 1}>Next <ArrowRight size={15} /></button>
     </nav>
-    <footer><strong>Thank you for being part of the story.</strong><button onClick={() => void copyLink()}>{copied ? <Check size={14}/> : <Link2 size={14}/>} {copied ? 'Link copied' : 'Copy this keepsake link'}</button><a href={window.location.pathname}>Create your own Wrapped <ArrowRight size={13}/></a></footer>
-    <p className="shared-wrapped-disclaimer">This shared link contains the written story only. Photos and videos are not embedded in the link. The sender can share a separate self-contained keepsake file containing selected media.</p>
+    <footer>
+      <strong>Thank you for being part of the story.</strong>
+      <div className="hosted-footer-btns">
+        <button onClick={() => void copyLink()}>{copied ? <Check size={14} /> : <Link2 size={14} />} {copied ? 'Link copied' : 'Copy this keepsake link'}</button>
+        <button onClick={() => setShowQr(true)}><QrCode size={14} /> QR Code</button>
+        <a href={window.location.pathname}>Create your own Wrapped <ArrowRight size={13} /></a>
+      </div>
+    </footer>
+    <p className="shared-wrapped-disclaimer">This shared link contains the written story only. Photos and videos are not embedded in the link.</p>
+    <QrCodeModal open={showQr} title={wrapped.title} recipient={wrapped.recipient} url={window.location.href} onClose={() => setShowQr(false)} />
   </main>;
 }
-

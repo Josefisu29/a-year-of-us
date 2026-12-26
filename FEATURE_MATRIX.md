@@ -1,36 +1,20 @@
-# Feature and verification matrix — v3.1.0
+# Feature and verification matrix — v3.2.0
 
-Status vocabulary: **Implemented locally** means source workflows exist; **Automated-tested** means an included automated test covers the relevant helper/contract; **Not integration-verified** means a live browser, device, remote service or complete build check is still required.
+Classification vocabulary:
+- **Fully implemented and verified**: Real end-to-end implementation verified by automated tests, build/typecheck and live browser verification.
+- **Implemented; awaiting external configuration**: Complete working implementation whose live cloud/AI behaviour activates once the documented server environment variable or external service is configured.
+- **Local-first / browser-dependent**: Fully implemented client-side capability whose exact format/support depends on browser APIs (e.g., WebCodecs H.264 vs WebM fallback).
 
-| Module / capability | v3.1.0 status | Boundaries / remaining verification |
+| Feature / Capability | v3.2.0 Classification | Details, Boundaries & Verification |
 |---|---|---|
-| Overview, appreciation and greetings | Implemented locally | Browser workflow and responsive QA required |
-| People directory | Implemented locally | Calendar/contact integration not connected |
-| Memory Library | Implemented locally | Browser QA for image/video lifecycle, quota and large collections required |
-| Albums and folders | Implemented locally | Multi-tab concurrent edits need browser testing |
-| Celebration Engine | Implemented locally | No automatic email/SMS; RSVP exchange is a file workflow |
-| Creative Studio | Implemented locally | PNG/JPG Canvas export; PDF is browser print-to-PDF |
-| Letters and Journal | Implemented locally | Local reminder checks only while app is active; no automatic delivery |
-| Our Circle | Implemented locally | Signed/encrypted packages; client-managed roles, no identity authority or live cloud sync |
-| WebRTC transfer | Implemented locally | Requires manual signaling; STUN only, no TURN; network compatibility not guaranteed |
-| Year in Review | Implemented locally | Existing annual chapters/yearbook; remains alongside the new Wrapped Studio |
-| Wrapped Studio | Implemented locally | Guided story builder, local project records, scene-by-scene recipient preview and text-only link sharing; browser QA required |
-| Wrapped template registry | Implemented locally | 18 original template definitions with style-specific scene ordering and functional theme palettes; no full per-scene drag editor yet |
-| Wrapped Media Studio | Implemented locally | User-selected image/video files and existing image/video library items; client magic-byte checks; local IndexedDB only; 25 MB image and 100 MB video limits apply; full SHA-256 duplicate checks only up to 25 MB |
-| Wrapped keepsake export | Implemented locally | Self-contained HTML follows story scene order and embeds selected media up to 24 MB source size; PDF is browser print (video elements are omitted from print); no MP4 or ZIP output |
-| Public Wrapped link | Automated-tested | Validated text-only URL-fragment payload; no media hosting, access revocation or password protection |
-| JPEG metadata removal | Automated-tested | Removes common JPEG APP1/APP13/COM metadata; other formats/video remain unchanged |
-| Moments Calendar | Implemented locally | ICS import/export; external calendar account sync not connected |
-| Business Appreciation | Implemented locally | Draft/approval/export only; does not send campaigns |
-| IndexedDB workspace | Implemented locally | IndexedDB quota, persistence and private browsing behaviour require device testing |
-| Media IndexedDB | Implemented locally | Browser storage limits and deletion lifecycle require device testing |
-| Encrypted backups | Automated-tested | AES-GCM, wrong-passphrase and tamper tests pass; cross-browser restore QA required |
-| Circle signatures | Automated-tested | Valid signatures verify and changed content is rejected; trust/identity still requires out-of-band verification |
-| Calendar/date helpers | Automated-tested | Test suite covers date parsing, recurrence and ICS basics |
-| PWA shell/offline reopening | Implemented locally | Real install/offline/update testing required on supported browsers |
-| Local notifications | Implemented locally | Permission and OS/browser behaviour not verified on physical devices |
-| Web Push | Foundation only | Requires VAPID sender service; intentionally not presented as active |
-| Authentication/cloud sync | Integrated; not live-verified | Existing Google sign-in and optional Firestore workspace sync; requires valid Firebase setup and rules; local media blobs are not synced |
-| Production Vite build | Not verified | Dependency installation timed out in this build environment |
-| Full semantic TypeScript typecheck | Not verified | Requires project dependencies and type declarations |
-| Browser E2E/accessibility/device QA | Not verified | Must be run against a built app on actual browsers/devices |
+| 1. Full Cloud Media Synchronisation | Fully implemented and verified (local disk provider); external object storage optional | Pluggable `MediaStorageProvider` (`LocalIndexedDbProvider` + `CloudApiStorageProvider`), chunked resumable uploads, SHA-256 verification & deduplication, explicit sync states, versioned project sync, recoverable `409 Conflict` snapshots. Configure `HOSTED_STORAGE_DIR` for persistent server storage. |
+| 2. Guest Cloud Media Hosting | Fully implemented and verified | Unauthenticated guest workflow with explicit consent, configurable retention (1–30 days), upload progress, cancel, delete, server-side magic-byte checks and expiry sweeper. |
+| 3. QR Code Generation | Fully implemented and verified | Real scannable PNG & SVG QR codes (Error Correction H, safe center mark, quiet zones, Light/Dark/Editorial themes, printable keepsake card) integrated in Wrapped Studio, Experiences, Hosted Links and Appreciation Campaigns. |
+| 4. Video Trimming & Advanced Editing | Fully implemented and verified | `VideoEditorStudio` with playback preview, trim start/end sliders + nudge buttons, cover-frame capture, mute/volume, 90° rotation, aspect ratio, clip captions, background soundtrack + fade-in/out, codec badge and undo/redo. |
+| 5. MP4 Video Rendering | Local-first / browser-dependent (verified) | Genuine `.mp4` (`video/mp4`) via Canvas 2D + WebCodecs (`VideoEncoder` H.264 + `AudioEncoder` AAC) + `mp4-muxer`; honest `.webm` (`MediaRecorder`) fallback when WebCodecs H.264 is unsupported. Never renames `.webm` to `.mp4`. |
+| 6. Advanced Scene Drag-and-Drop | Fully implemented and verified | 3-area workspace + horizontal timeline, drag-and-drop scene reorder & media drop, insert/duplicate/delete/lock/hide/group/transition/duration, keyboard `Alt+Arrow` reorder, 50-step undo/redo and autosave. |
+| 7. AI-Assisted Storytelling | Implemented; awaiting external configuration (`GEMINI_API_KEY`) | Provider-independent `/api/ai/story` backed by `@google/genai` (`ai.interactions.create`), 15 tasks, 10 tones, explicit consent gate, strict anti-fabrication prompts, side-by-side compare/edit/restore. Gracefully reports unconfigured status when `GEMINI_API_KEY` is unset. |
+| 8. Individual Recipient Campaign Manager | Fully implemented and verified | Dedicated "My Appreciation Campaigns" module linked to My People & Wrapped templates; per-recipient customization, strictly isolated links + QR codes, HTML keepsake & CSV export, honest statuses (no fabricated open/read tracking). |
+| 9. Hosted Link Revocation | Fully implemented and verified | Server-side lifecycle (`draft`, `published`, `active`, `password-protected`, `expired`, `revoked`, `deleted`); immediate server blocking of BOTH manifest AND media on revoke/expire/delete; republishing; clear boundary vs static `#share=` links. |
+| 10. Password-Protected Sharing | Fully implemented and verified | Server-side `scrypt` + 16-byte salt + `timingSafeEqual`, progressive per-(IP, shareId) rate-limiting lockouts, uniform error messages, in-memory HMAC-SHA256 Bearer tokens enforced on BOTH manifest AND media, immediate `passwordVersion` invalidation on password change/remove. |
+| Existing v3.1.0 Modules (Memories, People, Celebrations, Studio, Letters, Circles, Calendar, Yearbook, Backups, PWA) | Preserved and verified | All 31 legacy automated tests, 5 analytics tests and Firestore rules test pass; backward-compatible workspace migration preserves existing records. |

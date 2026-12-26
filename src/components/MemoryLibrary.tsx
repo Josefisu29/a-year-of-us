@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, Eye, FolderPlus, ImagePlus, Pencil, Plus, Search, Star, Tag, Trash2, Upload, X
 } from 'lucide-react';
-import type { Album, AlbumFolder, Celebration, CreativeDesign, JournalEntry, Letter, MediaAsset, Memory, Person, WrappedProject } from '../data/seed';
+import type { Album, AlbumFolder, AppreciationCampaign, Celebration, CreativeDesign, JournalEntry, Letter, MediaAsset, Memory, Person, WrappedProject } from '../data/seed';
+import { formatSyncStateLabel } from '../lib/storageProvider';
 import { saveMediaBlob, deleteMediaBlob, getMediaBlob, readFileAsDataUrl } from '../lib/mediaStore';
 import { parseLocalDate } from '../lib/calendar';
 import { MediaPreview } from './MediaPreview';
@@ -19,6 +20,7 @@ type Props = {
   journalEntries: JournalEntry[];
   celebrations: Celebration[];
   wrappedProjects: WrappedProject[];
+  appreciationCampaigns?: AppreciationCampaign[];
   onChange: (patch: { memories?: Memory[]; albums?: Album[]; folders?: AlbumFolder[]; mediaAssets?: MediaAsset[] }) => void;
   notify: (message: string) => void;
   focusMemoryId?: string;
@@ -33,7 +35,7 @@ const localDate = () => {
 };
 
 export default function MemoryLibrary({
-  memories, albums, folders, mediaAssets, people, designs, letters, journalEntries, celebrations, wrappedProjects,
+  memories, albums, folders, mediaAssets, people, designs, letters, journalEntries, celebrations, wrappedProjects, appreciationCampaigns = [],
   onChange, notify, focusMemoryId, prefillPersonName, onClearPrefill
 }: Props) {
   const [query, setQuery] = useState('');
@@ -283,6 +285,11 @@ export default function MemoryLibrary({
     celebrations.filter(item => item.coverAssetId === assetId).forEach(item => usage.push(`Celebration: ${item.title}`));
     albums.filter(album => album.coverAssetId === assetId).forEach(album => usage.push(`Album cover: ${album.name}`));
     wrappedProjects.filter(project => project.mediaIds.includes(assetId)).forEach(project => usage.push(`${project.year} Wrapped: ${project.title}`));
+    appreciationCampaigns.forEach(campaign =>
+      campaign.recipients
+        .filter(r => r.mediaIds.includes(assetId))
+        .forEach(r => usage.push(`Campaign “${campaign.name}” (${r.name})`))
+    );
     return usage;
   };
 
@@ -749,7 +756,7 @@ export default function MemoryLibrary({
                   <div>
                     <strong>{asset.name}</strong>
                     <small>
-                      {asset.kind.toUpperCase()} · {(asset.size / 1024 / 1024).toFixed(1)} MB
+                      {asset.kind.toUpperCase()} · {(asset.size / 1024 / 1024).toFixed(1)} MB · {formatSyncStateLabel(asset.syncState || 'local-only')}
                     </small>
                     <small>{usage.length ? `Used by ${usage.length} item(s)` : 'Not currently attached'}</small>
                   </div>

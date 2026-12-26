@@ -1,8 +1,30 @@
-# Security and privacy notes — A Year of Us v3.1.0
+# Security and privacy notes — A Year of Us v3.2.0
 
 ## Threat model and design
 
-The default product is a local personal workspace. The browser profile and device are the primary trust boundary. A Year of Us does not operate an account server or a central application database.
+A Year of Us remains **local-first by default** (IndexedDB workspace + separate IndexedDB media store), and v3.2.0 adds an optional, controlled Express backend (`server.ts`) for Cloud Media Synchronisation, Guest Cloud Media Hosting, Hosted Link Revocation, Password-Protected Sharing and AI-Assisted Storytelling.
+
+### v3.2.0 Hosted Link Security, Password Protection & Revocation
+
+- **Hosted vs. static links**: Only server-hosted links (`#hosted=<shareId>`) support server-enforced passwords, expiration and revocation. Legacy `#share=` URL-fragment links embed text directly in the URL and cannot be revoked remotely; the interface states this clearly.
+- **Unpredictable identifiers & hashed owner tokens**: Hosted links use 128-bit random `base64url` share IDs and 192-bit owner management tokens stored server-side exclusively as SHA-256 hashes verified with `crypto.timingSafeEqual`.
+- **Password storage & verification**: Link passwords are never stored in plaintext and are never verified in client code. The server hashes passwords using `crypto.scryptSync` with a unique 16-byte random salt per password and compares digests with `crypto.timingSafeEqual`.
+- **Brute-force protection**: Password unlock attempts (`POST /api/hosted/:shareId/unlock`) enforce per-`(clientIp, shareId)` rate limiting with progressive lockout windows and uniform error messages so attackers cannot enumerate valid links or passwords.
+- **Short-lived in-memory access tokens**: Unlocking a protected link returns a short-lived HMAC-SHA256 Bearer token bound to `(shareId, passwordVersion, exp)`. The client holds this token strictly in React memory (never `localStorage`) and presents it on **both** the story manifest request and every hosted media request.
+- **Immediate invalidation**: Revoking, expiring, deleting, or changing/removing a link's password immediately blocks subsequent manifest and media fetches (`410 Gone` or `401 Unauthorized`) and invalidates all previously issued unlock tokens via `passwordVersion` rotation.
+- **Server-side media validation & path confinement**: Every uploaded hosted or cloud media file is verified server-side against allowed MIME types, size limits and file-header magic bytes, and all filesystem paths are strictly confined inside `HOSTED_STORAGE_DIR` using `path.resolve` + `path.sep` boundary checks.
+
+### v3.2.0 Cloud Media Synchronisation
+
+- Cloud media uploads use SHA-256 integrity verification, deduplication and resumable chunked transfer for larger files.
+- Project sync enforces optimistic version checks (`baseVersion`): stale writes never silently overwrite newer work; instead the server returns `409 Conflict` and preserves a recoverable conflict snapshot for explicit user resolution.
+- `deriveProjectSyncState()` never marks a Wrapped project as `Synced` while any referenced media asset is still pending, uploading or failed.
+
+### v3.2.0 AI-Assisted Storytelling Privacy
+
+- AI storytelling is strictly opt-in: every request to `POST /api/ai/story` requires `consentGranted: true` and only sends the explicit text/context submitted by the user (never background media blobs or unshared workspace records).
+- API keys (`GEMINI_API_KEY`) stay exclusively on the server and are never exposed to the browser or requested in the UI.
+- Prompts instruct the model never to fabricate memories, dates or names, and all suggestions are presented as editable drafts alongside the user's original text.
 
 ### Data storage
 
@@ -32,16 +54,15 @@ The default product is a local personal workspace. The browser profile and devic
 ### 2026 Wrapped Studio media and sharing
 
 - Wrapped Studio only processes media that the user explicitly selects. It does not scan the device gallery in the background.
-- Selected photographs and videos receive a lightweight client-side magic-byte check against the declared media type and are stored in the browser's separate IndexedDB media store. This is format sanity checking, not antivirus scanning or a substitute for server-side validation if cloud uploads are added later. Existing Firestore workspace-record sync does not transfer these media blobs to another device.
-- JPEG imports through Wrapped Studio remove common EXIF/XMP APP1, IPTC/Photoshop APP13 and comment segments. This is not a universal metadata scrubber: PNG, WebP, AVIF, GIF and video metadata are not stripped automatically. Do not assume every uploaded file is free of location or identifying metadata.
-- Self-contained HTML keepsakes embed selected photos/videos. Treat the exported file as a copy of the included personal media and share it only with intended recipients. The exporter has a 24 MB total source-media limit.
-- Public Wrapped URL-fragment links contain text only, not selected photos/videos. They are not encrypted, password-protected, server-revocable or private. Anyone who receives or is forwarded the URL can read the included text.
-- Guest media hosting, server-managed media retention, link revocation and remote access control are not implemented in v3.1.0.
-- The browser print/PDF stylesheet hides video elements. Use the standalone HTML keepsake when the recipient needs the playable selected video clips.
+- Selected photographs and videos receive client-side and (when hosted/synced) server-side magic-byte checks against the declared media type.
+- JPEG imports through Wrapped Studio remove common EXIF/XMP APP1, IPTC/Photoshop APP13 and comment segments. PNG, WebP, AVIF, GIF and video metadata are not stripped automatically.
+- Self-contained HTML keepsakes embed selected photos/videos (24 MB source-media ceiling). Treat exported files as copies of the included media.
+- Static `#share=` public URL-fragment links contain text only and are not password-protected or revocable. Use Hosted Cloud Links (`#hosted=`) whenever password protection, photo/video delivery, expiration or revocation is required.
+- Note that recipients who already downloaded or screenshotted media before a link was revoked can still retain their local copy; revocation stops all future access via the hosted link and hosted media endpoints.
 
 ### Public keepsake links
 
-Public links encode a limited selected message in a URL fragment. They are not encrypted, revocable server records, or a private album system. Anyone who obtains the URL can read the content. Do not include sensitive information.
+Static `#share=` public links encode a limited selected message in a URL fragment. They are not encrypted or server-revocable. Anyone who obtains the URL can read the text. Use `#hosted=` links when access control is required.
 
 ### Direct transfer
 

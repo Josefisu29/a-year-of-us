@@ -1,0 +1,516 @@
+import express, { type Request, type Response } from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HostedStore, isValidSafeId, type HostedPayload, type HostedStorageMode } from './server/hostedStore.ts';
+import { AI_STORY_TASKS, AI_WRITING_TONES, defaultAiStoryProvider, validateAiStoryRequest } from './server/aiStoryService.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+export function createApiApp(store = new HostedStore()) {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  app.use(express.json({ limit: '10mb' }));
+
+  const getClientIp = (req: Request): string => {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0].trim();
+    }
+    return req.socket.remoteAddress || 'unknown';
+  };
+
+  const getBearerToken = (req: Request): string => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    return '';
+  };
+
+  const getCloudCredentials = (req: Request): { ownerId: string; secret: string } => {
+    const ownerId = String(req.headers['x-cloud-owner-id'] || '').trim();
+    const secret = String(req.headers['x-cloud-sync-secret'] || '').trim();
+    return { ownerId, secret };
+  };
+
+  // ---------------------------------------------------------------------------
+  // System & Capability Discovery
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    await store.init();
+    res.json({
+      ok: true,
+      version: '3.2.0',
+      ai: {
+        configured: defaultAiStoryProvider.isConfigured(),
+        provider: defaultAiStoryProvider.name,
+        model: defaultAiStoryProvider.model,
+        tasks: AI_STORY_TASKS,
+        tones: AI_WRITING_TONES,
+      },
+      hosting: {
+        guestHostingAvailable: true,
+        cloudSyncAvailable: true,
+        defaultGuestRetentionDays: store.defaultGuestRetentionDays,
+        maxGuestRetentionDays: store.maxGuestRetentionDays,
+        maxImageMb: Math.round(store.maxImageBytes / 1024 / 1024),
+        maxVideoMb: Math.round(store.maxVideoBytes / 1024 / 1024),
+        guestQuotaMb: Math.round(store.guestQuotaBytes / 1024 / 1024),
+        cloudUserQuotaMb: Math.round(store.cloudUserQuotaBytes / 1024 / 1024),
+      },
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Feature 7: Server-Side AI-Assisted Storytelling
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/ai/status', (_req: Request, res: Response) => {
+    res.json({
+      configured: defaultAiStoryProvider.isConfigured(),
+      provider: defaultAiStoryProvider.name,
+      model: defaultAiStoryProvider.model,
+      tasks: AI_STORY_TASKS,
+      tones: AI_WRITING_TONES,
+    });
+  });
+
+  app.post('/api/ai/story', async (req: Request, res: Response) => {
+    const validated = validateAiStoryRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+    if (!defaultAiStoryProvider.isConfigured()) {
+      res.status(503).json({
+        error: 'AI storytelling is not configured on this server yet (GEMINI_API_KEY is unset). Your manual editing continues to work normally.',
+        code: 'AI_UNCONFIGURED',
+      });
+      return;
+    }
+    try {
+      const result = await defaultAiStoryProvider.generate(validated.value);
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'AI storytelling request failed.';
+      res.status(502).json({ error: message, code: 'AI_UPSTREAM_ERROR' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Features 2, 9 & 10: Guest Cloud Hosting, Hosted Links, Revocation & Passwords
+  // ---------------------------------------------------------------------------
+
+  app.post('/api/hosted/publish', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        storageMode?: HostedStorageMode;
+        ownerId?: string;
+        payload?: HostedPayload;
+        retentionDays?: number;
+        password?: string;
+        campaignId?: string;
+        campaignRecipientId?: string;
+        consentAccepted?: boolean;
+      };
+      if (!body || !body.payload || typeof body.payload !== 'object') {
+        res.status(400).json({ error: 'Missing hosted experience payload.' });
+        return;
+      }
+      const storageMode: HostedStorageMode = body.storageMode === 'registered-cloud' ? 'registered-cloud' : 'guest-cloud';
+      const { record, ownerToken } = await store.createHostedLink({
+        storageMode,
+        ownerId: body.ownerId,
+        payload: body.payload,
+        retentionDays: body.retentionDays,
+        password: body.password,
+        campaignId: body.campaignId,
+        campaignRecipientId: body.campaignRecipientId,
+        consentAccepted: Boolean(body.consentAccepted),
+      });
+      res.status(201).json({
+        shareId: record.shareId,
+        ownerToken,
+        meta: store.toPublicMeta(record),
+      });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Could not publish hosted link.' });
+    }
+  });
+
+  app.put(
+    '/api/hosted/:shareId/media/:mediaId',
+    express.raw({ type: '*/*', limit: '105mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const shareId = String(req.params.shareId || '');
+        const mediaId = String(req.params.mediaId || '');
+        const ownerToken = String(req.headers['x-owner-token'] || '').trim();
+        const mimeType = String(req.headers['x-media-mime'] || req.headers['content-type'] || 'application/octet-stream');
+        const name = decodeURIComponent(String(req.headers['x-media-name'] || 'media'));
+        const captionHeader = req.headers['x-media-caption'];
+        const caption = typeof captionHeader === 'string' && captionHeader ? decodeURIComponent(captionHeader) : undefined;
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+
+        const entry = await store.uploadHostedMedia({
+          shareId,
+          ownerToken,
+          mediaId,
+          name,
+          mimeType,
+          caption,
+          buffer,
+        });
+        res.status(201).json({ entry });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Hosted media upload failed.';
+        res.status(msg.includes('Unauthorized') ? 403 : 400).json({ error: msg });
+      }
+    }
+  );
+
+  app.get('/api/hosted/:shareId', async (req: Request, res: Response) => {
+    const shareId = String(req.params.shareId || '');
+    const record = await store.getHostedLink(shareId);
+    if (!record) {
+      res.status(404).json({ error: 'This shared experience could not be found.', status: 'deleted' });
+      return;
+    }
+    const effective = store.resolveEffectiveStatus(record);
+    const meta = store.toPublicMeta(record);
+
+    if (effective === 'revoked' || effective === 'deleted') {
+      res.status(410).json({
+        error: 'This shared experience has been revoked by its creator and is no longer accessible.',
+        status: effective,
+        meta,
+      });
+      return;
+    }
+    if (effective === 'expired') {
+      res.status(410).json({
+        error: 'This temporary shared experience has expired.',
+        status: 'expired',
+        meta,
+      });
+      return;
+    }
+
+    if (record.passwordHash) {
+      const token = getBearerToken(req);
+      if (!token || !store.verifyHostedAccessToken(token, shareId, record.passwordVersion)) {
+        res.status(401).json({
+          requiresPassword: true,
+          status: 'password-protected',
+          meta,
+          error: 'This shared experience is password-protected.',
+        });
+        return;
+      }
+    }
+
+    res.json({
+      requiresPassword: false,
+      status: effective,
+      meta,
+      payload: record.payload,
+      media: record.media,
+    });
+  });
+
+  app.post('/api/hosted/:shareId/unlock', async (req: Request, res: Response) => {
+    const shareId = String(req.params.shareId || '');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const result = await store.unlockHostedLink(shareId, password, getClientIp(req));
+    if (!result.ok) {
+      if (result.retryAfterSec) res.setHeader('Retry-After', String(result.retryAfterSec));
+      res.status(result.statusCode).json({ error: result.error, retryAfterSec: result.retryAfterSec });
+      return;
+    }
+    res.json({
+      unlocked: true,
+      accessToken: result.accessToken,
+      expiresInSec: result.expiresInSec,
+    });
+  });
+
+  app.get('/api/hosted/:shareId/media/:mediaId', async (req: Request, res: Response) => {
+    const shareId = String(req.params.shareId || '');
+    const mediaId = String(req.params.mediaId || '');
+    const token = getBearerToken(req);
+    const result = await store.readHostedMedia(shareId, mediaId, token);
+    if ('error' in result) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.setHeader('Content-Type', result.entry.mimeType);
+    res.setHeader('Content-Length', String(result.buffer.length));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Checksum', result.entry.checksum);
+    res.send(result.buffer);
+  });
+
+  app.post('/api/hosted/:shareId/revoke', async (req: Request, res: Response) => {
+    try {
+      const shareId = String(req.params.shareId || '');
+      const ownerToken = String(req.headers['x-owner-token'] || req.body?.ownerToken || '').trim();
+      const record = await store.revokeHostedLink(shareId, ownerToken);
+      res.json({ meta: store.toPublicMeta(record) });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not revoke hosted link.';
+      res.status(msg.includes('Unauthorized') ? 403 : 404).json({ error: msg });
+    }
+  });
+
+  app.post('/api/hosted/:shareId/republish', async (req: Request, res: Response) => {
+    try {
+      const shareId = String(req.params.shareId || '');
+      const ownerToken = String(req.headers['x-owner-token'] || req.body?.ownerToken || '').trim();
+      const record = await store.republishHostedLink(shareId, ownerToken, req.body?.payload, req.body?.retentionDays);
+      res.json({ meta: store.toPublicMeta(record) });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not republish hosted link.';
+      res.status(msg.includes('Unauthorized') ? 403 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/hosted/:shareId/password', async (req: Request, res: Response) => {
+    try {
+      const shareId = String(req.params.shareId || '');
+      const ownerToken = String(req.headers['x-owner-token'] || req.body?.ownerToken || '').trim();
+      const newPassword = req.body?.password === null ? null : String(req.body?.password || '');
+      const record = await store.updateHostedLinkPassword(shareId, ownerToken, newPassword);
+      res.json({ meta: store.toPublicMeta(record) });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not update password.';
+      res.status(msg.includes('Unauthorized') ? 403 : 400).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/hosted/:shareId', async (req: Request, res: Response) => {
+    try {
+      const shareId = String(req.params.shareId || '');
+      const ownerToken = String(req.headers['x-owner-token'] || '').trim();
+      await store.deleteHostedLink(shareId, ownerToken);
+      res.json({ deleted: true, shareId });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not delete hosted link.';
+      res.status(msg.includes('Unauthorized') ? 403 : 404).json({ error: msg });
+    }
+  });
+
+  app.post('/api/hosted/batch-status', async (req: Request, res: Response) => {
+    const ids = Array.isArray(req.body?.shareIds) ? req.body.shareIds.filter((id: unknown): id is string => typeof id === 'string' && isValidSafeId(id)).slice(0, 100) : [];
+    const results: Record<string, ReturnType<HostedStore['toPublicMeta']> | { status: 'deleted' }> = {};
+    for (const shareId of ids) {
+      const rec = await store.getHostedLink(shareId);
+      results[shareId] = rec ? store.toPublicMeta(rec) : { status: 'deleted' };
+    }
+    res.json({ statuses: results });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Feature 1: Full Cloud Media & Project Synchronisation
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/cloud/usage', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const usage = await store.getCloudUsage(ownerId, secret);
+      res.json(usage);
+    } catch (error) {
+      res.status(401).json({ error: error instanceof Error ? error.message : 'Unauthorized cloud sync request.' });
+    }
+  });
+
+  app.put(
+    '/api/cloud/media/:mediaId',
+    express.raw({ type: '*/*', limit: '105mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const { ownerId, secret } = getCloudCredentials(req);
+        const mediaId = String(req.params.mediaId || '');
+        const mimeType = String(req.headers['x-media-mime'] || req.headers['content-type'] || 'application/octet-stream');
+        const name = decodeURIComponent(String(req.headers['x-media-name'] || 'media'));
+        const expectedChecksum = typeof req.headers['x-media-checksum'] === 'string' ? req.headers['x-media-checksum'] : undefined;
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+        const result = await store.uploadCloudMedia({ ownerId, secret, mediaId, name, mimeType, expectedChecksum, buffer });
+        res.status(201).json(result);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Cloud media upload failed.';
+        res.status(msg.includes('authorization') || msg.includes('credentials') ? 401 : 400).json({ error: msg });
+      }
+    }
+  );
+
+  app.post('/api/cloud/uploads/init', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const session = await store.initResumableUpload({
+        ownerId,
+        secret,
+        mediaId: String(req.body?.mediaId || ''),
+        name: String(req.body?.name || 'media'),
+        mimeType: String(req.body?.mimeType || 'application/octet-stream'),
+        expectedSize: Number(req.body?.expectedSize || 1),
+        expectedChecksum: typeof req.body?.expectedChecksum === 'string' ? req.body.expectedChecksum : undefined,
+      });
+      res.status(201).json({ session });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Could not initialise resumable upload.' });
+    }
+  });
+
+  app.patch(
+    '/api/cloud/uploads/:uploadId',
+    express.raw({ type: '*/*', limit: '20mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const { ownerId, secret } = getCloudCredentials(req);
+        const uploadId = String(req.params.uploadId || '');
+        const offset = Number(req.headers['x-upload-offset'] || 0);
+        const chunk = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+        const progress = await store.appendResumableChunk({ uploadId, ownerId, secret, offset, chunk });
+        res.json(progress);
+      } catch (error) {
+        res.status(400).json({ error: error instanceof Error ? error.message : 'Chunk upload failed.' });
+      }
+    }
+  );
+
+  app.post('/api/cloud/uploads/:uploadId/complete', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const uploadId = String(req.params.uploadId || '');
+      const result = await store.completeResumableUpload({ uploadId, ownerId, secret });
+      res.status(201).json(result);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Could not complete upload.' });
+    }
+  });
+
+  app.get('/api/cloud/media/:mediaId', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const mediaId = String(req.params.mediaId || '');
+      const found = await store.downloadCloudMedia(ownerId, secret, mediaId);
+      if (!found) {
+        res.status(404).json({ error: 'Cloud media file not found.' });
+        return;
+      }
+      res.setHeader('Content-Type', found.record.mimeType);
+      res.setHeader('Content-Length', String(found.buffer.length));
+      res.setHeader('X-Content-Checksum', found.record.checksum);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.send(found.buffer);
+    } catch (error) {
+      res.status(401).json({ error: error instanceof Error ? error.message : 'Unauthorized media download.' });
+    }
+  });
+
+  app.delete('/api/cloud/media/:mediaId', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const mediaId = String(req.params.mediaId || '');
+      const deleted = await store.deleteCloudMedia(ownerId, secret, mediaId);
+      res.json({ deleted, mediaId });
+    } catch (error) {
+      res.status(401).json({ error: error instanceof Error ? error.message : 'Unauthorized media delete.' });
+    }
+  });
+
+  app.get('/api/cloud/projects', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const projects = await store.listCloudProjects(ownerId, secret);
+      const conflicts = await store.listCloudConflicts(ownerId, secret);
+      res.json({ projects, conflicts });
+    } catch (error) {
+      res.status(401).json({ error: error instanceof Error ? error.message : 'Unauthorized project sync.' });
+    }
+  });
+
+  app.put('/api/cloud/projects/:projectId', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const projectId = String(req.params.projectId || '');
+      const baseVersion = Number(req.body?.baseVersion || 0);
+      const data = req.body?.data && typeof req.body.data === 'object' ? (req.body.data as Record<string, unknown>) : {};
+      const forceOverwrite = Boolean(req.body?.forceOverwrite);
+      const result = await store.syncCloudProject({ ownerId, secret, projectId, baseVersion, data, forceOverwrite });
+      if (result.status === 'conflict') {
+        res.status(409).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Project sync failed.' });
+    }
+  });
+
+  app.delete('/api/cloud/conflicts/:conflictId', async (req: Request, res: Response) => {
+    try {
+      const { ownerId, secret } = getCloudCredentials(req);
+      const conflictId = String(req.params.conflictId || '');
+      await store.resolveCloudConflict(ownerId, secret, conflictId);
+      res.json({ resolved: true, conflictId });
+    } catch (error) {
+      res.status(401).json({ error: error instanceof Error ? error.message : 'Could not resolve conflict.' });
+    }
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const store = new HostedStore();
+  await store.init();
+  void store.sweepExpiredGuestLinks().catch(() => {});
+  setInterval(() => {
+    void store.sweepExpiredGuestLinks().catch(() => {});
+  }, 60 * 60 * 1000).unref();
+
+  const app = createApiApp(store);
+
+  if (IS_PROD) {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir, { index: false }));
+    app.use((_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`A Year of Us v3.2.0 server listening on http://localhost:${PORT}`);
+  });
+}
+
+// Only auto-start when run directly (not when imported by unit tests)
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isDirectRun) {
+  startServer().catch(error => {
+    console.error('Failed to start A Year of Us server:', error);
+    process.exit(1);
+  });
+}

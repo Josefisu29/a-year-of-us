@@ -1,27 +1,31 @@
-# A Year of Us — v3.1.0
+# A Year of Us — v3.2.0
 
 **Every moment. Every person. Every reason to be grateful.**
 
-A Year of Us is a personal, year-round space for preserving memories, creating meaningful designs, planning celebrations, writing letters, keeping a journal, appreciating people and producing an annual keepsake. It is a personal project in collaboration with **The TechSpace**.
+A Year of Us is a personal, year-round storytelling and memory-keeping platform in collaboration with **The TechSpace** — combining local-first IndexedDB resilience with optional cloud media sync, guest cloud hosting, secure password-protected/revocable sharing, QR keepsake cards, scene drag-and-drop editing, video trimming, real MP4 rendering, AI-assisted storytelling and individual recipient appreciation campaigns.
 
 ## Release status
 
-**v3.1.0 is a local-first source release candidate with a new 2026 Wrapped Studio.** The included 31 automated tests and TypeScript/TSX syntax validation pass. A production Vite build, full semantic type check, browser matrix, physical-device tests and native notification tests have not been verified in this environment because project dependencies could not be installed. Do not describe this archive as a production-verified or deployed release until those checks pass.
+**v3.2.0** upgrades v3.1.0 with all 10 platform features while preserving full backward compatibility with existing v2/v3.1 workspaces and local-first operation. See `FEATURE_MATRIX.md` and `RELEASE_REPORT.md` for transparent verification results and external configuration notes (`GEMINI_API_KEY` for live AI storytelling; `HOSTED_STORAGE_DIR` for persistent hosted/cloud storage).
 
 ## Product modules
 
-0. **2026 Wrapped Studio** — 18 original storytelling templates, guided year-story creation, local photo/video selection, recipient preview, people selection, text-only share links, self-contained HTML keepsake export and browser print-to-PDF. Guest creation does not require registration. Media remains local unless exported by the user.
+0. **2026 Wrapped Studio (v3.2.0)** — 18 original storytelling templates, 8-step studio (`Story` + AI Assistant, `Media`, `People`, `Scenes` drag-and-drop workspace, `Video` trimming & soundtrack studio, `Theme`, `MP4` WebCodecs renderer, `Share & QR`), guest & registered cloud hosting, password protection, link revocation, QR code cards, HTML keepsakes and print-to-PDF.
+1. **My Appreciation Campaigns** — multi-recipient personal appreciation campaign manager linked to My People & Wrapped templates, per-recipient customization, strictly isolated hosted/fragment links + QR codes, HTML keepsake and CSV export.
+2. **Memory Library** — albums, folders, stories, multiple photo/video attachments, people names, tags, location, search, collection export and a cross-module media shelf with sync states and reference-safe deletion.
+3. **Celebration Engine** — birthdays, graduations, weddings, anniversaries, reunions, achievements and custom occasions; invitations, guest lists, RSVP exchange, guestbook and calendar files.
+4. **Creative Studio** — editable card composition, typography, alignment, frame, accent colour, themes, photographs, saved designs, PNG/JPG export, HTML keepsakes and print-to-PDF.
+5. **Letters & Journal** — full letters (including sealed time-capsule dates), private journal entries, tags, attachments, local scheduled-date reminders and standalone exports.
+6. **Our Circle** — local shared spaces, signed invitations/contribution packages, encrypted package exchange, optional WebRTC transfer and optional live collaborative circles.
+7. **Year in Review** — annual chapters assembled from saved experiences, memories, occasions, celebrations and optionally private journal entries; exports a standalone HTML yearbook suitable for browser printing to PDF.
+8. **Moments Calendar** — month, week and agenda views, birthdays, recurring occasions, event management and ICS import/export.
+9. **Business Appreciation** — recipient lists, CSV import/export, personalised campaign drafts, per-recipient approval and downloadable communication files.
 
-1. **Memory Library** — albums, folders, stories, multiple photo/video attachments, people names, tags, location, search, collection export and a cross-module local media shelf with safe deletion of unused files.
-2. **Celebration Engine** — birthdays, graduations, weddings, anniversaries, reunions, achievements and custom occasions; invitations, guest lists, RSVP exchange, guestbook and calendar files.
-3. **Creative Studio** — editable card composition, typography, alignment, frame, accent colour, themes, photographs, saved designs, PNG/JPG export, HTML keepsakes and print-to-PDF.
-4. **Letters & Journal** — full letters, private journal entries, tags, attachments, local scheduled-date reminders and standalone exports.
-5. **Our Circle** — local shared spaces, signed invitations/contribution packages, encrypted package exchange and optional direct device transfer.
-6. **Year in Review** — annual chapters assembled from saved experiences, memories, occasions, celebrations and optionally private journal entries; exports a standalone HTML yearbook suitable for browser printing to PDF.
-7. **Moments Calendar** — month, week and agenda views, birthdays, recurring occasions, event management and ICS import/export.
-8. **Business Appreciation** — recipient lists, CSV import/export, personalised campaign drafts, per-recipient approval and downloadable communication files.
+### Optional server configuration (`.env.example`)
 
-The existing overview, appreciation/greeting flows, people directory, workspace settings, backup/restore and Inbox remain part of the application.
+- `GEMINI_API_KEY` — enables live AI-assisted storytelling via server-side `/api/ai/story` (`@google/genai`). Without this variable, the assistant remains transparently marked unconfigured and never fabricates responses.
+- `HOSTED_STORAGE_DIR` — directory for hosted links, guest cloud uploads and registered cloud media sync (defaults to `.data/hosted`).
+- `HOSTED_MAX_IMAGE_MB`, `HOSTED_MAX_VIDEO_MB`, `GUEST_DEFAULT_RETENTION_DAYS`, `GUEST_MAX_RETENTION_DAYS`, `GUEST_QUOTA_MB`, `CLOUD_USER_QUOTA_MB` — configurable storage limits and guest retention bounds.
 
 ## No-server architecture
 

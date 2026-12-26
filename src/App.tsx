@@ -5,7 +5,7 @@ import {
   CalendarHeart, Check, CheckCircle2, ChevronRight, CircleUserRound, Clock3, Cloud,
   CloudOff, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, Gift,
   HardDrive, Heart, ImagePlus, Inbox, Info, LayoutDashboard, Link2, LockKeyhole, Mail,
-  Menu, MessageSquare, Palette, Pencil, Plus, Search, Send, Settings, Share2, ShieldCheck,
+  Menu, MessageSquare, Palette, Pencil, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
   Smartphone, Sparkles, Sprout, Star, Trash2, Upload, UserPlus, Users, UsersRound, X,
   type LucideIcon
 } from 'lucide-react';
@@ -47,8 +47,13 @@ import CloudSyncPanel from './components/CloudSyncPanel';
 import LiveCirclePanel from './components/LiveCirclePanel';
 import HostedRsvpLanding from './components/HostedRsvpLanding';
 import WrappedStudio, { SharedWrappedPage } from './components/WrappedStudio';
+import HostedExperienceViewer from './components/HostedExperienceViewer';
+import AppreciationCampaignManager from './components/AppreciationCampaignManager';
+import CloudMediaSyncPanel from './components/CloudMediaSyncPanel';
+import HostedLinksManager from './components/HostedLinksManager';
+import QrCodeModal from './components/QrCodeModal';
 
-type Page = 'home' | 'wrapped' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
+type Page = 'home' | 'wrapped' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
 type FormState = {
   type: string; title: string; recipient: string; message: string; theme: string; date: string;
@@ -66,14 +71,14 @@ type PassphraseDialog = {
 
 const navGroups: { label: string; items: { id: Page; label: string; icon: LucideIcon }[] }[] = [
   { label: 'YOUR SPACE', items: [{ id: 'home', label: 'Overview', icon: LayoutDashboard }, { id: 'wrapped', label: '2026 Wrapped Studio', icon: Sparkles }, { id: 'create', label: 'Create something', icon: Plus }] },
-  { label: 'CREATE & CELEBRATE', items: [{ id: 'appreciation', label: 'Appreciation', icon: Heart }, { id: 'greetings', label: 'Greetings', icon: Gift }, { id: 'celebrations', label: 'Celebration engine', icon: CalendarHeart }, { id: 'design', label: 'Creative studio', icon: Palette }] },
+  { label: 'CREATE & CELEBRATE', items: [{ id: 'appreciation', label: 'Appreciation', icon: Heart }, { id: 'appreciation-campaigns', label: 'Appreciation campaigns', icon: Send }, { id: 'greetings', label: 'Greetings', icon: Gift }, { id: 'celebrations', label: 'Celebration engine', icon: CalendarHeart }, { id: 'design', label: 'Creative studio', icon: Palette }] },
   { label: 'PEOPLE & MEMORIES', items: [{ id: 'people', label: 'My people', icon: Users }, { id: 'calendar', label: 'Moments calendar', icon: CalendarDays }, { id: 'memories', label: 'Memory library', icon: BookHeart }, { id: 'yearbook', label: 'Year in review', icon: FileHeart }, { id: 'circles', label: 'Our Circle', icon: UsersRound }, { id: 'letters', label: 'Letters & journal', icon: Mail }] },
   { label: 'STAY CONNECTED', items: [{ id: 'inbox', label: 'Inbox', icon: Inbox }] },
   { label: 'WORK & SETTINGS', items: [{ id: 'business', label: 'Business suite', icon: BriefcaseBusiness }, { id: 'space', label: 'My space & settings', icon: Settings }, { id: 'admin', label: 'Workspace overview', icon: ShieldCheck }] }
 ];
 
 const pageTitles: Record<Page, string> = {
-  home: 'Your space', wrapped: '2026 Wrapped Studio', create: 'Create something meaningful', appreciation: 'Appreciation studio',
+  home: 'Your space', wrapped: '2026 Wrapped Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
   greetings: 'Greeting studio', design: 'Design studio', people: 'The people who matter',
   calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'Better, together',
   letters: 'Letters to tomorrow', inbox: 'A little something for you', business: 'Business appreciation',
@@ -146,6 +151,8 @@ function App() {
     if (isValidPublicExperience(publicValue)) return { kind: 'share' as const, share: publicValue };
     const inviteValue = readFragmentPayload<unknown>('invite');
     if (isValidCircleInvite(inviteValue)) return { kind: 'invite' as const, invite: inviteValue };
+    const hostedId = readSimpleHashParam('hosted');
+    if (hostedId && /^[a-zA-Z0-9_-]{4,128}$/.test(hostedId)) return { kind: 'hosted' as const, hostedId };
     const rsvpId = readSimpleHashParam('rsvp');
     if (rsvpId && /^[a-zA-Z0-9_-]{3,128}$/.test(rsvpId)) return { kind: 'rsvp' as const, rsvpId };
     const liveCircleId = readSimpleHashParam('live-circle');
@@ -157,6 +164,7 @@ function App() {
     setHashTick(t => t + 1);
   };
 
+  if (route.kind === 'hosted') return <HostedExperienceViewer shareId={route.hostedId} onExit={clearHash} />;
   if (route.kind === 'wrapped-share') return <SharedWrappedPage wrapped={route.wrapped as PublicWrappedPayload} />;
   if (route.kind === 'share') return <PublicSharePage share={route.share} />;
   if (route.kind === 'invite') return <InviteLanding invite={route.invite} />;
@@ -319,6 +327,9 @@ function WorkspaceApp({
   const [lettersInitialTab, setLettersInitialTab] = useState<'letters' | 'journal'>('letters');
   const [prefillMemoryPerson, setPrefillMemoryPerson] = useState('');
   const [prefillLetterRecipient, setPrefillLetterRecipient] = useState('');
+
+  // Experience quick QR modal state
+  const [experienceQr, setExperienceQr] = useState<{ title: string; recipient: string; url: string } | null>(null);
 
   // In-app masked passphrase dialog (replaces window.prompt)
   const [passphraseDialog, setPassphraseDialog] = useState<PassphraseDialog | null>(null);
@@ -879,6 +890,25 @@ function WorkspaceApp({
     }
   };
 
+  const openExperienceQr = (item: Pick<Experience, 'title' | 'recipient' | 'message' | 'theme'> & { type?: Experience['type'] }) => {
+    try {
+      const payload = {
+        kind: 'public-experience' as const,
+        version: 1 as const,
+        title: item.title.slice(0, 140),
+        recipient: item.recipient.slice(0, 100),
+        message: item.message.slice(0, 1800),
+        experienceType: typeLabel(item.type || 'appreciation'),
+        theme: themesList.some(theme => theme.id === item.theme) ? item.theme : 'linen',
+        publishedAt: new Date().toISOString(),
+      };
+      const link = buildFragmentLink('share', payload as unknown as Record<string, unknown>);
+      setExperienceQr({ title: item.title, recipient: item.recipient, url: link });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not create a QR link for this keepsake.');
+    }
+  };
+
   const downloadExperience = (item: Experience) => {
     const photoHtml = item.photo ? `<img class="photo" src="${escapeHtml(item.photo)}" alt="Saved keepsake photograph">` : '';
     const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(item.title)}</title><style>body{margin:0;background:#f6f2e9;color:#29352e;font-family:Georgia,serif;display:grid;place-items:center;min-height:100vh;padding:24px;box-sizing:border-box}.card{max-width:640px;width:100%;background:#fffdf8;padding:clamp(28px,7vw,68px);box-shadow:0 24px 80px #263d2918;border:1px solid #e6ddcb}.eyebrow{font:11px Arial;letter-spacing:.22em;text-transform:uppercase;color:#9a8057}.title{font-size:clamp(30px,6vw,54px);line-height:1.12;margin:24px 0}.photo{max-width:100%;max-height:360px;object-fit:cover;border-radius:10px;display:block;margin:18px 0}.message{font:17px/1.8 Arial;color:#5e655f;white-space:pre-wrap}.recipient{font:12px Arial;letter-spacing:.12em;text-transform:uppercase;color:#879186}.footer{margin-top:48px;color:#9a8057;font:12px Arial;letter-spacing:.15em}</style><main class="card"><div class="eyebrow">A Year of Us · ${escapeHtml(typeLabel(item.type))}</div><div class="recipient">For ${escapeHtml(item.recipient)}</div><h1 class="title">${escapeHtml(item.title)}</h1>${photoHtml}<p class="message">${escapeHtml(item.message)}</p><div class="footer">EVERY MOMENT. EVERY PERSON.</div></main></html>`;
@@ -1256,6 +1286,15 @@ function WorkspaceApp({
             >
               <Share2 size={13} />
               <span>Share</span>
+            </button>
+            <button
+              type="button"
+              className="icon-button tiny experience-quick-export"
+              onClick={() => openExperienceQr(item)}
+              aria-label={`Generate QR code for ${item.title}`}
+              title="Generate scannable QR code"
+            >
+              <QrCode size={13} />
             </button>
             <button
               type="button"
@@ -1751,6 +1790,7 @@ function WorkspaceApp({
       journalEntries={data!.journalEntries}
       celebrations={data!.celebrations}
       wrappedProjects={data!.wrappedProjects || []}
+      appreciationCampaigns={data!.appreciationCampaigns || []}
       onChange={patch => updateData(patch)}
       notify={notify}
       focusMemoryId={focusMemoryId}
@@ -2169,9 +2209,31 @@ function WorkspaceApp({
       people={data!.people}
       ownerName={data!.ownerDisplayName || user?.displayName || data!.workspaceName}
       isRegistered={Boolean(user)}
+      ownerId={user?.uid}
       cloudSyncEnabled={Boolean(user && data!.cloudSyncEnabled)}
+      cloudMediaSecret={data!.cloudMediaSecret}
+      hostedLinks={data!.hostedLinks || []}
+      syncConflicts={data!.syncConflicts || []}
       onProjectsChange={items => updateData({ wrappedProjects: items })}
       onMediaChange={items => updateData({ mediaAssets: items })}
+      onHostedLinksChange={links => updateData({ hostedLinks: links })}
+      onConflictsChange={conflicts => updateData({ syncConflicts: conflicts })}
+      onEnsureCloudSecret={secret => updateData({ cloudMediaSecret: secret })}
+      notify={notify}
+    />
+  );
+
+  const renderAppreciationCampaigns = () => (
+    <AppreciationCampaignManager
+      campaigns={data!.appreciationCampaigns || []}
+      people={data!.people}
+      mediaAssets={data!.mediaAssets}
+      ownerName={data!.ownerDisplayName || user?.displayName || data!.workspaceName}
+      isRegistered={Boolean(user)}
+      ownerId={user?.uid}
+      hostedLinks={data!.hostedLinks || []}
+      onCampaignsChange={items => updateData({ appreciationCampaigns: items })}
+      onHostedLinkCreated={link => updateData({ hostedLinks: [link, ...(data!.hostedLinks || []).filter(l => l.shareId !== link.shareId)] })}
       notify={notify}
     />
   );
@@ -2269,6 +2331,26 @@ function WorkspaceApp({
         notify={notify}
       />
 
+      <CloudMediaSyncPanel
+        isRegistered={Boolean(user)}
+        ownerId={user?.uid || ''}
+        cloudMediaSecret={data!.cloudMediaSecret}
+        projects={data!.wrappedProjects || []}
+        mediaAssets={data!.mediaAssets}
+        conflicts={data!.syncConflicts || []}
+        onEnsureSecret={secret => updateData({ cloudMediaSecret: secret })}
+        onProjectsChange={items => updateData({ wrappedProjects: items })}
+        onMediaChange={items => updateData({ mediaAssets: items })}
+        onConflictsChange={conflicts => updateData({ syncConflicts: conflicts })}
+        notify={notify}
+      />
+
+      <HostedLinksManager
+        links={data!.hostedLinks || []}
+        onLinksChange={links => updateData({ hostedLinks: links })}
+        notify={notify}
+      />
+
       <BackupHealthPanel
         workspace={data!}
         onUpdateProfile={patch => updateData(patch)}
@@ -2342,6 +2424,7 @@ function WorkspaceApp({
     switch (page) {
       case 'home': return renderHome();
       case 'wrapped': return renderWrapped();
+      case 'appreciation-campaigns': return renderAppreciationCampaigns();
       case 'create': return renderCreate();
       case 'appreciation': return renderExperiences('appreciation');
       case 'greetings': return renderExperiences('greetings');
@@ -2794,6 +2877,16 @@ function WorkspaceApp({
           </div>
         </div>
       )}
+
+      <QrCodeModal
+        open={Boolean(experienceQr)}
+        title={experienceQr?.title || 'A Year of Us Keepsake'}
+        subtitle="Public keepsake QR code"
+        recipient={experienceQr?.recipient}
+        url={experienceQr?.url || ''}
+        onClose={() => setExperienceQr(null)}
+        notify={notify}
+      />
 
       {toast && <div className="toast-message" role="status"><CheckCircle2 size={17} />{toast}</div>}
     </div>

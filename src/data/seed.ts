@@ -19,6 +19,7 @@ export type MediaAsset = {
   id: string; name: string; mimeType: string; size: number; createdAt: string;
   kind: 'image' | 'video' | 'file'; caption: string; tags: string[]; people: string[];
   albumId?: string; folderId?: string; memoryId?: string; checksum?: string;
+  syncState?: SyncState; cloudVersion?: number; lastSyncedAt?: string;
 };
 export type CelebrationGuest = { id: string; name: string; email?: string; status: 'pending' | 'attending' | 'declined' | 'maybe'; note?: string; respondedAt?: string; personId?: string };
 export type GuestbookEntry = { id: string; author: string; message: string; createdAt: string };
@@ -54,6 +55,57 @@ export type SharedSpace = {
   ownerName: string; role: 'owner' | 'contributor' | 'viewer'; localMemberId: string;
   members: CircleMember[]; contributions: CircleContribution[]; createdAt: string; updatedAt: string;
 };
+export type SyncState =
+  | 'local-only'
+  | 'waiting-to-upload'
+  | 'uploading'
+  | 'synced'
+  | 'downloading'
+  | 'offline-pending'
+  | 'conflict'
+  | 'failed'
+  | 'retry-required';
+
+export type StorageMode = 'local-only' | 'guest-cloud' | 'registered-cloud' | 'portable-keepsake';
+
+export type VideoEditConfig = {
+  mediaId: string;
+  trimStart: number;
+  trimEnd: number;
+  muted: boolean;
+  volume: number; // 0 to 1
+  rotation: 0 | 90 | 180 | 270;
+  aspectRatio: '9:16' | '16:9' | '1:1' | 'auto';
+  coverFrameTime?: number;
+  coverFrameDataUrl?: string;
+  caption?: string;
+  durationSec?: number;
+};
+
+export type AudioTrackConfig = {
+  mode: 'original' | 'muted' | 'soundtrack' | 'mixed';
+  soundtrackMediaId?: string;
+  soundtrackName?: string;
+  soundtrackVolume: number; // 0 to 1
+  originalVolume: number; // 0 to 1
+  fadeInSec: number;
+  fadeOutSec: number;
+};
+
+export type WrappedScene = {
+  id: string;
+  kind: 'opening' | 'media' | 'highlights' | 'milestones' | 'reflection' | 'people' | 'gratitude' | 'wishes' | 'stats' | 'closing' | 'custom';
+  label: string;
+  title: string;
+  body: string;
+  mediaId?: string;
+  durationSec: number;
+  locked?: boolean;
+  hidden?: boolean;
+  group?: string;
+  transition?: 'fade' | 'slide' | 'zoom' | 'cut';
+};
+
 export type WrappedProject = {
   id: string;
   year: number;
@@ -73,6 +125,92 @@ export type WrappedProject = {
   people: string[];
   mediaIds: string[];
   status: 'draft' | 'published';
+  createdAt: string;
+  updatedAt: string;
+  // v3.2.0 extensions (all optional for backward compatibility)
+  scenes?: WrappedScene[];
+  videoEdits?: Record<string, VideoEditConfig>;
+  audioTrack?: AudioTrackConfig;
+  storageMode?: StorageMode;
+  syncState?: SyncState;
+  syncVersion?: number;
+  lastSyncedAt?: string;
+  hostedShareId?: string;
+};
+
+export type HostedLinkStatus =
+  | 'draft'
+  | 'published'
+  | 'active'
+  | 'password-protected'
+  | 'expired'
+  | 'revoked'
+  | 'deleted';
+
+export type HostedLinkEntry = {
+  shareId: string;
+  ownerToken: string;
+  title: string;
+  recipient?: string;
+  sourceKind: 'wrapped' | 'campaign-recipient' | 'experience';
+  sourceId: string;
+  storageMode: 'guest-cloud' | 'registered-cloud';
+  status: HostedLinkStatus;
+  passwordProtected: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt?: string;
+  revokedAt?: string;
+  mediaCount: number;
+};
+
+export type SyncConflictEntry = {
+  conflictId: string;
+  projectId: string;
+  projectTitle: string;
+  detectedAt: string;
+  clientBaseVersion: number;
+  serverVersion: number;
+  localSnapshot: WrappedProject;
+  serverSnapshot: WrappedProject;
+};
+
+export type CampaignRecipientStatus = 'draft' | 'ready' | 'published' | 'shared' | 'archived';
+
+export type CampaignRecipient = {
+  id: string;
+  personId?: string;
+  name: string;
+  relationship: string;
+  category: string;
+  email?: string;
+  openingLine: string;
+  message: string;
+  wishes: string;
+  signature: string;
+  templateId: string;
+  theme: 'midnight' | 'warm' | 'celebration';
+  mediaIds: string[];
+  customSceneTitles?: string[];
+  status: CampaignRecipientStatus;
+  hostedShareId?: string;
+  fragmentShareUrl?: string;
+  passwordProtected?: boolean;
+  updatedAt: string;
+};
+
+export type AppreciationCampaign = {
+  id: string;
+  name: string;
+  occasion: string;
+  year: number;
+  ownerName: string;
+  description: string;
+  defaultTemplateId: string;
+  defaultTheme: 'midnight' | 'warm' | 'celebration';
+  status: 'active' | 'archived';
+  recipients: CampaignRecipient[];
   createdAt: string;
   updatedAt: string;
 };
@@ -117,6 +255,10 @@ export type Workspace = {
   celebrations: Celebration[]; journalEntries: JournalEntry[]; designs: CreativeDesign[];
   ownerDisplayName?: string;
   wrappedProjects: WrappedProject[];
+  appreciationCampaigns?: AppreciationCampaign[];
+  hostedLinks?: HostedLinkEntry[];
+  syncConflicts?: SyncConflictEntry[];
+  cloudMediaSecret?: string;
   lastBackupAt?: string;
   lastBackupRecordCount?: number;
   lastCloudSyncAt?: string;
@@ -236,6 +378,7 @@ export function createEmptyWorkspace(): Workspace {
   return {
     people: [], experiences: [], memories: [], occasions: [], circles: [], letters: [], inbox: [], campaigns: [],
     templates: [], sharedSpaces: [], albums: [], folders: [], mediaAssets: [], celebrations: [], journalEntries: [], designs: [], wrappedProjects: [],
+    appreciationCampaigns: [], hostedLinks: [], syncConflicts: [],
     notificationSettings: { enabled: false, time: '09:00', lastDelivered: {}, leadDays: [7, 1, 0] },
     demoMode: false, workspaceName: 'My Year of Us', createdAt: new Date().toISOString(),
     ownerDisplayName: '',

@@ -1,0 +1,8 @@
+{
+  "name": "A Year of Us",
+  "description": "A thoughtful space to appreciate people, preserve memories, build 2026 Wrapped stories, and celebrate life's moments — in collaboration with The TechSpace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

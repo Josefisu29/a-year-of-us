@@ -142,6 +142,55 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     ? settings.leadDays.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 60)
     : [7, 1, 0];
 
+  const appreciationCampaigns = records(incoming.appreciationCampaigns).map(item => ({
+    ...item,
+    id: text(item.id, `acamp-${crypto.randomUUID()}`),
+    name: text(item.name, 'Untitled appreciation campaign').slice(0, 140),
+    occasion: text(item.occasion, 'Year-End Gratitude').slice(0, 80),
+    year: Number.isInteger(item.year) ? Number(item.year) : new Date().getFullYear(),
+    ownerName: text(item.ownerName).slice(0, 100),
+    description: text(item.description).slice(0, 600),
+    defaultTemplateId: text(item.defaultTemplateId, 'you-made-a-difference').slice(0, 100),
+    defaultTheme: ['midnight', 'warm', 'celebration'].includes(text(item.defaultTheme)) ? item.defaultTheme : 'warm',
+    status: item.status === 'archived' ? 'archived' : 'active',
+    recipients: records(item.recipients).map(r => ({
+      ...r,
+      id: text(r.id, `recip-${crypto.randomUUID()}`),
+      name: text(r.name, 'Recipient').slice(0, 120),
+      relationship: text(r.relationship, 'Friend').slice(0, 80),
+      category: text(r.category, 'Friends').slice(0, 60),
+      openingLine: text(r.openingLine).slice(0, 500),
+      message: text(r.message).slice(0, 5000),
+      wishes: text(r.wishes).slice(0, 1500),
+      signature: text(r.signature).slice(0, 160),
+      templateId: text(r.templateId, 'you-made-a-difference').slice(0, 100),
+      theme: ['midnight', 'warm', 'celebration'].includes(text(r.theme)) ? r.theme : 'warm',
+      mediaIds: strings(r.mediaIds),
+      status: ['draft', 'ready', 'published', 'shared', 'archived'].includes(text(r.status)) ? r.status : 'draft',
+      updatedAt: text(r.updatedAt, new Date().toISOString()),
+    })),
+    createdAt: text(item.createdAt, new Date().toISOString()),
+    updatedAt: text(item.updatedAt, new Date().toISOString()),
+  }));
+
+  const hostedLinks = records(incoming.hostedLinks).map(item => ({
+    ...item,
+    shareId: text(item.shareId),
+    ownerToken: text(item.ownerToken),
+    title: text(item.title, 'Shared experience').slice(0, 180),
+    sourceKind: ['wrapped', 'campaign-recipient', 'experience'].includes(text(item.sourceKind)) ? item.sourceKind : 'wrapped',
+    sourceId: text(item.sourceId),
+    storageMode: item.storageMode === 'registered-cloud' ? 'registered-cloud' : 'guest-cloud',
+    status: ['draft', 'published', 'active', 'password-protected', 'expired', 'revoked', 'deleted'].includes(text(item.status)) ? item.status : 'active',
+    passwordProtected: Boolean(item.passwordProtected),
+    version: Number.isInteger(item.version) ? Number(item.version) : 1,
+    createdAt: text(item.createdAt, new Date().toISOString()),
+    updatedAt: text(item.updatedAt, new Date().toISOString()),
+    mediaCount: Number.isInteger(item.mediaCount) ? Number(item.mediaCount) : 0,
+  })).filter(item => Boolean(item.shareId));
+
+  const syncConflicts = records(incoming.syncConflicts);
+
   return {
     ...(incoming as Workspace),
     people: incoming.people as Workspace['people'],
@@ -161,6 +210,9 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     journalEntries: journalEntries as Workspace['journalEntries'],
     designs: designs as Workspace['designs'],
     wrappedProjects: wrappedProjects as Workspace['wrappedProjects'],
+    appreciationCampaigns: appreciationCampaigns as Workspace['appreciationCampaigns'],
+    hostedLinks: hostedLinks as Workspace['hostedLinks'],
+    syncConflicts: syncConflicts as Workspace['syncConflicts'],
     notificationSettings: {
       enabled: Boolean(settings?.enabled),
       time: validDateTime(settings?.time, '09:00'),
