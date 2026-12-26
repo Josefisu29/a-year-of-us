@@ -1,7 +1,9 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import type { AudioTrackConfig, MediaAsset, VideoEditConfig, WrappedProject, WrappedScene } from '../data/seed';
+import type { AudioAsset } from '../types/soundStudio';
 import { getWrappedPalette } from '../data/wrappedTemplates';
 import { getMediaBlob } from './mediaStore';
+import { renderVerifiedAudioMixBuffer } from './sound/audioExportAdapter';
 
 export type ExportAspectRatio = '9:16' | '16:9' | '1:1';
 export type ExportQuality = '720p' | '1080p';
@@ -370,6 +372,8 @@ export async function renderWrappedVideo(options: {
   project: WrappedProject;
   scenes: WrappedScene[];
   assets: MediaAsset[];
+  userAudioAssets?: AudioAsset[];
+  regionCode?: string;
   aspectRatio: ExportAspectRatio;
   quality: ExportQuality;
   fps: ExportFps;
@@ -417,6 +421,8 @@ export async function renderWrappedVideo(options: {
         supportsAacAudio: capabilities.supportsAacAudio,
         project: options.project,
         scenes: visibleScenes,
+        userAudioAssets: options.userAudioAssets || [],
+        regionCode: options.regionCode || 'NG',
         preparedMap: prepared.map,
         onProgress: options.onProgress,
         signal: options.signal,
@@ -454,13 +460,29 @@ async function renderWithWebCodecsMp4(params: {
   supportsAacAudio: boolean;
   project: WrappedProject;
   scenes: WrappedScene[];
+  userAudioAssets: AudioAsset[];
+  regionCode: string;
   preparedMap: Map<string, PreparedMedia>;
   onProgress?: (progress: RenderProgress) => void;
   signal?: AbortSignal;
 }): Promise<RenderedVideoOutput> {
-  const { ctx, canvas, width, height, fps, totalFrames, totalDurationSec, h264Codec, supportsAacAudio, project, scenes, preparedMap, onProgress, signal } = params;
+  const { ctx, canvas, width, height, fps, totalFrames, totalDurationSec, h264Codec, supportsAacAudio, project, scenes, userAudioAssets, regionCode, preparedMap, onProgress, signal } = params;
 
-  const audioBuffer = supportsAacAudio ? await decodeAudioTrackBuffer(project.audioTrack, totalDurationSec) : null;
+  // Enforce Sound Studio audio rights & mix verified soundtrack + narration + scene SFX when present
+  let audioBuffer: AudioBuffer | null = null;
+  if (supportsAacAudio) {
+    if (project.soundtrack || scenes.some(s => Boolean(s.soundEffectId))) {
+      audioBuffer = await renderVerifiedAudioMixBuffer({
+        project,
+        scenes,
+        userAudioAssets,
+        regionCode,
+        outputFormat: 'mp4',
+      });
+    } else {
+      audioBuffer = await decodeAudioTrackBuffer(project.audioTrack, totalDurationSec);
+    }
+  }
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
     target,

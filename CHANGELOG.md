@@ -1,5 +1,17 @@
 # Changelog — A Year of Us
 
+## v3.3.0 — Sound Studio, Official Music Discovery & Rights-Enforced Soundtrack Integration
+
+### Added
+- **Sound Studio (`SoundStudio.tsx`)**: Complete 6-section music and soundtrack studio integrated directly into A Year of Us: **Discover**, **Licensed Music**, **Original Sounds**, **My Audio**, **YouTube Preview**, and **Favourites & Collections**.
+- **Compliant Backend Music Discovery Gateway (`server/musicDiscoveryService.ts` + `/api/music/*`)**: Official YouTube Data API v3 proxy (`videos.list` Most Popular Music Videos + `search.list` embeddable music videos, server-only `YOUTUBE_API_KEY`), live Apple Music Public RSS regional charts (defaulting to Nigeria `NG` with Ghana, South Africa, Kenya, UK, US, Canada, and global territories), TTL caching, per-IP rate limiting, strict input/ID validation, and honest unavailable states with zero fabricated chart data.
+- **Visible Official YouTube Preview (`YouTubePreviewPlayer.tsx`)**: Standard visible 16:9 YouTube IFrame Player (`youtube-nocookie.com/embed`) with standard controls, auto-pausing of local audio, direct YouTube / YouTube Music links, and explicit discovery-only licensing notices.
+- **Licensed Music & Original Sound Effects (`licensedAudioService.ts`, `originalSoundService.ts`, `audioSynthEngine.ts`)**: 14 original studio compositions across all 12 story moods (including *Nigerian Vibes* Afro-Acoustic & Highlife collections) and 16 categorized original sound effects across all 13 categories, backed by complete `AudioLicence` / `AudioRights` metadata and offline stereo WAV synthesis.
+- **My Audio (`audioMetadataService.ts` + `mediaStore.ts`)**: Private IndexedDB local audio import (MP3, WAV, M4A, OGG, WebM, FLAC, AAC up to 30 MB) with magic-byte header validation, duration/channel extraction, explicit user rights confirmation, and delete protection when attached to a Wrapped project.
+- **Coordinated Audio Player (`SoundPlayerBar.tsx` + `audioPlaybackService.ts`)**: Single-instance audio playback dock with play/pause, stop, seek scrubber, tabular timecodes, volume/mute, repeat, shuffle, queue navigation, and one-click "Use in Wrapped".
+- **Wrapped Studio Soundtrack & Rights-Enforced Video Export (`StorySoundtrackPanel.tsx`, `audioExportAdapter.ts`, `mp4Renderer.ts`, `Mp4ExportPanel.tsx`)**: Story mood recommendations, start/end trim, volume, fade-in/out, optional narration with music ducking, per-scene sound effects, client- and server-side (`POST /api/music/validate-export`) rights enforcement blocking discovery-only items, and stereo 48 kHz `OfflineAudioContext` mixing into WebCodecs MP4 exports.
+- **Tests & Documentation**: Added `tests/sound-studio.test.ts` (7 automated suites) and `SOUND_STUDIO_GUIDE.md`.
+
 ## v3.2.0 — Wrapped Studio, Cloud Sync, Media Intelligence & Secure Sharing Upgrade
 
 ### Added

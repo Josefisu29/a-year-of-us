@@ -191,6 +191,43 @@ export function migrateWorkspace(value: unknown): Workspace | null {
 
   const syncConflicts = records(incoming.syncConflicts);
 
+  const rawSound = incoming.soundStudio && typeof incoming.soundStudio === 'object' && !Array.isArray(incoming.soundStudio)
+    ? (incoming.soundStudio as unknown as PlainRecord)
+    : null;
+  const soundStudio = rawSound
+    ? {
+        favouriteIds: strings(rawSound.favouriteIds),
+        collections: records(rawSound.collections).map(col => ({
+          id: text(col.id, `col-${crypto.randomUUID().slice(0, 8)}`),
+          name: text(col.name, 'Untitled Collection').slice(0, 80),
+          description: text(col.description).slice(0, 240),
+          itemIds: strings(col.itemIds),
+          isDefault: Boolean(col.isDefault),
+          createdAt: text(col.createdAt, new Date().toISOString()),
+          updatedAt: text(col.updatedAt, new Date().toISOString()),
+        })),
+        userAudioAssets: records(rawSound.userAudioAssets).map(asset => ({
+          ...(asset as Record<string, unknown>),
+          id: text(asset.id, `uaudio-${crypto.randomUUID().slice(0, 8)}`),
+          mediaBlobId: text(asset.mediaBlobId),
+          title: text(asset.title, 'Imported Audio').slice(0, 140),
+          artist: text(asset.artist, 'Personal Recording').slice(0, 100),
+          fileName: text(asset.fileName, 'audio.mp3').slice(0, 180),
+          mimeType: text(asset.mimeType, 'audio/mpeg'),
+          sizeBytes: typeof asset.sizeBytes === 'number' && Number.isFinite(asset.sizeBytes) ? asset.sizeBytes : 0,
+          durationSec: typeof asset.durationSec === 'number' && Number.isFinite(asset.durationSec) ? asset.durationSec : 0,
+          createdAt: text(asset.createdAt, new Date().toISOString()),
+          source: 'user-local' as const,
+          privateLocalOnly: asset.privateLocalOnly !== false,
+          userRightsConfirmed: Boolean(asset.userRightsConfirmed),
+        })) as Workspace['soundStudio'] extends infer S ? (S extends { userAudioAssets: infer U } ? U : never) : never,
+        recentPreviewVideoIds: strings(rawSound.recentPreviewVideoIds).slice(0, 20),
+        preferredRegion: typeof rawSound.preferredRegion === 'string' && /^[A-Z]{2}$/.test(rawSound.preferredRegion)
+          ? rawSound.preferredRegion
+          : 'NG',
+      }
+    : undefined;
+
   return {
     ...(incoming as Workspace),
     people: incoming.people as Workspace['people'],
@@ -213,6 +250,7 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     appreciationCampaigns: appreciationCampaigns as Workspace['appreciationCampaigns'],
     hostedLinks: hostedLinks as Workspace['hostedLinks'],
     syncConflicts: syncConflicts as Workspace['syncConflicts'],
+    soundStudio,
     notificationSettings: {
       enabled: Boolean(settings?.enabled),
       time: validDateTime(settings?.time, '09:00'),

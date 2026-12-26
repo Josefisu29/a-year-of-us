@@ -1,0 +1,278 @@
+export type StoryMood =
+  | 'emotional'
+  | 'nostalgic'
+  | 'happy'
+  | 'romantic'
+  | 'inspirational'
+  | 'cinematic'
+  | 'peaceful'
+  | 'celebration'
+  | 'friendship'
+  | 'family'
+  | 'gratitude'
+  | 'new-year';
+
+export type SoundEffectCategory =
+  | 'celebration'
+  | 'birthday'
+  | 'new-year'
+  | 'cinematic-transitions'
+  | 'emotional-transitions'
+  | 'memory-reveal'
+  | 'camera-shutter'
+  | 'page-turn'
+  | 'notifications'
+  | 'ambient-backgrounds'
+  | 'intro-outro'
+  | 'gratitude-appreciation'
+  | 'short-themes';
+
+export type AudioSourceKind =
+  | 'youtube-discovery'
+  | 'public-chart-discovery'
+  | 'licensed-catalogue'
+  | 'original-sound'
+  | 'user-local';
+
+export type VerificationStatus = 'verified' | 'pending' | 'user-declared' | 'unlicensed-discovery';
+
+export interface MusicArtist {
+  id: string;
+  name: string;
+  channelId?: string;
+  externalUrl?: string;
+}
+
+export interface MusicAlbum {
+  id: string;
+  title: string;
+  artworkUrl?: string;
+  releaseDate?: string;
+}
+
+export interface AudioRights {
+  websitePlayback: boolean;
+  audiovisualSync: boolean;
+  download: boolean;
+  socialSharing: boolean;
+  userGeneratedExport: boolean;
+  attributionRequired: boolean;
+  attributionText?: string;
+  commercialRestrictions: string;
+  explicitContent: boolean;
+  verificationStatus: VerificationStatus;
+}
+
+export interface AudioLicence {
+  licenceId: string;
+  provider: string;
+  reference: string;
+  permittedTerritories: string[]; // ['GLOBAL'] or ISO-3166 codes
+  expiresAt?: string; // ISO date or undefined for perpetual
+  summary: string;
+  rights: AudioRights;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artists?: MusicArtist[];
+  album?: MusicAlbum;
+  collection?: string;
+  genre: string;
+  moods: StoryMood[];
+  durationSec: number;
+  format: string;
+  source: AudioSourceKind;
+  regionCode?: string;
+  artworkUrl?: string;
+  externalUrl?: string;
+  youtubeMusicUrl?: string;
+  youtubeVideoId?: string;
+  embeddable?: boolean;
+  publishedAt?: string;
+  viewCount?: number;
+  rank?: number;
+  chartLabel?: string;
+  licence: AudioLicence;
+  bpm?: number;
+  tags?: string[];
+  seasonalTag?: string;
+  synthPresetId?: string;
+  description?: string;
+}
+
+export interface MusicChart {
+  id: string;
+  providerId: string;
+  providerName: string;
+  title: string;
+  attributionLabel: string;
+  regionCode: string;
+  regionName: string;
+  fetchedAt: string;
+  cached: boolean;
+  available: boolean;
+  unavailableReason?: string;
+  tracks: MusicTrack[];
+}
+
+export interface MusicTrend {
+  id: string;
+  label: string;
+  regionCode: string;
+  sourceLabel: string;
+  trackCount: number;
+  fetchedAt: string;
+}
+
+export interface AudioAsset {
+  id: string;
+  mediaBlobId: string;
+  title: string;
+  artist: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  sampleRate?: number;
+  channels?: number;
+  createdAt: string;
+  source: 'user-local';
+  privateLocalOnly: boolean;
+  userRightsConfirmed: boolean;
+  userRightsConfirmedAt?: string;
+  licence: AudioLicence;
+  notes?: string;
+}
+
+export interface SoundEffect {
+  id: string;
+  title: string;
+  category: SoundEffectCategory;
+  categoryLabel: string;
+  description: string;
+  durationSec: number;
+  moods: StoryMood[];
+  sceneCompatibility: string[];
+  synthPresetId: string;
+  source: 'original-sound';
+  licence: AudioLicence;
+}
+
+export interface AudioCollection {
+  id: string;
+  name: string;
+  description: string;
+  itemIds: string[]; // track IDs, sound effect IDs, or user AudioAsset IDs
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SceneSoundCue {
+  sceneId: string;
+  soundEffectId: string;
+  volume: number; // 0..1
+  offsetSec?: number;
+}
+
+export interface SoundtrackSelection {
+  trackId: string;
+  source: 'licensed-catalogue' | 'user-local';
+  title: string;
+  artist: string;
+  mood?: StoryMood;
+  mediaBlobId?: string;
+  synthPresetId?: string;
+  durationSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  volume: number; // 0..1
+  fadeInSec: number;
+  fadeOutSec: number;
+  loop: boolean;
+  narrationAssetId?: string;
+  narrationTitle?: string;
+  narrationVolume: number; // 0..1
+  musicDuckingVolume: number; // 0..1 when narration is active
+  sceneCues: SceneSoundCue[];
+  licenceSummary: string;
+  rightsVerified: boolean;
+}
+
+export interface AudioMixConfiguration {
+  totalDurationSec: number;
+  sampleRate: 44100 | 48000;
+  channels: 2;
+  soundtrack?: {
+    trackId: string;
+    source: 'licensed-catalogue' | 'user-local';
+    title: string;
+    trimStartSec: number;
+    trimEndSec: number;
+    volume: number;
+    fadeInSec: number;
+    fadeOutSec: number;
+    loop: boolean;
+    rights: AudioRights;
+    licenceId: string;
+    licenceExpiresAt?: string;
+    permittedTerritories: string[];
+  };
+  narration?: {
+    assetId: string;
+    title: string;
+    volume: number;
+    rights: AudioRights;
+  };
+  sceneCues: Array<{
+    sceneId: string;
+    soundEffectId: string;
+    startAtSec: number;
+    volume: number;
+    rights: AudioRights;
+  }>;
+}
+
+export interface AudioExportRequest {
+  projectId: string;
+  projectTitle: string;
+  regionCode: string;
+  outputFormat: 'mp4' | 'webm';
+  mix: AudioMixConfiguration;
+}
+
+export interface AudioExportValidationResult {
+  allowed: boolean;
+  reasons: string[];
+  warnings: string[];
+  verifiedAssetIds: string[];
+}
+
+export interface DiscoveryProviderStatus {
+  id: string;
+  name: string;
+  kind: 'youtube-data-v3' | 'public-rss-charts';
+  configured: boolean;
+  available: boolean;
+  attributionLabel: string;
+  note: string;
+  quotaLimited?: boolean;
+}
+
+export interface SoundStudioState {
+  favouriteIds: string[];
+  collections: AudioCollection[];
+  userAudioAssets: AudioAsset[];
+  recentPreviewVideoIds: string[];
+  preferredRegion: string;
+}
+
+export interface SupportedMusicRegion {
+  code: string;
+  name: string;
+  appleStorefront: string;
+  group: 'Africa' | 'Europe' | 'Americas' | 'Asia-Pacific & Middle East';
+}

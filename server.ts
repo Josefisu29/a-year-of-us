@@ -3,6 +3,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HostedStore, isValidSafeId, type HostedPayload, type HostedStorageMode } from './server/hostedStore.ts';
 import { AI_STORY_TASKS, AI_WRITING_TONES, defaultAiStoryProvider, validateAiStoryRequest } from './server/aiStoryService.ts';
+import {
+  MusicDiscoveryService,
+  isValidYouTubeVideoId,
+  validateServerAudioExportRequest,
+} from './server/musicDiscoveryService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,14 +15,15 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-export function createApiApp(store = new HostedStore()) {
+export function createApiApp(store = new HostedStore(), musicService = new MusicDiscoveryService()) {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly)
+  // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly;
+  // strict-origin-when-cross-origin preserves official YouTube IFrame Player compatibility)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
@@ -54,13 +60,17 @@ export function createApiApp(store = new HostedStore()) {
     await store.init();
     res.json({
       ok: true,
-      version: '3.2.0',
+      version: '3.3.0',
       ai: {
         configured: defaultAiStoryProvider.isConfigured(),
         provider: defaultAiStoryProvider.name,
         model: defaultAiStoryProvider.model,
         tasks: AI_STORY_TASKS,
         tones: AI_WRITING_TONES,
+      },
+      music: {
+        youtubeConfigured: musicService.youtubeProvider.isConfigured(),
+        defaultRegion: 'NG',
       },
       hosting: {
         guestHostingAvailable: true,
@@ -471,6 +481,77 @@ export function createApiApp(store = new HostedStore()) {
     } catch (error) {
       res.status(401).json({ error: error instanceof Error ? error.message : 'Could not resolve conflict.' });
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sound Studio: Official Music Discovery Gateway & Export Rights Validation
+  // ---------------------------------------------------------------------------
+
+  const enforceMusicRateLimit = (req: Request, res: Response): boolean => {
+    const verdict = musicService.rateLimiter.check(getClientIp(req));
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({
+        error: `Music discovery rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  app.get('/api/music/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(musicService.getStatus());
+  });
+
+  app.get('/api/music/charts', async (req: Request, res: Response) => {
+    if (!enforceMusicRateLimit(req, res)) return;
+    try {
+      const region = typeof req.query.region === 'string' ? req.query.region : 'NG';
+      const provider = typeof req.query.provider === 'string' ? req.query.provider : 'all';
+      const limit = Number(req.query.limit || 15);
+      const result = await musicService.getCharts({ region, provider, limit });
+      res.setHeader('Cache-Control', 'private, max-age=120');
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'Music charts could not be loaded right now.' });
+    }
+  });
+
+  app.get('/api/music/search', async (req: Request, res: Response) => {
+    if (!enforceMusicRateLimit(req, res)) return;
+    try {
+      const query = typeof req.query.q === 'string' ? req.query.q : '';
+      const region = typeof req.query.region === 'string' ? req.query.region : 'NG';
+      const limit = Number(req.query.limit || 12);
+      const result = await musicService.searchYouTube({ query, region, limit });
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'Music search could not be completed right now.' });
+    }
+  });
+
+  app.get('/api/music/video/:videoId', async (req: Request, res: Response) => {
+    if (!enforceMusicRateLimit(req, res)) return;
+    const videoId = String(req.params.videoId || '').trim();
+    if (!isValidYouTubeVideoId(videoId)) {
+      res.status(400).json({ error: 'Invalid YouTube video ID format.' });
+      return;
+    }
+    try {
+      const result = await musicService.getYouTubeVideo(videoId);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'Could not look up YouTube video metadata.' });
+    }
+  });
+
+  app.post('/api/music/validate-export', (req: Request, res: Response) => {
+    const verdict = validateServerAudioExportRequest(req.body);
+    res.status(verdict.allowed ? 200 : 403).json(verdict);
   });
 
   return app;

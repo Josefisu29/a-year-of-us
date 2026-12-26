@@ -1,3 +1,5 @@
+import type { SoundStudioState, SoundtrackSelection } from '../types/soundStudio';
+
 export type Person = {
   id: string; name: string; role: string; group: string; email: string;
   birthday: string; note: string; initials: string; color: string; demo: boolean;
@@ -104,6 +106,8 @@ export type WrappedScene = {
   hidden?: boolean;
   group?: string;
   transition?: 'fade' | 'slide' | 'zoom' | 'cut';
+  soundEffectId?: string;
+  soundEffectVolume?: number;
 };
 
 export type WrappedProject = {
@@ -127,10 +131,11 @@ export type WrappedProject = {
   status: 'draft' | 'published';
   createdAt: string;
   updatedAt: string;
-  // v3.2.0 extensions (all optional for backward compatibility)
+  // v3.2.0+ extensions (all optional for backward compatibility)
   scenes?: WrappedScene[];
   videoEdits?: Record<string, VideoEditConfig>;
   audioTrack?: AudioTrackConfig;
+  soundtrack?: SoundtrackSelection;
   storageMode?: StorageMode;
   syncState?: SyncState;
   syncVersion?: number;
@@ -264,6 +269,7 @@ export type Workspace = {
   lastCloudSyncAt?: string;
   cloudSyncEnabled?: boolean;
   liveCircleIds?: string[];
+  soundStudio?: SoundStudioState;
 };
 
 export const STARTER_TEMPLATES: Template[] = [

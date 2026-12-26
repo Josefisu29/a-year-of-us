@@ -219,3 +219,39 @@ export async function listAllMediaBlobIds(): Promise<string[]> {
     });
   } finally { db.close(); }
 }
+
+export async function hasExpectedAudioSignature(blob: Blob, mimeType: string): Promise<boolean> {
+  if (!blob || blob.size < 4) return false;
+  const bytes = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
+  const ascii = (start: number, len: number) =>
+    String.fromCharCode(...bytes.slice(start, start + len));
+  const normalized = (mimeType || '').toLowerCase().trim();
+
+  if (normalized === 'audio/mpeg' || normalized === 'audio/mp3') {
+    const isId3 = ascii(0, 3) === 'ID3';
+    const isMpegSync = bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
+    return isId3 || isMpegSync;
+  }
+  if (normalized === 'audio/wav' || normalized === 'audio/wave' || normalized === 'audio/x-wav') {
+    return ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE';
+  }
+  if (normalized === 'audio/ogg' || normalized === 'application/ogg') {
+    return ascii(0, 4) === 'OggS';
+  }
+  if (normalized === 'audio/mp4' || normalized === 'audio/x-m4a' || normalized === 'audio/m4a') {
+    return ascii(4, 4) === 'ftyp';
+  }
+  if (normalized === 'audio/webm') {
+    return bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  }
+  if (normalized === 'audio/flac' || normalized === 'audio/x-flac') {
+    return ascii(0, 4) === 'fLaC';
+  }
+  if (normalized === 'audio/aac' || normalized === 'audio/x-aac') {
+    const isAdts = bytes[0] === 0xff && (bytes[1] & 0xf0) === 0xf0;
+    const isId3 = ascii(0, 3) === 'ID3';
+    const isFtyp = ascii(4, 4) === 'ftyp';
+    return isAdts || isId3 || isFtyp;
+  }
+  return false;
+}

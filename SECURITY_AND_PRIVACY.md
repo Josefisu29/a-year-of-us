@@ -1,8 +1,16 @@
-# Security and privacy notes — A Year of Us v3.2.0
+# Security and privacy notes — A Year of Us v3.3.0
 
 ## Threat model and design
 
-A Year of Us remains **local-first by default** (IndexedDB workspace + separate IndexedDB media store), and v3.2.0 adds an optional, controlled Express backend (`server.ts`) for Cloud Media Synchronisation, Guest Cloud Media Hosting, Hosted Link Revocation, Password-Protected Sharing and AI-Assisted Storytelling.
+A Year of Us remains **local-first by default** (IndexedDB workspace + separate IndexedDB media store), and v3.2.0–v3.3.0 add an optional, controlled Express backend (`server.ts`) for Cloud Media Synchronisation, Guest Cloud Media Hosting, Hosted Link Revocation, Password-Protected Sharing, AI-Assisted Storytelling, and compliant Music Discovery.
+
+### v3.3.0 Sound Studio, Music Discovery & Audio Rights Enforcement
+
+- **No unofficial scraping or stream extraction**: Production code never embeds unofficial `ytmusicapi` scrapers, never extracts YouTube audio streams, never hides YouTube players, and never collects browser cookies or unnecessary Google OAuth scopes.
+- **Server-only YouTube Data API key & rate limiting**: `YOUTUBE_API_KEY` is read exclusively server-side inside `server/musicDiscoveryService.ts` and never sent to the browser or requested in the UI. Music discovery routes (`/api/music/*`) validate region codes, video IDs, and query lengths, cache responses with TTLs, and apply per-IP sliding-window rate limiting.
+- **Visible official YouTube embeds only**: YouTube previews render strictly inside visible, unobstructed 16:9 `youtube-nocookie.com/embed/{videoId}` frames with `Referrer-Policy: strict-origin-when-cross-origin` and clear *Discovery Preview Only — Not Licensed for Video Export* notices.
+- **Private user audio validation**: Locally uploaded audio files in *My Audio* are checked against an allowlist of audio MIME types, a 30 MB ceiling, and binary magic-byte header signatures (`ID3`/MPEG sync, `RIFF....WAVE`, `OggS`, `ftyp`, `fLaC`, EBML/WebM), and stored privately in the local IndexedDB media store.
+- **Export rights enforcement**: Before MP4 rendering, `audioExportAdapter.ts` and `POST /api/music/validate-export` block any YouTube discovery item, unverified source, or user audio without explicit rights confirmation.
 
 ### v3.2.0 Hosted Link Security, Password Protection & Revocation
 

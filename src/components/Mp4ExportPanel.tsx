@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clapperboard, Download, Film, Square } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Clapperboard, Download, Film, Music2, ShieldCheck, Square } from 'lucide-react';
 import type { MediaAsset, WrappedProject, WrappedScene } from '../data/seed';
+import type { AudioAsset } from '../types/soundStudio';
 import {
   detectVideoExportCapabilities, estimateRenderSizeMb, getExportDimensions,
   renderWrappedVideo, type ExportAspectRatio, type ExportFormatPreference,
@@ -8,15 +9,18 @@ import {
   type VideoExportCapabilities
 } from '../lib/mp4Renderer';
 import { totalScenesDuration } from '../lib/sceneHistory';
+import { buildAudioExportRequest } from '../lib/sound/audioExportAdapter';
 
 type Props = {
   project: WrappedProject;
   scenes: WrappedScene[];
   mediaAssets: MediaAsset[];
+  userAudioAssets?: AudioAsset[];
+  regionCode?: string;
   notify: (message: string) => void;
 };
 
-export default function Mp4ExportPanel({ project, scenes, mediaAssets, notify }: Props) {
+export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudioAssets = [], regionCode = 'NG', notify }: Props) {
   const [caps, setCaps] = useState<VideoExportCapabilities | null>(null);
   const [aspectRatio, setAspectRatio] = useState<ExportAspectRatio>(
     project.outputFormat === 'cinematic' ? '16:9' : project.outputFormat === 'square' ? '1:1' : '9:16'
@@ -49,8 +53,25 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, notify }:
   const durationSec = totalScenesDuration(scenes);
   const dims = getExportDimensions(aspectRatio, quality);
   const estMb = estimateRenderSizeMb(durationSec, quality, fps);
+  const audioCheck = useMemo(
+    () =>
+      buildAudioExportRequest({
+        project,
+        scenes,
+        userAudioAssets,
+        regionCode,
+        outputFormat: format,
+      }),
+    [project, scenes, userAudioAssets, regionCode, format]
+  );
 
   const startRender = async () => {
+    if (!audioCheck.clientValidation.allowed) {
+      const msg = audioCheck.clientValidation.reasons[0] || 'Audio rights verification blocked this export.';
+      setError(msg);
+      notify(msg);
+      return;
+    }
     setError('');
     setRendering(true);
     setProgress({ phase: 'preparing', percent: 0, currentFrame: 0, totalFrames: 1, sceneTitle: 'Starting render…' });
@@ -67,6 +88,8 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, notify }:
         project,
         scenes,
         assets: mediaAssets,
+        userAudioAssets,
+        regionCode,
         aspectRatio,
         quality,
         fps,
@@ -164,13 +187,44 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, notify }:
         <span>Est. ~{estMb} MB</span>
       </div>
 
+      <div className={`mp4-audio-rights-bar ${audioCheck.clientValidation.allowed ? 'verified' : 'blocked'}`}>
+        {audioCheck.clientValidation.allowed ? (
+          <>
+            <ShieldCheck size={15} />
+            <div>
+              <strong>
+                {project.soundtrack
+                  ? `Audio mix verified · ${project.soundtrack.title}`
+                  : audioCheck.request.mix.sceneCues.length > 0
+                    ? `Scene audio verified · ${audioCheck.request.mix.sceneCues.length} original sound cue(s)`
+                    : 'Visual export ready · Optional soundtrack can be added in 05 · Video & Audio'}
+              </strong>
+              <span>
+                <Music2 size={12} />{' '}
+                {project.soundtrack
+                  ? `${project.soundtrack.source === 'licensed-catalogue' ? 'Licensed Studio Original' : 'User Rights Confirmed'}${project.soundtrack.narrationTitle ? ` · Narration: ${project.soundtrack.narrationTitle}` : ''} · ${audioCheck.request.mix.sceneCues.length} scene cue(s)`
+                  : 'YouTube discovery tracks are never mixed into video exports.'}
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <AlertCircle size={15} />
+            <div>
+              <strong>Audio rights check blocked export</strong>
+              <span>{audioCheck.clientValidation.reasons.join(' ')}</span>
+            </div>
+          </>
+        )}
+      </div>
+
       <div className="mp4-actions">
         {!rendering ? (
           <button
             type="button"
             className="wrapped-primary"
             onClick={() => void startRender()}
-            disabled={caps ? (!caps.supportsWebCodecsMp4 && !caps.supportsWebmFallback) : false}
+            disabled={!audioCheck.clientValidation.allowed || (caps ? (!caps.supportsWebCodecsMp4 && !caps.supportsWebmFallback) : false)}
           >
             <Clapperboard size={15} /> Render {format.toUpperCase()} Video
           </button>

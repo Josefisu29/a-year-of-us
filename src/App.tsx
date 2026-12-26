@@ -5,7 +5,7 @@ import {
   CalendarHeart, Check, CheckCircle2, ChevronRight, CircleUserRound, Clock3, Cloud,
   CloudOff, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, Gift,
   HardDrive, Heart, ImagePlus, Inbox, Info, LayoutDashboard, Link2, LockKeyhole, Mail,
-  Menu, MessageSquare, Palette, Pencil, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
+  Menu, MessageSquare, Music2, Palette, Pencil, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
   Smartphone, Sparkles, Sprout, Star, Trash2, Upload, UserPlus, Users, UsersRound, X,
   type LucideIcon
 } from 'lucide-react';
@@ -52,8 +52,11 @@ import AppreciationCampaignManager from './components/AppreciationCampaignManage
 import CloudMediaSyncPanel from './components/CloudMediaSyncPanel';
 import HostedLinksManager from './components/HostedLinksManager';
 import QrCodeModal from './components/QrCodeModal';
+import SoundStudio from './components/SoundStudio';
+import SoundPlayerBar from './components/SoundPlayerBar';
+import { getLicensedTrackById } from './lib/sound/licensedAudioService';
 
-type Page = 'home' | 'wrapped' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
+type Page = 'home' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
 type FormState = {
   type: string; title: string; recipient: string; message: string; theme: string; date: string;
@@ -70,7 +73,7 @@ type PassphraseDialog = {
 };
 
 const navGroups: { label: string; items: { id: Page; label: string; icon: LucideIcon }[] }[] = [
-  { label: 'YOUR SPACE', items: [{ id: 'home', label: 'Overview', icon: LayoutDashboard }, { id: 'wrapped', label: '2026 Wrapped Studio', icon: Sparkles }, { id: 'create', label: 'Create something', icon: Plus }] },
+  { label: 'YOUR SPACE', items: [{ id: 'home', label: 'Overview', icon: LayoutDashboard }, { id: 'wrapped', label: '2026 Wrapped Studio', icon: Sparkles }, { id: 'sound-studio', label: 'Sound Studio', icon: Music2 }, { id: 'create', label: 'Create something', icon: Plus }] },
   { label: 'CREATE & CELEBRATE', items: [{ id: 'appreciation', label: 'Appreciation', icon: Heart }, { id: 'appreciation-campaigns', label: 'Appreciation campaigns', icon: Send }, { id: 'greetings', label: 'Greetings', icon: Gift }, { id: 'celebrations', label: 'Celebration engine', icon: CalendarHeart }, { id: 'design', label: 'Creative studio', icon: Palette }] },
   { label: 'PEOPLE & MEMORIES', items: [{ id: 'people', label: 'My people', icon: Users }, { id: 'calendar', label: 'Moments calendar', icon: CalendarDays }, { id: 'memories', label: 'Memory library', icon: BookHeart }, { id: 'yearbook', label: 'Year in review', icon: FileHeart }, { id: 'circles', label: 'Our Circle', icon: UsersRound }, { id: 'letters', label: 'Letters & journal', icon: Mail }] },
   { label: 'STAY CONNECTED', items: [{ id: 'inbox', label: 'Inbox', icon: Inbox }] },
@@ -78,7 +81,7 @@ const navGroups: { label: string; items: { id: Page; label: string; icon: Lucide
 ];
 
 const pageTitles: Record<Page, string> = {
-  home: 'Your space', wrapped: '2026 Wrapped Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
+  home: 'Your space', wrapped: '2026 Wrapped Studio', 'sound-studio': 'Sound Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
   greetings: 'Greeting studio', design: 'Design studio', people: 'The people who matter',
   calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'Better, together',
   letters: 'Letters to tomorrow', inbox: 'A little something for you', business: 'Business appreciation',
@@ -337,6 +340,7 @@ function WorkspaceApp({
   const [passConfirm, setPassConfirm] = useState('');
   const [passError, setPassError] = useState('');
   const [passBusy, setPassBusy] = useState(false);
+  const [pendingSoundtrack, setPendingSoundtrack] = useState<{ source: 'licensed-catalogue' | 'user-local'; id: string } | null>(null);
 
   const photoRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -2217,8 +2221,25 @@ function WorkspaceApp({
       onProjectsChange={items => updateData({ wrappedProjects: items })}
       onMediaChange={items => updateData({ mediaAssets: items })}
       onHostedLinksChange={links => updateData({ hostedLinks: links })}
+      soundStudio={data!.soundStudio}
+      pendingSoundtrack={pendingSoundtrack}
+      onConsumePendingSoundtrack={() => setPendingSoundtrack(null)}
+      onOpenSoundStudio={() => setNav('sound-studio')}
       onConflictsChange={conflicts => updateData({ syncConflicts: conflicts })}
       onEnsureCloudSecret={secret => updateData({ cloudMediaSecret: secret })}
+      notify={notify}
+    />
+  );
+
+  const renderSoundStudio = () => (
+    <SoundStudio
+      soundStudio={data!.soundStudio}
+      wrappedProjects={data!.wrappedProjects || []}
+      onSoundStudioChange={next => updateData({ soundStudio: next })}
+      onApplySoundtrackToWrapped={item => {
+        setPendingSoundtrack(item);
+        setNav('wrapped');
+      }}
       notify={notify}
     />
   );
@@ -2424,6 +2445,7 @@ function WorkspaceApp({
     switch (page) {
       case 'home': return renderHome();
       case 'wrapped': return renderWrapped();
+      case 'sound-studio': return renderSoundStudio();
       case 'appreciation-campaigns': return renderAppreciationCampaigns();
       case 'create': return renderCreate();
       case 'appreciation': return renderExperiences('appreciation');
@@ -2548,6 +2570,14 @@ function WorkspaceApp({
           );
         })}
       </nav>
+
+      <SoundPlayerBar
+        onApplyToWrapped={itemId => {
+          const isLic = Boolean(getLicensedTrackById(itemId));
+          setPendingSoundtrack({ source: isLic ? 'licensed-catalogue' : 'user-local', id: itemId });
+          setNav('wrapped');
+        }}
+      />
 
       {menuOpen && <button className="mobile-scrim" onClick={() => setMenuOpen(false)} aria-label="Close menu" />}
 

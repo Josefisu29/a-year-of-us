@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowLeft, ArrowRight, BarChart3, BookOpen, Check, CheckCircle2, ChevronLeft, ChevronRight,
   Clapperboard, Cloud, Copy, Download, Eye, FileImage, Film, Globe, Heart, Image as ImageIcon,
@@ -8,6 +8,7 @@ import {
 import type {
   HostedLinkEntry, MediaAsset, Person, StorageMode, SyncConflictEntry, WrappedProject, WrappedScene
 } from '../data/seed';
+import type { SoundStudioState } from '../types/soundStudio';
 import { WRAPPED_TEMPLATES, getWrappedPalette, getWrappedTemplate, type WrappedTemplate } from '../data/wrappedTemplates';
 import { saveMediaBlob, getMediaBlob, readFileAsDataUrl, stripJpegMetadata, hasExpectedMediaSignature } from '../lib/mediaStore';
 import { buildFragmentLink, type PublicWrappedPayload } from '../lib/sharing';
@@ -15,9 +16,12 @@ import { printHtmlDocument } from '../lib/printHtml';
 import { buildDefaultScenes } from '../lib/sceneHistory';
 import { deriveProjectSyncState, formatSyncStateLabel } from '../lib/storageProvider';
 import { buildHostedLinkUrl, publishHostedExperience } from '../lib/hostedLinksClient';
+import { getLicensedTrackById } from '../lib/sound/licensedAudioService';
+import { createSoundtrackFromLicensedTrack, createSoundtrackFromUserAudio } from '../lib/sound/soundtrackEditorService';
 import { MediaPreview } from './MediaPreview';
 import SceneEditorWorkspace from './SceneEditorWorkspace';
 import VideoEditorStudio from './VideoEditorStudio';
+import StorySoundtrackPanel from './StorySoundtrackPanel';
 import Mp4ExportPanel from './Mp4ExportPanel';
 import AiStoryAssistant from './AiStoryAssistant';
 import QrCodeModal from './QrCodeModal';
@@ -35,6 +39,10 @@ type Props = {
   cloudMediaSecret?: string;
   hostedLinks?: HostedLinkEntry[];
   syncConflicts?: SyncConflictEntry[];
+  soundStudio?: SoundStudioState;
+  pendingSoundtrack?: { source: 'licensed-catalogue' | 'user-local'; id: string } | null;
+  onConsumePendingSoundtrack?: () => void;
+  onOpenSoundStudio?: () => void;
   onProjectsChange: (projects: WrappedProject[]) => void;
   onMediaChange: (assets: MediaAsset[]) => void;
   onHostedLinksChange?: (links: HostedLinkEntry[]) => void;
@@ -157,11 +165,14 @@ function templateIcon(style: WrappedTemplate['storyStyle']) {
 export default function WrappedStudio({
   projects, mediaAssets, people, ownerName, isRegistered, ownerId = '',
   cloudSyncEnabled, cloudMediaSecret, hostedLinks = [], syncConflicts = [],
+  soundStudio, pendingSoundtrack, onConsumePendingSoundtrack, onOpenSoundStudio,
   onProjectsChange, onMediaChange, onHostedLinksChange, onConflictsChange, onEnsureCloudSecret, notify
 }: Props) {
   const [view, setView] = useState<View>('library');
   const [tab, setTab] = useState<EditorTab>('story');
   const [activeProject, setActiveProject] = useState<WrappedProject | null>(null);
+  const userAudioAssets = soundStudio?.userAudioAssets || [];
+  const preferredRegion = soundStudio?.preferredRegion || 'NG';
   const [collection, setCollection] = useState('All templates');
   const [previewIndex, setPreviewIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -200,6 +211,34 @@ export default function WrappedStudio({
     setActiveProject(updated);
     onProjectsChange([updated, ...projects.filter(project => project.id !== updated.id)]);
   };
+
+  useEffect(() => {
+    if (!pendingSoundtrack) return;
+    const baseProject = activeProject || projects[0] || makeProject(WRAPPED_TEMPLATES[0], ownerName || '', 'personal');
+    try {
+      let selection;
+      if (pendingSoundtrack.source === 'licensed-catalogue') {
+        const track = getLicensedTrackById(pendingSoundtrack.id);
+        if (!track) throw new Error('Selected licensed track could not be found.');
+        selection = createSoundtrackFromLicensedTrack(track, baseProject.soundtrack);
+      } else {
+        const asset = userAudioAssets.find(a => a.id === pendingSoundtrack.id);
+        if (!asset) throw new Error('Selected personal audio file could not be found.');
+        selection = createSoundtrackFromUserAudio(asset, baseProject.soundtrack);
+      }
+      const updated = { ...baseProject, soundtrack: selection, updatedAt: nowIso() };
+      setActiveProject(updated);
+      setView('editor');
+      setTab('video');
+      onProjectsChange([updated, ...projects.filter(project => project.id !== updated.id)]);
+      notify(`Soundtrack "${selection.title}" attached to "${updated.title}".`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not attach soundtrack to Wrapped.');
+    } finally {
+      onConsumePendingSoundtrack?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSoundtrack]);
 
   const update = (patch: Partial<WrappedProject>) => {
     if (!activeProject) return;
@@ -634,7 +673,7 @@ export default function WrappedStudio({
           <button type="button" role="tab" aria-selected={tab === 'media'} className={tab === 'media' ? 'active' : ''} onClick={() => setTab('media')}>02 · Media</button>
           <button type="button" role="tab" aria-selected={tab === 'people'} className={tab === 'people' ? 'active' : ''} onClick={() => setTab('people')}>03 · People</button>
           <button type="button" role="tab" aria-selected={tab === 'scenes'} className={tab === 'scenes' ? 'active' : ''} onClick={() => setTab('scenes')}><Sliders size={13} /> 04 · Scenes</button>
-          <button type="button" role="tab" aria-selected={tab === 'video'} className={tab === 'video' ? 'active' : ''} onClick={() => setTab('video')}><Scissors size={13} /> 05 · Video</button>
+          <button type="button" role="tab" aria-selected={tab === 'video'} className={tab === 'video' ? 'active' : ''} onClick={() => setTab('video')}><Scissors size={13} /> 05 · Video &amp; Audio</button>
           <button type="button" role="tab" aria-selected={tab === 'design'} className={tab === 'design' ? 'active' : ''} onClick={() => setTab('design')}>06 · Theme</button>
           <button type="button" role="tab" aria-selected={tab === 'export'} className={tab === 'export' ? 'active' : ''} onClick={() => setTab('export')}><Clapperboard size={13} /> 07 · MP4</button>
           <button type="button" role="tab" aria-selected={tab === 'share'} className={tab === 'share' ? 'active' : ''} onClick={() => setTab('share')}><Globe size={13} /> 08 · Share & QR</button>
@@ -718,12 +757,22 @@ export default function WrappedStudio({
             )}
 
             {tab === 'video' && (
-              <VideoEditorStudio
-                project={activeProject}
-                mediaAssets={mediaAssets}
-                onProjectPatch={patch => update(patch)}
-                notify={notify}
-              />
+              <div className="wrapped-video-audio-stack">
+                <StorySoundtrackPanel
+                  project={activeProject}
+                  scenes={effectiveScenes}
+                  userAudioAssets={userAudioAssets}
+                  onProjectPatch={patch => update(patch)}
+                  onOpenSoundStudio={onOpenSoundStudio}
+                  notify={notify}
+                />
+                <VideoEditorStudio
+                  project={activeProject}
+                  mediaAssets={mediaAssets}
+                  onProjectPatch={patch => update(patch)}
+                  notify={notify}
+                />
+              </div>
             )}
 
             {tab === 'design' && <div className="wrapped-form-card">
@@ -738,6 +787,8 @@ export default function WrappedStudio({
                 project={activeProject}
                 scenes={effectiveScenes}
                 mediaAssets={mediaAssets}
+                userAudioAssets={userAudioAssets}
+                regionCode={preferredRegion}
                 notify={notify}
               />
             )}
