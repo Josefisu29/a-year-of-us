@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera, Film, Music, Pause, Play, Redo2, RotateCw, Scissors, Undo2, Upload, Volume2, VolumeX
 } from 'lucide-react';
@@ -40,9 +40,13 @@ function defaultEdit(mediaId: string, duration = 10): VideoEditConfig {
 }
 
 export default function VideoEditorStudio({ project, mediaAssets, onProjectPatch, notify }: Props) {
-  const videoAssets = project.mediaIds
-    .map(id => mediaAssets.find(a => a.id === id && a.kind === 'video'))
-    .filter((a): a is MediaAsset => Boolean(a));
+  const videoAssets = useMemo(
+    () =>
+      project.mediaIds
+        .map(id => mediaAssets.find(a => a.id === id && a.kind === 'video'))
+        .filter((a): a is MediaAsset => Boolean(a)),
+    [project.mediaIds, mediaAssets]
+  );
 
   const [selectedId, setSelectedId] = useState<string>(videoAssets[0]?.id || '');
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -60,6 +64,11 @@ export default function VideoEditorStudio({ project, mediaAssets, onProjectPatch
     })
   );
 
+  const selectedAssetMime = useMemo(
+    () => videoAssets.find(v => v.id === selectedId)?.mimeType || '',
+    [videoAssets, selectedId]
+  );
+
   useEffect(() => {
     if (!selectedId && videoAssets[0]) setSelectedId(videoAssets[0].id);
   }, [selectedId, videoAssets]);
@@ -69,25 +78,27 @@ export default function VideoEditorStudio({ project, mediaAssets, onProjectPatch
     let urlToRevoke: string | null = null;
     if (!selectedId) {
       setVideoUrl(null);
+      setCodecSupport('');
       return;
     }
-    const asset = videoAssets.find(v => v.id === selectedId);
-    if (asset && typeof document !== 'undefined') {
+    if (selectedAssetMime && typeof document !== 'undefined') {
       const probe = document.createElement('video');
-      const verdict = probe.canPlayType(asset.mimeType);
+      const verdict = probe.canPlayType(selectedAssetMime);
       setCodecSupport(verdict === 'probably' ? 'Full native playback supported' : verdict === 'maybe' ? 'Playback supported by browser' : 'Limited codec support in this browser');
     }
     getMediaBlob(selectedId).then(blob => {
       if (!active || !blob) return;
       urlToRevoke = URL.createObjectURL(blob);
       setVideoUrl(urlToRevoke);
-    }).catch(() => {});
+    }).catch(() => {
+      if (active) setVideoUrl(null);
+    });
 
     return () => {
       active = false;
       if (urlToRevoke) URL.revokeObjectURL(urlToRevoke);
     };
-  }, [selectedId, videoAssets]);
+  }, [selectedId, selectedAssetMime]);
 
   const currentSnapshot = history.present;
   const activeEdit: VideoEditConfig | null = selectedId
@@ -142,8 +153,12 @@ export default function VideoEditorStudio({ project, mediaAssets, onProjectPatch
       }
       el.muted = activeEdit.muted || audioTrack.mode === 'muted';
       el.volume = activeEdit.volume;
-      void el.play();
-      setPlaying(true);
+      el.play()
+        .then(() => setPlaying(true))
+        .catch(() => {
+          setPlaying(false);
+          notify('Playback could not start automatically. Click Play again.');
+        });
     } else {
       el.pause();
       setPlaying(false);
@@ -152,16 +167,26 @@ export default function VideoEditorStudio({ project, mediaAssets, onProjectPatch
 
   const captureCoverFrame = () => {
     const el = videoRef.current;
-    if (!el || !activeEdit) return;
+    if (!el || !activeEdit || !el.videoWidth || !el.videoHeight) {
+      notify('Wait for the video preview to load before capturing a cover frame.');
+      return;
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = Math.min(640, el.videoWidth || 640);
-    canvas.height = Math.min(640, el.videoHeight || 360);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-    patchClip({ coverFrameTime: Math.round(el.currentTime * 10) / 10, coverFrameDataUrl: dataUrl });
-    notify(`Captured cover frame at ${el.currentTime.toFixed(1)}s.`);
+    const maxEdge = 640;
+    const scale = Math.min(1, maxEdge / Math.max(el.videoWidth, el.videoHeight));
+    canvas.width = Math.max(1, Math.round(el.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(el.videoHeight * scale));
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      patchClip({ coverFrameTime: Math.round(el.currentTime * 10) / 10, coverFrameDataUrl: dataUrl });
+      notify(`Captured cover frame at ${el.currentTime.toFixed(1)}s.`);
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   };
 
   const handleSoundtrackUpload = async (file: File) => {

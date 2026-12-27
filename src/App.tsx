@@ -3,7 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Activity, AlertTriangle, ArrowRight, Bell, BellRing, BookHeart, BriefcaseBusiness, CalendarDays,
   CalendarHeart, Check, CheckCircle2, ChevronRight, CircleUserRound, Clock3, Cloud,
-  CloudOff, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, Gift,
+  CloudOff, Compass, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, Gift,
   HardDrive, Heart, ImagePlus, Inbox, Info, LayoutDashboard, Link2, LockKeyhole, Mail,
   Menu, MessageSquare, Music2, Palette, Pencil, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
   Smartphone, Sparkles, Sprout, Star, Trash2, Upload, UserPlus, Users, UsersRound, X,
@@ -39,6 +39,14 @@ import CommandPalette from './components/CommandPalette';
 import PersonDetailModal from './components/PersonDetailModal';
 import QrCodeModal from './components/QrCodeModal';
 import SoundPlayerBar from './components/SoundPlayerBar';
+import { OnboardingChecklistCard, SystemOnboardingModal } from './components/SystemOnboarding';
+import {
+  loadOnboardingState,
+  saveOnboardingState,
+  shouldAutoOpenOnboarding,
+  type OnboardingState,
+  type OnboardingTargetPage,
+} from './lib/onboarding';
 import { getLicensedTrackById } from './lib/sound/licensedAudioService';
 import type { PendingSoundtrackApply } from './types/soundStudio';
 import { trackAppVisit, trackPageView, trackUsageEvent, trackVerifiedUserSignIn } from './lib/usageTracker';
@@ -360,7 +368,14 @@ function WorkspaceApp({
   const [passError, setPassError] = useState('');
   const [passBusy, setPassBusy] = useState(false);
   const [pendingSoundtrack, setPendingSoundtrack] = useState<PendingSoundtrackApply | null>(null);
+  const [onboardingState, setOnboardingState] = useState<OnboardingState>(() => loadOnboardingState());
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    const initial = loadOnboardingState();
+    return shouldAutoOpenOnboarding(initial, typeof window !== 'undefined' ? window.location.search : '');
+  });
 
+  const dataRef = useRef<Workspace | null>(null);
+  dataRef.current = data;
   const photoRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const contributionImportRef = useRef<HTMLInputElement>(null);
@@ -444,22 +459,27 @@ function WorkspaceApp({
 
   // Debounced optional cloud auto-sync when signed in & enabled
   const lastAutoSyncSignature = useRef('');
+  const autoSyncSignature = useMemo(() => {
+    if (!data || !data.cloudSyncEnabled) return '';
+    return `${countWorkspaceRecords(data)}:${data.workspaceName}:${data.ownerDisplayName || ''}:${data.letters.length}:${data.memories.length}:${data.celebrations.length}:${data.designs.length}:${data.wrappedProjects?.length || 0}`;
+  }, [data]);
   useEffect(() => {
-    if (!user || !data || !data.cloudSyncEnabled || !online) return;
-    const sig = `${countWorkspaceRecords(data)}:${data.workspaceName}:${data.ownerDisplayName || ''}:${data.letters.length}:${data.memories.length}:${data.celebrations.length}:${data.designs.length}`;
-    if (sig === lastAutoSyncSignature.current) return;
+    if (!user || !dataRef.current || !autoSyncSignature || !online) return;
+    if (autoSyncSignature === lastAutoSyncSignature.current) return;
     const timer = window.setTimeout(() => {
-      lastAutoSyncSignature.current = sig;
-      pushWorkspaceToCloud(user.uid, data)
+      const current = dataRef.current;
+      if (!current || !current.cloudSyncEnabled) return;
+      lastAutoSyncSignature.current = autoSyncSignature;
+      pushWorkspaceToCloud(user.uid, current)
         .then(syncedAt => {
-          setData(current => (current ? { ...current, lastCloudSyncAt: syncedAt } : current));
+          setData(prev => (prev ? { ...prev, lastCloudSyncAt: syncedAt } : prev));
         })
         .catch(() => {
           // Keep local workspace uninterrupted if offline or rules reject
         });
     }, 3500);
     return () => window.clearTimeout(timer);
-  }, [user, data, online]);
+  }, [user, autoSyncSignature, online]);
 
   useEffect(() => {
     if (!toast) return;
@@ -468,13 +488,17 @@ function WorkspaceApp({
   }, [toast]);
 
   // Lead-time local reminder engine (supports 7d, 1d, 0d before birthdays, occasions, celebrations & letters)
+  const remindersEnabled = Boolean(data?.notificationSettings?.enabled);
+  const reminderTime = data?.notificationSettings?.time || '09:00';
   useEffect(() => {
-    if (!data?.notificationSettings?.enabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!remindersEnabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     const checkLocalReminders = () => {
+      const current = dataRef.current;
+      if (!current?.notificationSettings?.enabled) return;
       const now = new Date();
-      const [hours, minutes] = (data.notificationSettings.time || '09:00').split(':').map(Number);
+      const [hours, minutes] = reminderTime.split(':').map(Number);
       if (now.getHours() < (hours || 0) || (now.getHours() === (hours || 0) && now.getMinutes() < (minutes || 0))) return;
-      const due = getDueReminders(data, now);
+      const due = getDueReminders(current, now);
       if (!due.length) return;
       const todayKey = todayIso();
       due.forEach(({ moment, leadDay, key }) => {
@@ -485,25 +509,25 @@ function WorkspaceApp({
           key
         );
       });
-      setData(current =>
-        current
+      setData(prev =>
+        prev
           ? {
-              ...current,
+              ...prev,
               notificationSettings: {
-                ...current.notificationSettings,
+                ...prev.notificationSettings,
                 lastDelivered: {
-                  ...current.notificationSettings.lastDelivered,
+                  ...prev.notificationSettings.lastDelivered,
                   ...Object.fromEntries(due.map(d => [d.key, todayKey])),
                 },
               },
             }
-          : current
+          : prev
       );
     };
     checkLocalReminders();
     const timer = window.setInterval(checkLocalReminders, 60_000);
     return () => window.clearInterval(timer);
-  }, [data]);
+  }, [remindersEnabled, reminderTime]);
 
   const counts = useMemo(() => {
     if (!data) return { total: 0, people: 0, memories: 0, experiences: 0, unread: 0 };
@@ -530,12 +554,50 @@ function WorkspaceApp({
     setModal(kind);
   };
 
-  const setNav = (id: Page) => {
+  const persistOnboarding = useCallback((next: OnboardingState) => {
+    setOnboardingState(saveOnboardingState(next));
+  }, []);
+
+  const handleOnboardingClose = useCallback((mode: 'completed' | 'skipped') => {
+    setOnboardingState(prev =>
+      saveOnboardingState({
+        ...prev,
+        completed: mode === 'completed' ? true : prev.completed,
+        skipped: mode === 'skipped' ? true : prev.skipped,
+        reviewedPrivacy: true,
+      })
+    );
+    setOnboardingOpen(false);
+    if (mode === 'completed') {
+      notify('Welcome in — your workspace is ready.');
+    }
+  }, [notify]);
+
+  const handleReplayOnboarding = useCallback(() => {
+    setOnboardingState(prev => saveOnboardingState({ ...prev, currentStep: 0 }));
+    setOnboardingOpen(true);
+  }, []);
+
+  const handleDismissChecklist = useCallback(() => {
+    setOnboardingState(prev => saveOnboardingState({ ...prev, checklistDismissed: true }));
+  }, []);
+
+  const handleShowChecklist = useCallback(() => {
+    setOnboardingState(prev => saveOnboardingState({ ...prev, checklistDismissed: false }));
+    notify('Getting started checklist restored on Overview.');
+  }, [notify]);
+
+  const setNav = useCallback((id: Page) => {
     setPage(id);
     setSearch('');
     setFilter('All');
     setMenuOpen(false);
-  };
+    if (id === 'sound-studio') {
+      setOnboardingState(prev =>
+        prev.exploredSoundStudio ? prev : saveOnboardingState({ ...prev, exploredSoundStudio: true })
+      );
+    }
+  }, []);
 
   const openPassphrasePrompt = (config: PassphraseDialog) => {
     setPassInput('');
@@ -1616,6 +1678,16 @@ function WorkspaceApp({
         </div>
       )}
 
+      {data && (
+        <OnboardingChecklistCard
+          workspace={data}
+          state={onboardingState}
+          onNavigate={(target: OnboardingTargetPage) => setNav(target)}
+          onReplayTour={handleReplayOnboarding}
+          onDismiss={handleDismissChecklist}
+        />
+      )}
+
       <section className="stats-grid">
         {statCard('People in your space', counts.people, Users, 'sage-bg', 'Relationships and contacts')}
         {statCard('Memories kept', counts.memories, BookHeart, 'rose-bg', 'Moments worth returning to')}
@@ -2463,6 +2535,21 @@ function WorkspaceApp({
       <DirectTransfer />
 
       <div className="settings-card">
+        <h3>System setup guide</h3>
+        <p>Revisit the step-by-step tour of A Year of Us, adjust your starting goal, or restore the getting-started checklist on Overview.</p>
+        <div className="button-row">
+          <button type="button" className="btn btn-dark" onClick={handleReplayOnboarding}>
+            <Compass size={15} /> Replay onboarding guide
+          </button>
+          {onboardingState.checklistDismissed && (
+            <button type="button" className="btn btn-outline" onClick={handleShowChecklist}>
+              Show checklist on Overview
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-card">
         <h3>About this project</h3>
         <p><strong>A Year of Us</strong> is a personal project in collaboration with <strong>The TechSpace</strong>.</p>
         <p className="muted">Every Moment. Every Person. Every Reason to Be Grateful.</p>
@@ -2648,6 +2735,16 @@ function WorkspaceApp({
         workspace={data}
         onClose={() => setPaletteOpen(false)}
         onSelect={handlePaletteSelect}
+      />
+
+      <SystemOnboardingModal
+        open={onboardingOpen}
+        state={onboardingState}
+        workspace={data}
+        onStateChange={persistOnboarding}
+        onUpdateWorkspace={updateData}
+        onNavigate={(target: OnboardingTargetPage) => setNav(target)}
+        onClose={handleOnboardingClose}
       />
 
       <PersonDetailModal

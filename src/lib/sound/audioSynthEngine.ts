@@ -567,6 +567,21 @@ export function encodeStereoWav(left: Float32Array, right: Float32Array, sampleR
 
 const blobCache = new Map<string, Blob>();
 const objectUrlCache = new Map<string, string>();
+const MAX_CACHED_TRACK_BLOBS = 4;
+
+function pruneTrackCache(keepKey: string): void {
+  const trackKeys = Array.from(blobCache.keys()).filter(k => Boolean(TRACK_RECIPES[k]) && k !== keepKey);
+  while (trackKeys.length >= MAX_CACHED_TRACK_BLOBS) {
+    const oldest = trackKeys.shift();
+    if (!oldest) break;
+    blobCache.delete(oldest);
+    const oldUrl = objectUrlCache.get(oldest);
+    if (oldUrl) {
+      try { URL.revokeObjectURL(oldUrl); } catch { /* ignore */ }
+      objectUrlCache.delete(oldest);
+    }
+  }
+}
 
 export function hasSynthPreset(presetId: string): boolean {
   return Boolean(TRACK_RECIPES[presetId] || SFX_RECIPES[presetId]);
@@ -588,7 +603,13 @@ export function synthesizePresetWavBuffer(presetId: string): ArrayBuffer {
 
 export function getSynthesizedAudioBlob(presetId: string): Blob {
   const cached = blobCache.get(presetId);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU order
+    blobCache.delete(presetId);
+    blobCache.set(presetId, cached);
+    return cached;
+  }
+  if (TRACK_RECIPES[presetId]) pruneTrackCache(presetId);
   const wav = synthesizePresetWavBuffer(presetId);
   const blob = new Blob([wav], { type: 'audio/wav' });
   blobCache.set(presetId, blob);
@@ -597,7 +618,11 @@ export function getSynthesizedAudioBlob(presetId: string): Blob {
 
 export function getSynthesizedAudioUrl(presetId: string): string {
   const existing = objectUrlCache.get(presetId);
-  if (existing) return existing;
+  if (existing && blobCache.has(presetId)) return existing;
+  if (existing) {
+    try { URL.revokeObjectURL(existing); } catch { /* ignore */ }
+    objectUrlCache.delete(presetId);
+  }
   const blob = getSynthesizedAudioBlob(presetId);
   const url = URL.createObjectURL(blob);
   objectUrlCache.set(presetId, url);

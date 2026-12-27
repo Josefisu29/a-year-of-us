@@ -178,6 +178,8 @@ function prerasterizeImage(img: HTMLImageElement, maxEdge: number): PreparedMedi
   offscreen.height = dstH;
   const octx = offscreen.getContext('2d');
   if (!octx) return { kind: 'image', source: img, width: natW, height: natH };
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
   octx.drawImage(img, 0, 0, dstW, dstH);
   return {
     kind: 'image',
@@ -199,7 +201,7 @@ async function prepareSceneMedia(
   const urls: string[] = [];
   const videos: HTMLVideoElement[] = [];
   const imageReleasers: Array<() => void> = [];
-  const maxEdge = Math.max(640, Math.round(Math.max(renderWidth, renderHeight) * 1.15));
+  const maxEdge = Math.min(1920, Math.max(640, Math.round(Math.max(renderWidth, renderHeight) * 1.1)));
 
   const cleanup = () => {
     for (const release of imageReleasers) {
@@ -532,6 +534,28 @@ async function waitForEncoderQueue(
   }
 }
 
+async function flushEncoderWithTimeout(
+  encoder: { state: string; flush: () => Promise<void> },
+  timeoutMs = 15_000,
+  label = 'encoder'
+): Promise<void> {
+  if (encoder.state !== 'configured') return;
+  let timer: number | undefined;
+  try {
+    await Promise.race([
+      encoder.flush(),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(
+          () => reject(new Error(`The browser ${label} timed out while finishing your video. Try 720p or WebM.`)),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+}
+
 async function decodeAudioTrackBuffer(
   audioTrack: AudioTrackConfig | undefined,
   totalDurationSec: number
@@ -840,9 +864,7 @@ async function renderWithWebCodecsMp4(params: {
     }
 
     onProgress?.({ phase: 'muxing', percent: 90, currentFrame: totalFrames, totalFrames, sceneTitle: 'Flushing video frames…' });
-    if (videoEncoder.state === 'configured') {
-      await videoEncoder.flush();
-    }
+    await flushEncoderWithTimeout(videoEncoder, 20_000, 'video encoder');
     if (encodeError) throw encodeError;
     if (encodedVideoChunks === 0) {
       throw new Error('No video frames were produced. Try lowering resolution to 720p or switching to WebM.');
@@ -915,9 +937,7 @@ async function renderWithWebCodecsMp4(params: {
         }
       }
 
-      if (audioEncoder.state === 'configured') {
-        await audioEncoder.flush();
-      }
+      await flushEncoderWithTimeout(audioEncoder, 15_000, 'audio encoder');
       if (!audioError) {
         audioIncluded = true;
       } else {

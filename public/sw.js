@@ -1,4 +1,4 @@
-const CACHE_NAME = 'a-year-of-us-shell-v3.1.0';
+const CACHE_NAME = 'a-year-of-us-shell-v3.4.1';
 const SHELL = ['./', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 const MAX_RUNTIME_ENTRIES = 180;
 
@@ -29,6 +29,7 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   // Navigation is network-first so a new deployment is discovered; the cached
   // app shell remains available during an outage.

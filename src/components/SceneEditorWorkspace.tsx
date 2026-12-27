@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type DragEvent } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
 import {
   ArrowDown, ArrowUp, CheckCircle2, Copy, Eye, EyeOff, GripVertical, Image as ImageIcon,
   Lock, Plus, Redo2, RotateCcw, Trash2, Undo2, Unlock, Video
@@ -30,7 +30,15 @@ export default function SceneEditorWorkspace({ project, mediaAssets, onScenesCha
   const scenes = history.present;
   const selectedScene = scenes.find(s => s.id === selectedId) || scenes[0];
   const palette = getWrappedPalette(project.theme);
-  const visualAssets = mediaAssets.filter(a => a.kind === 'image' || a.kind === 'video');
+  const visualAssets = useMemo(
+    () => mediaAssets.filter(a => a.kind === 'image' || a.kind === 'video'),
+    [mediaAssets]
+  );
+
+  const safeSceneId = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `scene-${crypto.randomUUID().slice(0, 8)}`
+      : `scene-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
   // Re-initialize only when switching to a different project ID
   useEffect(() => {
@@ -61,7 +69,7 @@ export default function SceneEditorWorkspace({ project, mediaAssets, onScenesCha
 
   const handleAddScene = () => {
     const newScene: WrappedScene = {
-      id: `scene-${crypto.randomUUID().slice(0, 8)}`,
+      id: safeSceneId(),
       kind: 'custom',
       label: 'Chapter',
       title: 'A moment worth remembering',
@@ -78,7 +86,7 @@ export default function SceneEditorWorkspace({ project, mediaAssets, onScenesCha
   };
 
   const handleDuplicate = (sceneId: string) => {
-    const newId = `scene-${crypto.randomUUID().slice(0, 8)}`;
+    const newId = safeSceneId();
     const next = duplicateScene(scenes, sceneId, newId);
     commit(next);
     setSelectedId(newId);

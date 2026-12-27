@@ -7,9 +7,13 @@ const DB_VERSION = 2;
 
 type PlainRecord = Record<string, unknown>;
 
+let sharedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (!('indexedDB' in window)) {
+  if (sharedDbPromise) return sharedDbPromise;
+  sharedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      sharedDbPromise = null;
       reject(new Error('IndexedDB is unavailable in this browser.'));
       return;
     }
@@ -18,10 +22,25 @@ function openDatabase(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' });
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Could not open the local database.'));
-    request.onblocked = () => reject(new Error('The local database is being upgraded in another tab. Close other A Year of Us tabs and retry.'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => { sharedDbPromise = null; };
+      db.onversionchange = () => {
+        try { db.close(); } catch { /* ignore */ }
+        sharedDbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      sharedDbPromise = null;
+      reject(request.error || new Error('Could not open the local database.'));
+    };
+    request.onblocked = () => {
+      sharedDbPromise = null;
+      reject(new Error('The local database is being upgraded in another tab. Close other A Year of Us tabs and retry.'));
+    };
   });
+  return sharedDbPromise;
 }
 
 function validDateTime(value: unknown, fallback: string): string {
@@ -279,32 +298,28 @@ export async function loadWorkspace(): Promise<Workspace | null> {
   }
 
   const db = await openDatabase();
-  try {
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
-      const request = tx.objectStore(STORE).get(KEY);
-      let result: Workspace | null = null;
-      request.onsuccess = () => {
-        const raw = request.result?.value ?? null;
-        if (raw === null) {
-          result = null;
-          return;
-        }
-        const migrated = migrateWorkspace(raw);
-        if (!migrated) {
-          reject(new Error('The saved workspace could not be validated. Your data has not been overwritten. Restore from a backup or contact support.'));
-          return;
-        }
-        result = migrated;
-      };
-      request.onerror = () => reject(request.error || new Error('Could not read the saved workspace.'));
-      tx.oncomplete = () => resolve(result);
-      tx.onerror = () => reject(tx.error || new Error('The workspace read transaction failed.'));
-      tx.onabort = () => reject(tx.error || new Error('The workspace read was interrupted.'));
-    });
-  } finally {
-    db.close();
-  }
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).get(KEY);
+    let result: Workspace | null = null;
+    request.onsuccess = () => {
+      const raw = request.result?.value ?? null;
+      if (raw === null) {
+        result = null;
+        return;
+      }
+      const migrated = migrateWorkspace(raw);
+      if (!migrated) {
+        reject(new Error('The saved workspace could not be validated. Your data has not been overwritten. Restore from a backup or contact support.'));
+        return;
+      }
+      result = migrated;
+    };
+    request.onerror = () => reject(request.error || new Error('Could not read the saved workspace.'));
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || new Error('The workspace read transaction failed.'));
+    tx.onabort = () => reject(tx.error || new Error('The workspace read was interrupted.'));
+  });
 }
 
 export async function saveWorkspace(value: Workspace): Promise<void> {
@@ -320,33 +335,25 @@ export async function saveWorkspace(value: Workspace): Promise<void> {
     }
   }
   const db = await openDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put({ key: KEY, value });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Could not save the workspace.'));
-      tx.onabort = () => reject(tx.error || new Error('Workspace saving was interrupted.'));
-    });
-  } finally {
-    db.close();
-  }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put({ key: KEY, value });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not save the workspace.'));
+    tx.onabort = () => reject(tx.error || new Error('Workspace saving was interrupted.'));
+  });
 }
 
 export async function eraseWorkspace(): Promise<void> {
   if (!('indexedDB' in window)) { localStorage.removeItem(KEY); return; }
   const db = await openDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).delete(KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Could not erase the workspace.'));
-      tx.onabort = () => reject(tx.error || new Error('Workspace deletion was interrupted.'));
-    });
-  } finally {
-    db.close();
-  }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not erase the workspace.'));
+    tx.onabort = () => reject(tx.error || new Error('Workspace deletion was interrupted.'));
+  });
 }
 
 export async function requestPersistentStorage(): Promise<boolean> {

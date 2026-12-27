@@ -1,10 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
-  BookHeart, CalendarDays, Gift, Heart, Mail,
-  Pencil, Plus, Trash2, X
+  ArrowUpRight, BookHeart, CalendarDays, Gift, Heart, Lock, Mail,
+  Pencil, Plus, Sparkles, Trash2, X
 } from 'lucide-react';
 import type { Person, Workspace } from '../data/seed';
 import { getPersonTimeline } from '../lib/workspaceAnalytics';
+import {
+  TIMELINE_FILTERS,
+  buildUnifiedPersonTimeline,
+  filterTimelineEntries,
+  getTimelineFilterCounts,
+  type TimelineFilter,
+  type UnifiedTimelineEntry,
+} from '../lib/personTimeline';
 
 type Props = {
   person: Person | null;
@@ -18,6 +26,23 @@ type Props = {
 
 const PERSON_COLORS = ['#21483d', '#8a3540', '#9f6a47', '#3f5a74', '#6d5c7c', '#7c6540', '#2b5d52'];
 
+const FILTER_ICONS: Record<TimelineFilter, typeof Sparkles> = {
+  all: Sparkles,
+  memories: BookHeart,
+  appreciations: Heart,
+  moments: CalendarDays,
+  letters: Mail,
+};
+
+function renderEntryIcon(entry: UnifiedTimelineEntry) {
+  if (entry.category === 'memories') return <BookHeart size={15} />;
+  if (entry.category === 'appreciations') {
+    return entry.targetPage === 'greetings' ? <Gift size={15} /> : <Heart size={15} />;
+  }
+  if (entry.category === 'moments') return <CalendarDays size={15} />;
+  return entry.isSealed ? <Lock size={15} /> : <Mail size={15} />;
+}
+
 export default function PersonDetailModal({
   person,
   workspace,
@@ -29,6 +54,7 @@ export default function PersonDetailModal({
 }: Props) {
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<TimelineFilter>('all');
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
   const [group, setGroup] = useState('Family');
@@ -41,6 +67,7 @@ export default function PersonDetailModal({
     if (!person) return;
     setEditing(false);
     setConfirmDelete(false);
+    setActiveFilter('all');
     setName(person.name);
     setRole(person.role);
     setGroup(person.group);
@@ -58,8 +85,14 @@ export default function PersonDetailModal({
   }, [person, onClose]);
 
   const timeline = useMemo(() => (person ? getPersonTimeline(workspace, person) : null), [workspace, person]);
+  const counts = useMemo(() => (timeline ? getTimelineFilterCounts(timeline) : null), [timeline]);
+  const unifiedEntries = useMemo(() => (timeline ? buildUnifiedPersonTimeline(timeline) : []), [timeline]);
+  const filteredEntries = useMemo(
+    () => filterTimelineEntries(unifiedEntries, activeFilter),
+    [unifiedEntries, activeFilter]
+  );
 
-  if (!person || !timeline) return null;
+  if (!person || !timeline || !counts) return null;
 
   const saveEdit = () => {
     if (!name.trim()) return;
@@ -84,10 +117,46 @@ export default function PersonDetailModal({
     setEditing(false);
   };
 
+  const emptyMeta: Record<TimelineFilter, { message: string; ctaLabel: string; action: 'memory' | 'appreciation' | 'occasion' | 'letter' }> = {
+    all: {
+      message: `No memories, appreciations, occasions, or letters linked to ${person.name} yet.`,
+      ctaLabel: 'Write appreciation',
+      action: 'appreciation',
+    },
+    memories: {
+      message: `No memories tagged with ${person.name} yet.`,
+      ctaLabel: 'Log memory',
+      action: 'memory',
+    },
+    appreciations: {
+      message: `No appreciations or greetings addressed to ${person.name} yet.`,
+      ctaLabel: 'Write appreciation',
+      action: 'appreciation',
+    },
+    moments: {
+      message: `No occasions or celebrations linked to ${person.name} yet.`,
+      ctaLabel: 'Add occasion',
+      action: 'occasion',
+    },
+    letters: {
+      message: `No letters addressed to ${person.name} yet.`,
+      ctaLabel: 'Write letter',
+      action: 'letter',
+    },
+  };
+
+  const activeEmpty = emptyMeta[activeFilter];
+
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={`${person.name} profile`} onClick={onClose}>
+    <div
+      className="modal-overlay person-modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${person.name} profile`}
+      onClick={onClose}
+    >
       <div className="modal-card person-detail-modal" onClick={e => e.stopPropagation()}>
-        <div className="person-detail-header">
+        <div className="person-detail-header person-enter" style={{ '--enter-delay': '0ms' } as CSSProperties}>
           <div className="person-detail-identity">
             <span
               className={`avatar avatar-lg ${person.color && !person.color.startsWith('#') ? `avatar-${person.color}` : ''}`}
@@ -115,7 +184,7 @@ export default function PersonDetailModal({
         </div>
 
         {editing ? (
-          <div className="feature-editor person-edit-form">
+          <div className="feature-editor person-edit-form person-enter" style={{ '--enter-delay': '40ms' } as CSSProperties}>
             <div className="form-grid">
               <label>
                 Full name
@@ -184,12 +253,12 @@ export default function PersonDetailModal({
         ) : (
           <>
             {person.note && (
-              <div className="person-note-banner">
+              <div className="person-note-banner person-enter" style={{ '--enter-delay': '40ms' } as CSSProperties}>
                 <strong>Personal note:</strong> {person.note}
               </div>
             )}
 
-            <div className="person-summary-strip">
+            <div className="person-summary-strip person-enter" style={{ '--enter-delay': '70ms' } as CSSProperties}>
               <div className="person-stat-tile">
                 <span>Birthday</span>
                 <strong>
@@ -201,24 +270,36 @@ export default function PersonDetailModal({
                 </strong>
                 {person.birthday && <small>{person.birthday}</small>}
               </div>
-              <div className="person-stat-tile">
+              <button
+                type="button"
+                className={`person-stat-tile person-stat-filter-btn ${activeFilter === 'memories' ? 'active' : ''}`}
+                onClick={() => setActiveFilter(curr => (curr === 'memories' ? 'all' : 'memories'))}
+              >
                 <span>Memories</span>
-                <strong>{timeline.memories.length}</strong>
-                <small>Shared moments</small>
-              </div>
-              <div className="person-stat-tile">
+                <strong>{counts.memories}</strong>
+                <small>{activeFilter === 'memories' ? 'Showing filter' : 'Filter timeline'}</small>
+              </button>
+              <button
+                type="button"
+                className={`person-stat-tile person-stat-filter-btn ${activeFilter === 'appreciations' ? 'active' : ''}`}
+                onClick={() => setActiveFilter(curr => (curr === 'appreciations' ? 'all' : 'appreciations'))}
+              >
                 <span>Appreciations</span>
-                <strong>{timeline.experiences.length}</strong>
-                <small>Notes & greetings</small>
-              </div>
-              <div className="person-stat-tile">
+                <strong>{counts.appreciations}</strong>
+                <small>{activeFilter === 'appreciations' ? 'Showing filter' : 'Filter timeline'}</small>
+              </button>
+              <button
+                type="button"
+                className={`person-stat-tile person-stat-filter-btn ${activeFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setActiveFilter('all')}
+              >
                 <span>Total touchpoints</span>
                 <strong>{timeline.totalTouchpoints}</strong>
                 <small>Across your space</small>
-              </div>
+              </button>
             </div>
 
-            <div className="person-quick-actions">
+            <div className="person-quick-actions person-enter" style={{ '--enter-delay': '105ms' } as CSSProperties}>
               <span className="eyebrow-small">QUICK CREATE FOR {person.name.toUpperCase()}</span>
               <div className="button-row">
                 <button className="btn btn-dark" onClick={() => { onClose(); onQuickCreate('appreciation', person); }}>
@@ -239,103 +320,81 @@ export default function PersonDetailModal({
               </div>
             </div>
 
-            <div className="person-timeline-grid">
-              <section className="person-timeline-section">
-                <h4><BookHeart size={15} /> Linked Memories ({timeline.memories.length})</h4>
-                {timeline.memories.length ? (
-                  timeline.memories.map(m => (
-                    <button
-                      key={m.id}
-                      className="timeline-item-row"
-                      onClick={() => { onClose(); onJumpTo('memories', m.id); }}
-                    >
-                      <div>
-                        <strong>{m.title}</strong>
-                        <small>{m.date} · {m.category}</small>
-                      </div>
-                      <span>View</span>
-                    </button>
-                  ))
-                ) : (
-                  <p className="field-hint">No memories tagged with {person.name} yet.</p>
-                )}
-              </section>
+            <section
+              className="person-timeline-panel person-enter"
+              style={{ '--enter-delay': '140ms' } as CSSProperties}
+              aria-label={`Relationship timeline for ${person.name}`}
+            >
+              <div className="person-timeline-panel-head">
+                <div>
+                  <span className="eyebrow-small">RELATIONSHIP TIMELINE</span>
+                  <h3>Shared history with {person.name}</h3>
+                </div>
+                <div className="timeline-filter-bar" role="tablist" aria-label="Filter relationship timeline">
+                  {TIMELINE_FILTERS.map(item => {
+                    const Icon = FILTER_ICONS[item.id];
+                    const selected = activeFilter === item.id;
+                    const count = counts[item.id];
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        className={`timeline-filter-btn timeline-filter-${item.id} ${selected ? 'active' : ''}`}
+                        onClick={() => setActiveFilter(item.id)}
+                      >
+                        <Icon size={13} aria-hidden="true" />
+                        <span>{item.label}</span>
+                        <em className="timeline-filter-count" aria-label={`${count} items`}>{count}</em>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-              <section className="person-timeline-section">
-                <h4><Heart size={15} /> Appreciations & Greetings ({timeline.experiences.length})</h4>
-                {timeline.experiences.length ? (
-                  timeline.experiences.map(e => (
-                    <button
-                      key={e.id}
-                      className="timeline-item-row"
-                      onClick={() => { onClose(); onJumpTo(e.type === 'greeting' ? 'greetings' : 'appreciation', e.id); }}
-                    >
-                      <div>
-                        <strong>{e.title}</strong>
-                        <small>{e.date} · {e.type}</small>
-                      </div>
-                      <span>Open</span>
-                    </button>
-                  ))
+              <div key={`${person.id}-${activeFilter}`} className="person-timeline-stream">
+                {filteredEntries.length ? (
+                  filteredEntries.map((entry, index) => {
+                    const delay = `${Math.min(index, 8) * 38}ms`;
+                    return (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        className={`timeline-item-row timeline-entry timeline-cat-${entry.category}`}
+                        style={{ '--entry-delay': delay } as CSSProperties}
+                        onClick={() => { onClose(); onJumpTo(entry.targetPage, entry.id); }}
+                      >
+                        <span className={`timeline-entry-node cat-${entry.category}`} aria-hidden="true">
+                          {renderEntryIcon(entry)}
+                        </span>
+                        <span className="timeline-entry-body">
+                          <span className="timeline-entry-topline">
+                            <strong>{entry.title}</strong>
+                            <em className={`timeline-kind-tag cat-${entry.category}`}>{entry.kindLabel}</em>
+                          </span>
+                          <small>{entry.subtitle}</small>
+                        </span>
+                        <span className="timeline-entry-action">
+                          {entry.actionLabel} <ArrowUpRight size={13} aria-hidden="true" />
+                        </span>
+                      </button>
+                    );
+                  })
                 ) : (
-                  <p className="field-hint">No appreciations or greetings addressed to {person.name} yet.</p>
-                )}
-              </section>
-
-              <section className="person-timeline-section">
-                <h4><CalendarDays size={15} /> Occasions & Celebrations ({timeline.occasions.length + timeline.celebrations.length})</h4>
-                {timeline.occasions.map(o => (
-                  <button
-                    key={o.id}
-                    className="timeline-item-row"
-                    onClick={() => { onClose(); onJumpTo('calendar', o.id); }}
-                  >
-                    <div>
-                      <strong>{o.title}</strong>
-                      <small>{o.date} · {o.type}</small>
-                    </div>
-                    <span>Calendar</span>
-                  </button>
-                ))}
-                {timeline.celebrations.map(c => (
-                  <button
-                    key={c.id}
-                    className="timeline-item-row"
-                    onClick={() => { onClose(); onJumpTo('celebrations', c.id); }}
-                  >
-                    <div>
-                      <strong>{c.title}</strong>
-                      <small>{c.date} · {c.type}</small>
-                    </div>
-                    <span>Celebration</span>
-                  </button>
-                ))}
-                {!timeline.occasions.length && !timeline.celebrations.length && (
-                  <p className="field-hint">No linked occasions or celebrations yet.</p>
-                )}
-              </section>
-
-              <section className="person-timeline-section">
-                <h4><Mail size={15} /> Letters ({timeline.letters.length})</h4>
-                {timeline.letters.length ? (
-                  timeline.letters.map(l => (
+                  <div className="timeline-empty-state">
+                    <p>{activeEmpty.message}</p>
                     <button
-                      key={l.id}
-                      className="timeline-item-row"
-                      onClick={() => { onClose(); onJumpTo('letters', l.id); }}
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => { onClose(); onQuickCreate(activeEmpty.action, person); }}
                     >
-                      <div>
-                        <strong>{l.title}</strong>
-                        <small>Scheduled {l.scheduled} · {l.sealedUntilDate && !l.unsealedAt ? 'Sealed' : l.status}</small>
-                      </div>
-                      <span>Letters</span>
+                      <Plus size={14} /> {activeEmpty.ctaLabel}
                     </button>
-                  ))
-                ) : (
-                  <p className="field-hint">No letters addressed to {person.name} yet.</p>
+                  </div>
                 )}
-              </section>
-            </div>
+              </div>
+            </section>
           </>
         )}
       </div>

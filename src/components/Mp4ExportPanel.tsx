@@ -37,6 +37,18 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const previewUrlRef = useRef<string | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const releasePreviewVideo = () => {
+    const vid = previewVideoRef.current;
+    if (vid) {
+      try {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      } catch { /* ignore */ }
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -44,6 +56,7 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
       mountedRef.current = false;
       abortRef.current?.abort();
       abortRef.current = null;
+      releasePreviewVideo();
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current);
         previewUrlRef.current = null;
@@ -93,6 +106,7 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
     setError('');
     setRendering(true);
     setProgress({ phase: 'preparing', percent: 0, currentFrame: 0, totalFrames: 1, sceneTitle: 'Starting render…' });
+    releasePreviewVideo();
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -296,7 +310,7 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
               <Download size={14} /> Download .{output.extension}
             </button>
           </div>
-          <video controls playsInline src={previewUrl} className="mp4-output-video" />
+          <video ref={previewVideoRef} controls playsInline preload="metadata" src={previewUrl} className="mp4-output-video" />
           {output.warnings && output.warnings.length > 0 && (
             <p className="mp4-cap-note">{output.warnings.join(' ')}</p>
           )}

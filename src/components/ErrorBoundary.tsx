@@ -10,16 +10,21 @@ export class ErrorBoundary extends Component<Props, State> {
   static getDerivedStateFromError(error: Error): State {
     let message = error.message || 'An unexpected error occurred.';
     let isPermissionError = false;
-    try {
-      const parsed = JSON.parse(error.message) as { error?: string; operationType?: string; path?: string };
-      if (parsed && typeof parsed.error === 'string') {
-        isPermissionError = /permission|insufficient|unauthenticated/i.test(parsed.error);
-        message = isPermissionError
-          ? 'Your cloud session does not have permission for this action. Sign in again or continue working locally.'
-          : parsed.error;
+    const isChunkError = /loading chunk|failed to fetch dynamically imported module|importing a module script failed/i.test(message);
+    if (isChunkError) {
+      message = 'A newer version of A Year of Us is available. Reload the workspace to finish updating safely.';
+    } else {
+      try {
+        const parsed = JSON.parse(error.message) as { error?: string; operationType?: string; path?: string };
+        if (parsed && typeof parsed.error === 'string') {
+          isPermissionError = /permission|insufficient|unauthenticated/i.test(parsed.error);
+          message = isPermissionError
+            ? 'Your cloud session does not have permission for this action. Sign in again or continue working locally.'
+            : parsed.error;
+        }
+      } catch {
+        // Plain error message
       }
-    } catch {
-      // Plain error message
     }
     return { hasError: true, message, isPermissionError };
   }
