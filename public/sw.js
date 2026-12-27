@@ -1,4 +1,4 @@
-const CACHE_NAME = 'a-year-of-us-shell-v3.0.0';
+const CACHE_NAME = 'a-year-of-us-shell-v3.1.0';
 const SHELL = ['./', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 const MAX_RUNTIME_ENTRIES = 180;
 

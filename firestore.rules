@@ -1,0 +1,415 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTheme(theme) {
+      return theme is string && theme in ['evergreen', 'champagne', 'cranberry', 'midnight', 'linen', 'terracotta'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidWorkspaceData(data) {
+      return data.keys().hasAll(['ownerId', 'workspaceName', 'schemaVersion', 'recordCount', 'data', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'workspaceName', 'ownerDisplayName', 'schemaVersion', 'recordCount', 'data', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 120
+        && (!('ownerDisplayName' in data) || (data.ownerDisplayName is string && data.ownerDisplayName.size() <= 100))
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 20
+        && data.recordCount is int && data.recordCount >= 0 && data.recordCount <= 50000
+        && data.data is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveCircle(data) {
+      return data.keys().hasAll(['ownerId', 'ownerName', 'name', 'description', 'theme', 'defaultInviteRole', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerName', 'name', 'description', 'theme', 'defaultInviteRole', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && isValidTheme(data.theme)
+        && data.defaultInviteRole is string && data.defaultInviteRole in ['contributor', 'viewer']
+        && data.status is string && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveCircleMember(data, circleId, memberId) {
+      return data.keys().hasAll(['uid', 'circleId', 'displayName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'circleId', 'displayName', 'role', 'joinedAt'])
+        && isValidId(data.uid)
+        && data.uid == memberId
+        && isValidId(data.circleId)
+        && data.circleId == circleId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role is string && data.role in ['owner', 'contributor', 'viewer']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidLiveCircleContribution(data, circleId) {
+      return data.keys().hasAll(['circleId', 'authorId', 'authorName', 'title', 'message', 'createdAt'])
+        && data.keys().hasOnly(['circleId', 'authorId', 'authorName', 'title', 'message', 'createdAt'])
+        && isValidId(data.circleId)
+        && data.circleId == circleId
+        && isValidId(data.authorId)
+        && data.authorId == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 5000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidHostedCelebration(data) {
+      return data.keys().hasAll(['ownerId', 'host', 'title', 'type', 'date', 'description', 'theme', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'host', 'title', 'type', 'date', 'endDate', 'time', 'location', 'description', 'theme', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.host is string && data.host.size() >= 1 && data.host.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.type is string && data.type.size() >= 1 && data.type.size() <= 60
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 10))
+        && (!('time' in data) || (data.time is string && data.time.size() <= 16))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 200))
+        && data.description is string && data.description.size() <= 3000
+        && isValidTheme(data.theme)
+        && data.status is string && data.status in ['planning', 'ready', 'completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostedRsvp(data, celebrationId, rsvpId) {
+      return data.keys().hasAll(['celebrationId', 'respondentUid', 'guestName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['celebrationId', 'respondentUid', 'guestName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && isValidId(data.celebrationId)
+        && data.celebrationId == celebrationId
+        && isValidId(data.respondentUid)
+        && data.respondentUid == rsvpId
+        && data.respondentUid == request.auth.uid
+        && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100
+        && data.status is string && data.status in ['attending', 'maybe', 'declined']
+        && data.note is string && data.note.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Relational Helper Gates
+    // -------------------------------------------------------------------------
+    function isCircleMember(circleId) {
+      return exists(/databases/$(database)/documents/liveCircles/$(circleId)/members/$(request.auth.uid));
+    }
+
+    function getCircleMemberRole(circleId) {
+      return get(/databases/$(database)/documents/liveCircles/$(circleId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isCircleOwner(circleId) {
+      return exists(/databases/$(database)/documents/liveCircles/$(circleId))
+        && get(/databases/$(database)/documents/liveCircles/$(circleId)).data.ownerId == request.auth.uid;
+    }
+
+    function isCircleActive(circleId) {
+      return exists(/databases/$(database)/documents/liveCircles/$(circleId))
+        && get(/databases/$(database)/documents/liveCircles/$(circleId)).data.status == 'active';
+    }
+
+    function isCelebrationOwner(celebrationId) {
+      return exists(/databases/$(database)/documents/hostedCelebrations/$(celebrationId))
+        && get(/databases/$(database)/documents/hostedCelebrations/$(celebrationId)).data.ownerId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Private User Workspaces
+    // -------------------------------------------------------------------------
+    match /users/{userId}/workspaces/{workspaceId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(workspaceId)
+        && request.auth.uid == userId;
+
+      allow list: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(workspaceId)
+        && request.auth.uid == userId
+        && isValidWorkspaceData(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(workspaceId)
+        && request.auth.uid == userId
+        && isValidWorkspaceData(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'ownerDisplayName', 'schemaVersion', 'recordCount', 'data', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(workspaceId)
+        && request.auth.uid == userId;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Live Collaborative Circles
+    // -------------------------------------------------------------------------
+    match /liveCircles/{circleId} {
+      // Direct get by link ID allowed for verified signed-in users so invited recipients can inspect metadata before joining
+      allow get: if isVerifiedUser() && isValidId(circleId);
+
+      // List strictly scoped to Circles the authenticated user owns
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+
+      // Atomicity Guarantee: creating a Circle must also create the owner's member record in the same batch
+      allow create: if isVerifiedUser()
+        && isValidId(circleId)
+        && isValidLiveCircle(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/liveCircles/$(circleId)/members/$(request.auth.uid));
+
+      // Tiered action-based updates; archived Circles are terminal
+      allow update: if isVerifiedUser()
+        && isValidId(circleId)
+        && isValidLiveCircle(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update metadata
+          (incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'theme', 'defaultInviteRole', 'ownerName', 'updatedAt']))
+          ||
+          // Action: Archive circle (terminal)
+          (incoming().status == 'archived'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(circleId)
+        && existing().ownerId == request.auth.uid;
+
+      // Subcollection: Members
+      match /members/{memberId} {
+        allow get: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(memberId)
+          && (request.auth.uid == memberId || isCircleMember(circleId));
+
+        allow list: if isVerifiedUser()
+          && isValidId(circleId)
+          && isCircleMember(circleId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(memberId)
+          && isValidLiveCircleMember(incoming(), circleId, memberId)
+          && incoming().joinedAt == request.time
+          && (
+            // Action: Owner bootstrapping their own membership atomically with Circle creation
+            (memberId == request.auth.uid
+              && incoming().role == 'owner'
+              && existsAfter(/databases/$(database)/documents/liveCircles/$(circleId))
+              && getAfter(/databases/$(database)/documents/liveCircles/$(circleId)).data.ownerId == request.auth.uid)
+            ||
+            // Action: Invited user joining an active Circle with its default non-owner role
+            (memberId == request.auth.uid
+              && incoming().role in ['contributor', 'viewer']
+              && isCircleActive(circleId)
+              && incoming().role == get(/databases/$(database)/documents/liveCircles/$(circleId)).data.defaultInviteRole)
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(memberId)
+          && isValidLiveCircleMember(incoming(), circleId, memberId)
+          && incoming().uid == existing().uid
+          && incoming().circleId == existing().circleId
+          && incoming().joinedAt == existing().joinedAt
+          && isCircleActive(circleId)
+          && (
+            // Tier 1 (Owner): Update member role (cannot demote self from owner)
+            (isCircleOwner(circleId)
+              && memberId != request.auth.uid
+              && incoming().role in ['contributor', 'viewer']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role']))
+            ||
+            // Tier 2 (Self): Update own displayName only
+            (memberId == request.auth.uid
+              && incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName']))
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(memberId)
+          && (
+            // Member leaving (owner cannot orphan their own Circle membership while active)
+            (memberId == request.auth.uid && existing().role != 'owner')
+            ||
+            // Owner removing a non-owner member
+            (isCircleOwner(circleId) && existing().role != 'owner')
+          );
+      }
+
+      // Subcollection: Contributions (Master Gate via membership)
+      match /contributions/{contributionId} {
+        allow get: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(contributionId)
+          && isCircleMember(circleId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(circleId)
+          && isCircleMember(circleId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(contributionId)
+          && isValidLiveCircleContribution(incoming(), circleId)
+          && incoming().createdAt == request.time
+          && isCircleActive(circleId)
+          && isCircleMember(circleId)
+          && getCircleMemberRole(circleId) in ['owner', 'contributor'];
+
+        allow update: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(contributionId)
+          && isValidLiveCircleContribution(incoming(), circleId)
+          && isCircleActive(circleId)
+          && isCircleMember(circleId)
+          && existing().authorId == request.auth.uid
+          && incoming().authorId == existing().authorId
+          && incoming().circleId == existing().circleId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'authorName']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(contributionId)
+          && isCircleMember(circleId)
+          && (existing().authorId == request.auth.uid || isCircleOwner(circleId));
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Hosted Celebrations & Live RSVPs (PII-Free Public Invitation)
+    // -------------------------------------------------------------------------
+    match /hostedCelebrations/{celebrationId} {
+      // Direct get by exact invitation ID so invitees can read the card without PII exposure
+      allow get: if isValidId(celebrationId);
+
+      // List strictly restricted to the host's own celebrations
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(celebrationId)
+        && isValidHostedCelebration(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(celebrationId)
+        && isValidHostedCelebration(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'completed'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit invitation details
+          (incoming().status in ['planning', 'ready']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['host', 'title', 'type', 'date', 'endDate', 'time', 'location', 'description', 'theme', 'status', 'updatedAt']))
+          ||
+          // Action: Mark completed (terminal)
+          (incoming().status == 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(celebrationId)
+        && existing().ownerId == request.auth.uid;
+
+      // Subcollection: Guest RSVPs
+      match /rsvps/{rsvpId} {
+        // Only the respondent or the celebration owner can read a specific RSVP
+        allow get: if isVerifiedUser()
+          && isValidId(celebrationId)
+          && isValidId(rsvpId)
+          && (request.auth.uid == rsvpId || isCelebrationOwner(celebrationId));
+
+        // Only the celebration owner can list all RSVPs
+        allow list: if isVerifiedUser()
+          && isValidId(celebrationId)
+          && isCelebrationOwner(celebrationId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(celebrationId)
+          && isValidId(rsvpId)
+          && isValidHostedRsvp(incoming(), celebrationId, rsvpId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/hostedCelebrations/$(celebrationId))
+          && get(/databases/$(database)/documents/hostedCelebrations/$(celebrationId)).data.status != 'completed';
+
+        allow update: if isVerifiedUser()
+          && isValidId(celebrationId)
+          && isValidId(rsvpId)
+          && isValidHostedRsvp(incoming(), celebrationId, rsvpId)
+          && existing().respondentUid == request.auth.uid
+          && incoming().respondentUid == existing().respondentUid
+          && incoming().celebrationId == existing().celebrationId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/hostedCelebrations/$(celebrationId))
+          && get(/databases/$(database)/documents/hostedCelebrations/$(celebrationId)).data.status != 'completed'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['guestName', 'status', 'note', 'updatedAt']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(celebrationId)
+          && isValidId(rsvpId)
+          && (existing().respondentUid == request.auth.uid || isCelebrationOwner(celebrationId));
+      }
+    }
+  }
+}

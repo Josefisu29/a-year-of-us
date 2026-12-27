@@ -42,6 +42,12 @@ export default function DirectTransfer() {
   const receivedBytesRef = useRef(0);
   const receiveMetaRef = useRef<{ name: string; type: string; size: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const stateRef = useRef<TransferState>('idle');
+
+  const updateTransferState = (next: TransferState) => {
+    stateRef.current = next;
+    setState(next);
+  };
 
   const closeConnection = () => {
     try { channelRef.current?.close(); } catch { /* Already closed. */ }
@@ -52,7 +58,7 @@ export default function DirectTransfer() {
     receivedBytesRef.current = 0;
     receiveMetaRef.current = null;
     setProgress(0);
-    setState('idle');
+    updateTransferState('idle');
     setMessage('Connection closed. Your files remain on their respective devices.');
   };
 
@@ -65,9 +71,9 @@ export default function DirectTransfer() {
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = 512 * 1024;
     channelRef.current = channel;
-    channel.onopen = () => { setState('connected'); setMessage('Direct encrypted channel connected. Select a file to send.'); };
-    channel.onclose = () => { if (state !== 'complete') setMessage('The direct connection closed.'); };
-    channel.onerror = () => { setState('error'); setMessage('The data channel encountered an error. Try a new connection or use encrypted file exchange.'); };
+    channel.onopen = () => { updateTransferState('connected'); setMessage('Direct encrypted channel connected. Select a file to send.'); };
+    channel.onclose = () => { if (stateRef.current !== 'complete') setMessage('The direct connection closed.'); };
+    channel.onerror = () => { updateTransferState('error'); setMessage('The data channel encountered an error. Try a new connection or use encrypted file exchange.'); };
     channel.onmessage = (event: MessageEvent) => {
       if (typeof event.data === 'string') {
         try {
@@ -76,17 +82,17 @@ export default function DirectTransfer() {
             receiveMetaRef.current = { name: packet.name.slice(0, 160), type: typeof packet.type === 'string' ? packet.type.slice(0, 120) : 'application/octet-stream', size: packet.size };
             chunksRef.current = [];
             receivedBytesRef.current = 0;
-            setFileName(packet.name.slice(0, 160)); setProgress(0); setState('receiving');
+            setFileName(packet.name.slice(0, 160)); setProgress(0); updateTransferState('receiving');
             setMessage(`Receiving ${packet.name.slice(0, 160)}…`);
           } else if (packet.kind === 'file-end') {
             const meta = receiveMetaRef.current;
             if (!meta || receivedBytesRef.current !== meta.size) throw new Error('The received file size does not match the transfer manifest.');
             downloadReceivedFile(meta.name, meta.type, chunksRef.current);
-            setProgress(100); setState('complete'); setMessage(`${meta.name} received. Import it through the relevant A Year of Us screen if it is a backup or Circle package.`);
+            setProgress(100); updateTransferState('complete'); setMessage(`${meta.name} received. Import it through the relevant A Year of Us screen if it is a backup or Circle package.`);
             chunksRef.current = []; receiveMetaRef.current = null;
           }
         } catch (error) {
-          setState('error'); setMessage(error instanceof Error ? error.message : 'Could not read the transfer message.');
+          updateTransferState('error'); setMessage(error instanceof Error ? error.message : 'Could not read the transfer message.');
         }
         return;
       }
@@ -95,7 +101,7 @@ export default function DirectTransfer() {
       if (!buffer || !meta) return;
       receivedBytesRef.current += buffer.byteLength;
       if (receivedBytesRef.current > meta.size || receivedBytesRef.current > MAX_FILE_SIZE) {
-        channel.close(); setState('error'); setMessage('The incoming transfer exceeded its declared size and was stopped.'); return;
+        channel.close(); updateTransferState('error'); setMessage('The incoming transfer exceeded its declared size and was stopped.'); return;
       }
       chunksRef.current.push(buffer);
       setProgress(Math.min(100, Math.round((receivedBytesRef.current / Math.max(meta.size, 1)) * 100)));
@@ -167,11 +173,11 @@ export default function DirectTransfer() {
     const channel = channelRef.current;
     if (!selectedFile || !channel || channel.readyState !== 'open') return setMessage('Connect to the receiving device before selecting a file to send.');
     if (selectedFile.size > MAX_FILE_SIZE) return setMessage('Choose a file no larger than 100 MB. For larger collections, export a collection in smaller packages.');
-    setBusy(true); setState('sending'); setFileName(selectedFile.name); setProgress(0);
+    setBusy(true); updateTransferState('sending'); setFileName(selectedFile.name); setProgress(0);
     try {
       channel.send(JSON.stringify({ kind: 'file-start', name: selectedFile.name, type: selectedFile.type, size: selectedFile.size }));
-      const buffer = await selectedFile.arrayBuffer();
-      for (let offset = 0; offset < buffer.byteLength; offset += CHUNK_SIZE) {
+      const totalSize = selectedFile.size;
+      for (let offset = 0; offset < totalSize; offset += CHUNK_SIZE) {
         if (channel.readyState !== 'open') throw new Error('The direct connection closed during the transfer.');
         while (channel.bufferedAmount > 1024 * 1024) {
           await new Promise<void>((resolve, reject) => {
@@ -180,12 +186,13 @@ export default function DirectTransfer() {
             channel.addEventListener('bufferedamountlow', onLow, { once: true });
           });
         }
-        channel.send(buffer.slice(offset, Math.min(offset + CHUNK_SIZE, buffer.byteLength)));
-        setProgress(Math.min(99, Math.round(((offset + CHUNK_SIZE) / Math.max(buffer.byteLength, 1)) * 100)));
+        const chunk = await selectedFile.slice(offset, Math.min(offset + CHUNK_SIZE, totalSize)).arrayBuffer();
+        channel.send(chunk);
+        setProgress(Math.min(99, Math.round(((offset + chunk.byteLength) / Math.max(totalSize, 1)) * 100)));
       }
       channel.send(JSON.stringify({ kind: 'file-end' }));
-      setProgress(100); setState('complete'); setMessage(`${selectedFile.name} was sent over the direct encrypted channel.`);
-    } catch (error) { setState('error'); setMessage(error instanceof Error ? error.message : 'The file could not be sent.'); }
+      setProgress(100); updateTransferState('complete'); setMessage(`${selectedFile.name} was sent over the direct encrypted channel.`);
+    } catch (error) { updateTransferState('error'); setMessage(error instanceof Error ? error.message : 'The file could not be sent.'); }
     finally { setBusy(false); }
   };
 

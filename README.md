@@ -1,4 +1,4 @@
-# A Year of Us — v3.0.0
+# A Year of Us — v3.1.0
 
 **Every moment. Every person. Every reason to be grateful.**
 
@@ -6,9 +6,11 @@ A Year of Us is a personal, year-round space for preserving memories, creating m
 
 ## Release status
 
-**v3.0.0 is a local-first source release candidate.** The included 23 automated tests and TypeScript/TSX syntax validation pass. A production Vite build, full semantic type check, browser matrix, physical-device tests and native notification tests have not been verified in this environment because project dependencies could not be installed. Do not describe this archive as a production-verified or deployed release until those checks pass.
+**v3.1.0 is a local-first source release candidate with a new 2026 Wrapped Studio.** The included 31 automated tests and TypeScript/TSX syntax validation pass. A production Vite build, full semantic type check, browser matrix, physical-device tests and native notification tests have not been verified in this environment because project dependencies could not be installed. Do not describe this archive as a production-verified or deployed release until those checks pass.
 
 ## Product modules
+
+0. **2026 Wrapped Studio** — 18 original storytelling templates, guided year-story creation, local photo/video selection, recipient preview, people selection, text-only share links, self-contained HTML keepsake export and browser print-to-PDF. Guest creation does not require registration. Media remains local unless exported by the user.
 
 1. **Memory Library** — albums, folders, stories, multiple photo/video attachments, people names, tags, location, search, collection export and a cross-module local media shelf with safe deletion of unused files.
 2. **Celebration Engine** — birthdays, graduations, weddings, anniversaries, reunions, achievements and custom occasions; invitations, guest lists, RSVP exchange, guestbook and calendar files.
@@ -29,7 +31,7 @@ The application does not require an application server, Firebase, a hosted datab
 - **IndexedDB** — workspace records and separate media blobs.
 - **Web Crypto API** — encrypted backup packages and device-key signatures.
 - **Service Worker** — app-shell caching and offline reopening after the first successful visit.
-- **Web Share / file downloads** — portable sharing and transfer.
+- **Web Share / file downloads** — portable sharing and transfer. The new Wrapped text link intentionally excludes photographs/videos; a self-contained HTML keepsake can embed selected media within the documented export limit.
 - **WebRTC DataChannel** — optional direct browser-to-browser file transfer when the network permits it.
 - **Static hosting** — serves the built HTML/CSS/JavaScript. It does not run application APIs or own user data.
 
@@ -39,7 +41,7 @@ Creating and editing local records, albums, designs, celebrations, letters, jour
 
 ### What is deliberately not claimed
 
-There is no automatic cloud synchronization, central user account, hosted public gallery, server-enforced Circle role, remote email/SMS delivery, or guaranteed push delivery. A static web application cannot reliably deliver background notifications to arbitrary devices without a push sender. The optional Web Push subscription support is only a registration foundation; a trusted sender and private VAPID key would still be needed.
+There is no guaranteed guest media hosting, hosted public Wrapped gallery, server-managed Wrapped link revocation, server-enforced Circle role, remote email/SMS delivery, or guaranteed push delivery. Optional Google sign-in and Firestore workspace-record sync are present but have not been live-verified in this source environment. A static web application cannot reliably deliver background notifications to arbitrary devices without a push sender. The optional Web Push subscription support is only a registration foundation; a trusted sender and private VAPID key would still be needed.
 
 WebRTC file transfer uses manual offer/answer exchange. The default is host-candidate discovery only (no STUN/TURN service). Users can opt in to a public STUN service for some cross-network paths; this shares connection metadata with that provider but does not relay the file. No TURN relay is included, so direct connections may still fail on restrictive networks. DTLS protects the WebRTC data channel in transit, but it does not by itself validate who the other participant is. Use the encrypted package fallback for portable transfers.
 
@@ -55,6 +57,15 @@ WebRTC file transfer uses manual offer/answer exchange. The default is host-cand
 - Circle permissions are local workflow rules, not server-enforced access controls. Share only with people you trust. A recipient can retain an exported copy after leaving a Circle; revocation cannot erase an offline copy already received.
 - Public keepsake links carry their selected text in the URL fragment. Treat a link as public to anyone who obtains it. The payload is not a private encrypted gallery and contains no selected workspace or attached media.
 - Use **My Space → Export backup** regularly. The browser may clear storage, a device can be lost, and a PWA cache is not a backup.
+
+## 2026 Wrapped Studio
+
+- Guest users can create without registration; signed-in users can use the same editor. Existing Google sign-in and optional workspace-record sync are exposed from My Space.
+- Wrapped project text and settings are saved in the local workspace and included in workspace backups. When optional Firestore sync is enabled, the workspace record can sync; local IndexedDB media blobs do not sync through the current cloud-sync implementation.
+- The 18 original templates share a reusable story model but use different visual configurations and scene ordering. The current editor supports story fields, photo/video selection and reordering, people selection, three functional theme palettes, four output-format previews and a navigable scene-by-scene recipient preview. The exported HTML follows the same generated scene order. It is not yet a frame-by-frame video editor or drag-and-drop timeline editor.
+- Text-only share links contain no media and are readable by anyone who obtains the link. The recipient view is a public unlisted text experience, not a private encrypted gallery.
+- The self-contained HTML keepsake follows the selected template scene order and embeds selected photos/videos up to 24 MB total source media. Missing selected media now stops export with an explicit error instead of being silently omitted. Larger projects should be split or shared through the encrypted workspace backup. PDF uses the browser print dialog; video elements are hidden in print output and should be shared in the HTML keepsake. MP4, QR generation, ZIP project export, guest cloud media hosting, individual recipient-link management and server-managed link revocation are not in this release.
+- Common JPEG EXIF/XMP, IPTC/Photoshop and comment segments are removed when JPEGs are added through Wrapped Studio. Media Library deletion is blocked while an asset remains referenced by a Wrapped project. Other image formats and videos are not metadata-stripped automatically.
 
 ## Media and export limits
 

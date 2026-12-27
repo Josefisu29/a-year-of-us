@@ -1,4 +1,4 @@
-# Security and privacy notes — A Year of Us v3.0.0
+# Security and privacy notes — A Year of Us v3.1.0
 
 ## Threat model and design
 
@@ -28,6 +28,16 @@ The default product is a local personal workspace. The browser profile and devic
 - Circle roles are client-side workflow controls. A modified client or a person with an exported package can bypass local UI restrictions.
 - Encrypted contribution packages require sharing a passphrase out-of-band. Never send the passphrase in the same public channel as the package.
 - Recipients can retain copies of data already received. No-server revocation cannot delete copies on another offline device.
+
+### 2026 Wrapped Studio media and sharing
+
+- Wrapped Studio only processes media that the user explicitly selects. It does not scan the device gallery in the background.
+- Selected photographs and videos receive a lightweight client-side magic-byte check against the declared media type and are stored in the browser's separate IndexedDB media store. This is format sanity checking, not antivirus scanning or a substitute for server-side validation if cloud uploads are added later. Existing Firestore workspace-record sync does not transfer these media blobs to another device.
+- JPEG imports through Wrapped Studio remove common EXIF/XMP APP1, IPTC/Photoshop APP13 and comment segments. This is not a universal metadata scrubber: PNG, WebP, AVIF, GIF and video metadata are not stripped automatically. Do not assume every uploaded file is free of location or identifying metadata.
+- Self-contained HTML keepsakes embed selected photos/videos. Treat the exported file as a copy of the included personal media and share it only with intended recipients. The exporter has a 24 MB total source-media limit.
+- Public Wrapped URL-fragment links contain text only, not selected photos/videos. They are not encrypted, password-protected, server-revocable or private. Anyone who receives or is forwarded the URL can read the included text.
+- Guest media hosting, server-managed media retention, link revocation and remote access control are not implemented in v3.1.0.
+- The browser print/PDF stylesheet hides video elements. Use the standalone HTML keepsake when the recipient needs the playable selected video clips.
 
 ### Public keepsake links
 

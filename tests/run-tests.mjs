@@ -20,6 +20,9 @@ let calendar;
 let cryptoModule;
 let storageModule;
 let seedModule;
+let sharingModule;
+let templatesModule;
+let mediaModule;
 let identityModule;
 let encrypted;
 
@@ -47,11 +50,17 @@ before(async () => {
   const storagePath = compileModule('src/lib/localStore.ts', 'localStore.mjs');
   const identityPath = compileModule('src/lib/cryptoIdentity.ts', 'cryptoIdentity.mjs');
   const seedPath = compileModule('src/data/seed.ts', 'seed.mjs');
+  const sharingPath = compileModule('src/lib/sharing.ts', 'sharing.mjs');
+  const mediaPath = compileModule('src/lib/mediaStore.ts', 'mediaStore.mjs');
+  const templatesPath = compileModule('src/data/wrappedTemplates.ts', 'wrappedTemplates.mjs');
   calendar = await import(pathToFileURL(calendarPath).href);
   cryptoModule = await import(pathToFileURL(cryptoPath).href);
   storageModule = await import(pathToFileURL(storagePath).href);
   identityModule = await import(pathToFileURL(identityPath).href);
   seedModule = await import(pathToFileURL(seedPath).href);
+  sharingModule = await import(pathToFileURL(sharingPath).href);
+  mediaModule = await import(pathToFileURL(mediaPath).href);
+  templatesModule = await import(pathToFileURL(templatesPath).href);
   encrypted = await cryptoModule.encryptPackage(JSON.stringify({ format: 'fixture', text: 'A Year of Us backup' }), 'correct horse battery staple');
 });
 
@@ -161,6 +170,58 @@ test('v2 workspace migration adds new collections without changing existing reco
   assert.deepEqual(migrated.celebrations, []);
   assert.deepEqual(migrated.journalEntries, []);
   assert.deepEqual(migrated.designs, []);
+  assert.deepEqual(migrated.wrappedProjects, []);
+});
+
+test('workspace migration preserves and normalises Wrapped projects', () => {
+  const legacy = {
+    people: [], experiences: [], memories: [], occasions: [], circles: [], letters: [], inbox: [], campaigns: [], templates: [],
+    wrappedProjects: [{
+      id: 'wrapped-1', year: 2026, title: 'My 2026', ownerName: 'Alex', recipient: '', experienceType: 'personal',
+      templateId: 'my-year-in-chapters', outputFormat: 'vertical', theme: 'midnight', intro: 'A year in stories',
+      highlights: 'A meaningful moment', achievements: '', lessons: '', gratitude: '', wishes: 'Hello 2027',
+      people: ['Sam'], mediaIds: ['asset-1'], status: 'draft', createdAt: '2026-12-26T00:00:00.000Z', updatedAt: '2026-12-26T00:00:00.000Z',
+    }, { id: 'wrapped-bad', year: 'not-a-year', people: null, mediaIds: null }],
+  };
+  const migrated = storageModule.migrateWorkspace(legacy);
+  assert.ok(migrated);
+  assert.equal(migrated.wrappedProjects.length, 2);
+  assert.equal(migrated.wrappedProjects[0].title, 'My 2026');
+  assert.deepEqual(migrated.wrappedProjects[0].mediaIds, ['asset-1']);
+  assert.equal(migrated.wrappedProjects[1].year, new Date().getFullYear());
+  assert.deepEqual(migrated.wrappedProjects[1].people, []);
+  assert.equal(migrated.wrappedProjects[1].status, 'draft');
+});
+
+test('Wrapped template registry contains 18 distinct original templates', () => {
+  const templates = templatesModule.WRAPPED_TEMPLATES;
+  assert.equal(templates.length, 18);
+  assert.equal(new Set(templates.map(item => item.id)).size, 18);
+  assert.ok(templates.every(item => item.name && item.description && item.storyStyle && item.accent && item.background));
+  assert.equal(templatesModule.getWrappedTemplate('missing-template').id, 'my-year-in-chapters');
+});
+
+test('Wrapped theme palettes are defined for all supported theme choices', () => {
+  for (const theme of ['midnight', 'warm', 'celebration']) {
+    const palette = templatesModule.getWrappedPalette(theme);
+    assert.match(palette.background, /^#[0-9a-f]{6}$/i);
+    assert.match(palette.foreground, /^#[0-9a-f]{6}$/i);
+    assert.match(palette.accent, /^#[0-9a-f]{6}$/i);
+  }
+});
+
+test('public Wrapped payload validation accepts bounded content and rejects unsafe shapes', () => {
+  const payload = {
+    kind: 'public-wrapped', version: 1, year: 2026, title: 'My 2026 Wrapped', ownerName: 'Alex', recipient: 'My people',
+    experienceType: 'personal', templateId: 'my-year-in-chapters', theme: 'midnight', intro: 'A year in stories',
+    highlights: 'The moments', achievements: '', lessons: '', gratitude: 'Thank you', wishes: 'Hello 2027', people: ['Sam'],
+    publishedAt: '2026-12-26T00:00:00.000Z',
+  };
+  assert.equal(sharingModule.isValidPublicWrapped(payload), true);
+  assert.equal(sharingModule.isValidPublicWrapped({ ...payload, theme: 'unsafe-theme' }), false);
+  assert.equal(sharingModule.isValidPublicWrapped({ ...payload, year: 1700 }), false);
+  assert.equal(sharingModule.isValidPublicWrapped({ ...payload, people: Array(21).fill('Name') }), false);
+  assert.equal(sharingModule.isValidPublicWrapped({ ...payload, intro: 'x'.repeat(1501) }), false);
 });
 
 test('workspace migration rejects malformed legacy records instead of replacing them', () => {
@@ -195,6 +256,42 @@ test('workspace migration normalises incomplete celebration and memory records',
   assert.deepEqual(migrated.celebrations[0].guestbook, []);
 });
 
+
+test('media signature validation accepts supported image/video headers and rejects MIME mismatches', async () => {
+  const png = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])], { type: 'image/png' });
+  const webm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0])], { type: 'video/webm' });
+  const wrong = new Blob([new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7])], { type: 'image/jpeg' });
+  assert.equal(await mediaModule.hasExpectedMediaSignature(png, 'image/png'), true);
+  assert.equal(await mediaModule.hasExpectedMediaSignature(webm, 'video/webm'), true);
+  assert.equal(await mediaModule.hasExpectedMediaSignature(png, 'image/jpeg'), false);
+  assert.equal(await mediaModule.hasExpectedMediaSignature(wrong, 'image/jpeg'), false);
+});
+
+test('JPEG metadata stripping removes EXIF APP1 while preserving image data and ICC APP2', async () => {
+  const input = new Uint8Array([
+    0xff, 0xd8,
+    0xff, 0xe1, 0x00, 0x06, 0x45, 0x58, 0x49, 0x46,
+    0xff, 0xe2, 0x00, 0x04, 0x49, 0x43,
+    0xff, 0xda, 0x00, 0x02, 0x11, 0x22,
+  ]);
+  const original = new Blob([input], { type: 'image/jpeg' });
+  const cleaned = await mediaModule.stripJpegMetadata(original);
+  assert.deepEqual(Array.from(new Uint8Array(await cleaned.arrayBuffer())), [
+    0xff, 0xd8, 0xff, 0xe2, 0x00, 0x04, 0x49, 0x43, 0xff, 0xda, 0x00, 0x02, 0x11, 0x22,
+  ]);
+});
+
+test('JPEG metadata stripping leaves malformed JPEG bytes unchanged', async () => {
+  const original = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0xff])], { type: 'image/jpeg' });
+  const cleaned = await mediaModule.stripJpegMetadata(original);
+  assert.deepEqual(Array.from(new Uint8Array(await cleaned.arrayBuffer())), Array.from(new Uint8Array(await original.arrayBuffer())));
+});
+
+test('metadata stripping does not alter non-JPEG media', async () => {
+  const original = new Blob(['video-data'], { type: 'video/mp4' });
+  const cleaned = await mediaModule.stripJpegMetadata(original);
+  assert.equal(cleaned, original);
+});
 
 test('signed Circle payload verifies against its included public-key fingerprint', async () => {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -234,7 +331,7 @@ test('signed Circle payload rejects changed content', async () => {
 
 test('new workspace starts empty and does not inject demo records', () => {
   const workspace = seedModule.createEmptyWorkspace();
-  for (const collection of ['people', 'experiences', 'memories', 'occasions', 'circles', 'letters', 'inbox', 'campaigns', 'templates', 'sharedSpaces', 'albums', 'folders', 'mediaAssets', 'celebrations', 'journalEntries', 'designs']) {
+  for (const collection of ['people', 'experiences', 'memories', 'occasions', 'circles', 'letters', 'inbox', 'campaigns', 'templates', 'sharedSpaces', 'albums', 'folders', 'mediaAssets', 'celebrations', 'journalEntries', 'designs', 'wrappedProjects']) {
     assert.deepEqual(workspace[collection], [], `${collection} should start empty`);
   }
   assert.equal(workspace.demoMode, false);

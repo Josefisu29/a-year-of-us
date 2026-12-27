@@ -11,6 +11,26 @@ export type PublicExperiencePayload = {
   publishedAt: string;
 };
 
+export type PublicWrappedPayload = {
+  kind: 'public-wrapped';
+  version: 1;
+  year: number;
+  title: string;
+  ownerName: string;
+  recipient: string;
+  experienceType: string;
+  templateId: string;
+  theme: 'midnight' | 'warm' | 'celebration';
+  intro: string;
+  highlights: string;
+  achievements: string;
+  lessons: string;
+  gratitude: string;
+  wishes: string;
+  people: string[];
+  publishedAt: string;
+};
+
 export type CircleInvitePayload = {
   kind: 'circle-invite';
   version: 1;
@@ -67,6 +87,27 @@ export function isValidPublicExperience(value: unknown): value is PublicExperien
     && typeof item.message === 'string' && item.message.length <= 6000
     && typeof item.experienceType === 'string' && item.experienceType.length <= 60
     && typeof item.theme === 'string' && ['evergreen', 'champagne', 'cranberry', 'midnight', 'linen', 'terracotta'].includes(item.theme)
+}
+
+export function isValidPublicWrapped(value: unknown): value is PublicWrappedPayload {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Record<string, unknown>;
+  return item.kind === 'public-wrapped' && item.version === 1
+    && Number.isInteger(item.year) && Number(item.year) >= 1900 && Number(item.year) <= 2200
+    && typeof item.title === 'string' && item.title.length <= 180
+    && typeof item.ownerName === 'string' && item.ownerName.length <= 100
+    && typeof item.recipient === 'string' && item.recipient.length <= 120
+    && typeof item.experienceType === 'string' && ['personal', 'creator', 'family', 'friends', 'relationship', 'appreciation', 'community'].includes(item.experienceType)
+    && typeof item.templateId === 'string' && item.templateId.length <= 100
+    && typeof item.theme === 'string' && ['midnight', 'warm', 'celebration'].includes(item.theme)
+    && typeof item.intro === 'string' && item.intro.length <= 1500
+    && typeof item.highlights === 'string' && item.highlights.length <= 1800
+    && typeof item.achievements === 'string' && item.achievements.length <= 1200
+    && typeof item.lessons === 'string' && item.lessons.length <= 1200
+    && typeof item.gratitude === 'string' && item.gratitude.length <= 1200
+    && typeof item.wishes === 'string' && item.wishes.length <= 1000
+    && Array.isArray(item.people) && item.people.length <= 20 && item.people.every(person => typeof person === 'string' && person.length <= 80)
+    && typeof item.publishedAt === 'string' && item.publishedAt.length <= 40;
 }
 
 export function isValidCircleInvite(value: unknown): value is CircleInvitePayload {

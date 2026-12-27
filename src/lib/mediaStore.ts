@@ -18,6 +18,84 @@ function openMediaDatabase(): Promise<IDBDatabase> {
   });
 }
 
+
+
+/**
+ * Lightweight client-side magic-byte validation for the media types accepted by
+ * Wrapped Studio. This is a format sanity check, not antivirus scanning or a
+ * substitute for server-side validation if cloud uploads are added later.
+ */
+export async function hasExpectedMediaSignature(blob: Blob, mimeType: string): Promise<boolean> {
+  const mime = mimeType.toLowerCase().split(';', 1)[0].trim();
+  const bytes = new Uint8Array(await blob.slice(0, 32).arrayBuffer());
+  const ascii = (start: number, end: number) => String.fromCharCode(...bytes.subarray(start, end));
+  const startsWith = (...values: number[]) => values.every((value, index) => bytes[index] === value);
+  if (mime === 'image/jpeg') return bytes.length >= 3 && startsWith(0xff, 0xd8, 0xff);
+  if (mime === 'image/png') return bytes.length >= 8 && startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  if (mime === 'image/webp') return bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP';
+  if (mime === 'image/gif') return bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(ascii(0, 6));
+  if (mime === 'image/avif') return bytes.length >= 12 && ascii(4, 8) === 'ftyp' && ['avif', 'avis', 'mif1', 'msf1'].includes(ascii(8, 12));
+  if (mime === 'video/mp4') return bytes.length >= 12 && ascii(4, 8) === 'ftyp';
+  if (mime === 'video/quicktime') return bytes.length >= 12 && ascii(4, 8) === 'ftyp' && ascii(8, 12) === 'qt  ';
+  if (mime === 'video/webm') return bytes.length >= 4 && startsWith(0x1a, 0x45, 0xdf, 0xa3);
+  if (mime === 'video/ogg') return bytes.length >= 4 && ascii(0, 4) === 'OggS';
+  return false;
+}
+
+/**
+ * Removes common JPEG metadata segments (EXIF/XMP APP1, Photoshop/IPTC APP13,
+ * and comment segments) while preserving the compressed image stream and ICC
+ * APP2 colour profiles. Other MIME types are returned unchanged; callers must
+ * not claim universal metadata stripping for PNG, WebP, GIF or video files.
+ */
+export async function stripJpegMetadata(blob: Blob): Promise<Blob> {
+  if (blob.type.toLowerCase() !== 'image/jpeg') return blob;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return blob;
+
+  const retained: Uint8Array[] = [bytes.subarray(0, 2)];
+  let offset = 2;
+  while (offset < bytes.length) {
+    const markerStart = offset;
+    if (bytes[offset] !== 0xff) return blob;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) return blob;
+    const marker = bytes[offset];
+    offset += 1;
+
+    // Start of scan: the remaining bytes are entropy-coded image data.
+    if (marker === 0xda || marker === 0xd9) {
+      retained.push(bytes.subarray(markerStart));
+      offset = bytes.length;
+      break;
+    }
+
+    // Standalone markers have no length field.
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      retained.push(bytes.subarray(markerStart, offset));
+      continue;
+    }
+
+    if (offset + 2 > bytes.length) return blob;
+    const segmentLength = (bytes[offset] << 8) | bytes[offset + 1];
+    if (segmentLength < 2) return blob;
+    const segmentEnd = offset + segmentLength;
+    if (segmentEnd > bytes.length) return blob;
+
+    // APP1 (EXIF/XMP), APP13 (IPTC/Photoshop) and COM can carry personal metadata.
+    if (marker !== 0xe1 && marker !== 0xed && marker !== 0xfe) {
+      retained.push(bytes.subarray(markerStart, segmentEnd));
+    }
+    offset = segmentEnd;
+  }
+
+  const size = retained.reduce((total, part) => total + part.byteLength, 0);
+  const output = new Uint8Array(size);
+  let cursor = 0;
+  retained.forEach(part => { output.set(part, cursor); cursor += part.byteLength; });
+  return new Blob([output], { type: 'image/jpeg' });
+}
+
 export async function saveMediaBlob(id: string, blob: Blob): Promise<void> {
   const db = await openMediaDatabase();
   try {
@@ -124,6 +202,20 @@ export async function clearAllMedia(): Promise<void> {
       tx.objectStore(STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Could not clear local media.'));
+    });
+  } finally { db.close(); }
+}
+
+export async function listAllMediaBlobIds(): Promise<string[]> {
+  if (!('indexedDB' in window)) return [];
+  const db = await openMediaDatabase();
+  try {
+    return await new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const request = tx.objectStore(STORE).getAllKeys();
+      request.onsuccess = () => resolve((request.result || []).map(String));
+      request.onerror = () => reject(request.error || new Error('Could not list local media files.'));
+      tx.onabort = () => reject(tx.error || new Error('Media listing was interrupted.'));
     });
   } finally { db.close(); }
 }

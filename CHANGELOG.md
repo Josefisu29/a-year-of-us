@@ -1,5 +1,38 @@
 # Changelog — A Year of Us
 
+## v3.1.0 — 2026 Wrapped Studio
+
+### Added
+- Dedicated 2026 Wrapped Studio integrated into the existing workspace and homepage.
+- Original 18-template registry across Wrapped, Creator, People, Gratitude and New Year collections, with template-specific scene ordering and visual treatments.
+- Wrapped project records with safe legacy-workspace migration; projects are included in local workspace saves, workspace backups and optional workspace record sync.
+- Guided story editor for personal, creator, family, friendship, relationship, appreciation and community experiences.
+- Photo/video selection from the device and existing Media Library, media reordering, file limits, signature checks, SHA-256 duplicate checks for files up to 25 MB and local IndexedDB persistence.
+- Recipient/people selection from the existing directory and user-entered names.
+- Recipient-style scene preview with opening, media, statistics, milestones, reflection, people, gratitude and closing scenes; shared recipients can navigate the text-only story scene by scene.
+- Shareable text-only Wrapped fragment links with payload validation and a dedicated recipient page; the share flow warns that media is not carried in the link.
+- Self-contained HTML keepsake export that follows the template scene order and embeds selected local media (24 MB source-media ceiling), plus browser print-to-PDF.
+- Local JPEG metadata stripping for common EXIF/XMP, IPTC/Photoshop and comment segments while preserving image data and ICC profiles.
+
+### Improved
+- Home page now features the 2026 Wrapped campaign entry point.
+- Mobile navigation includes direct access to Wrapped Studio.
+- Workspace migration defaults older records to an empty Wrapped collection without discarding existing data.
+- Service-worker shell cache is versioned to v3.1.0 so clients request the upgraded application shell.
+- Imported media tags and Memory Library usage labels now follow the Wrapped project year; print-oriented previews use the A4 page ratio.
+- Media Library usage checks now protect photos/videos still referenced by a Wrapped project from deletion; workspace record counts include Wrapped projects.
+- Three functional palettes are applied consistently to editor previews, recipient links and HTML keepsakes.
+- Export stops with a visible error if selected media is missing instead of silently omitting it.
+- Tests cover Wrapped project migration, public Wrapped payload validation, all 18 template IDs, theme palettes and JPEG metadata stripping.
+
+### Explicit limitations
+- Guest and signed-in creation both work locally. Existing Google sign-in and optional workspace sync are reused; cloud media hosting is not added by this release.
+- Workspace cloud sync can carry Wrapped project text/metadata when enabled, but the existing IndexedDB media blobs remain on the current browser/device.
+- Public Wrapped links contain bounded text only. Photographs and videos must be shared through the self-contained HTML keepsake or another user-controlled file-sharing method.
+- QR-code generation, hosted guest media, server-managed link revocation, collaborative Wrapped editing, AI-assisted media analysis, scene-level drag-and-drop, MP4 rendering and ZIP project packages are not implemented in this release.
+- JPEG metadata removal is limited to common JPEG metadata segments. Other image formats and video files are not metadata-stripped automatically.
+- Full semantic typecheck, production Vite build and browser/device QA remain unverified because dependency installation timed out in this environment.
+
 ## v3.0.0 — Local-first major rebuild
 
 ### Added

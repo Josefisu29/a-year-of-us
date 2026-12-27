@@ -1,0 +1,288 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Private synced snapshot of a user's A Year of Us personal workspace metadata (no raw media blobs or base64 photos).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerDisplayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "recordCount": {
+          "type": "number"
+        },
+        "data": {
+          "type": "object",
+          "description": "Structured workspace collections map without binary/base64 payloads."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "workspaceName", "schemaVersion", "recordCount", "data", "createdAt", "updatedAt"]
+    },
+    "LiveCircle": {
+      "title": "LiveCircle",
+      "description": "A real-time collaborative Circle hosted in Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["evergreen", "champagne", "cranberry", "midnight", "linen", "terracotta"]
+        },
+        "defaultInviteRole": {
+          "type": "string",
+          "enum": ["contributor", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "ownerName", "name", "description", "theme", "defaultInviteRole", "status", "createdAt", "updatedAt"]
+    },
+    "LiveCircleMember": {
+      "title": "LiveCircleMember",
+      "description": "Membership record for a participant in a LiveCircle.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "circleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "contributor", "viewer"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "circleId", "displayName", "role", "joinedAt"]
+    },
+    "LiveCircleContribution": {
+      "title": "LiveCircleContribution",
+      "description": "A shared note or memory contribution inside a LiveCircle.",
+      "type": "object",
+      "properties": {
+        "circleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["circleId", "authorId", "authorName", "title", "message", "createdAt"]
+    },
+    "HostedCelebration": {
+      "title": "HostedCelebration",
+      "description": "Publicly accessible celebration invitation card (strictly no guest emails or PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["evergreen", "champagne", "cranberry", "midnight", "linen", "terracotta"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["planning", "ready", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "host", "title", "type", "date", "description", "theme", "status", "createdAt", "updatedAt"]
+    },
+    "HostedRsvp": {
+      "title": "HostedRsvp",
+      "description": "A guest's RSVP response to a HostedCelebration, keyed by respondent UID.",
+      "type": "object",
+      "properties": {
+        "celebrationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "respondentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["attending", "maybe", "declined"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["celebrationId", "respondentUid", "guestName", "status", "note", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Private owner-only workspace snapshots for optional cross-device cloud sync."
+    },
+    "/liveCircles/{circleId}": {
+      "schema": { "$ref": "#/entities/LiveCircle" },
+      "description": "Live collaborative Circle spaces."
+    },
+    "/liveCircles/{circleId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/LiveCircleMember" },
+      "description": "Members and roles for each LiveCircle."
+    },
+    "/liveCircles/{circleId}/contributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/LiveCircleContribution" },
+      "description": "Real-time contributions inside a LiveCircle."
+    },
+    "/hostedCelebrations/{celebrationId}": {
+      "schema": { "$ref": "#/entities/HostedCelebration" },
+      "description": "Hosted celebration invitations addressable by direct invitation link."
+    },
+    "/hostedCelebrations/{celebrationId}/rsvps/{rsvpId}": {
+      "schema": { "$ref": "#/entities/HostedRsvp" },
+      "description": "Authenticated guest RSVP responses for a hosted celebration."
+    }
+  }
+}

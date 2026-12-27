@@ -82,6 +82,11 @@ export function migrateWorkspace(value: unknown): Workspace | null {
       author: text(entry.author, 'Guest'),
       message: text(entry.message),
     })),
+    checklist: records(item.checklist).map(task => ({
+      id: text(task.id, `task-${crypto.randomUUID()}`),
+      text: text(task.text),
+      done: Boolean(task.done),
+    })).filter(task => task.text.trim().length > 0),
   }));
   const journalEntries = records(incoming.journalEntries).map(item => ({
     ...item,
@@ -90,10 +95,34 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     tags: strings(item.tags),
     attachmentIds: strings(item.attachmentIds),
   }));
+  const wrappedProjects = records(incoming.wrappedProjects).map(item => ({
+    ...item,
+    id: text(item.id, `wrapped-${crypto.randomUUID()}`),
+    year: Number.isInteger(item.year) && Number(item.year) >= 1900 && Number(item.year) <= 2200 ? Number(item.year) : new Date().getFullYear(),
+    title: text(item.title, 'My year in review').slice(0, 180),
+    ownerName: text(item.ownerName).slice(0, 100),
+    recipient: text(item.recipient).slice(0, 120),
+    experienceType: ['personal', 'creator', 'family', 'friends', 'relationship', 'appreciation', 'community'].includes(text(item.experienceType)) ? item.experienceType : 'personal',
+    templateId: text(item.templateId, 'my-year-in-chapters').slice(0, 100),
+    outputFormat: ['vertical', 'cinematic', 'square', 'print'].includes(text(item.outputFormat)) ? item.outputFormat : 'vertical',
+    theme: ['midnight', 'warm', 'celebration'].includes(text(item.theme)) ? item.theme : 'midnight',
+    intro: text(item.intro).slice(0, 2000),
+    highlights: text(item.highlights).slice(0, 6000),
+    achievements: text(item.achievements).slice(0, 4000),
+    lessons: text(item.lessons).slice(0, 4000),
+    gratitude: text(item.gratitude).slice(0, 4000),
+    wishes: text(item.wishes).slice(0, 3000),
+    people: strings(item.people),
+    mediaIds: strings(item.mediaIds),
+    status: item.status === 'published' ? 'published' : 'draft',
+    createdAt: text(item.createdAt, new Date().toISOString()),
+    updatedAt: text(item.updatedAt, new Date().toISOString()),
+  }));
   const designs = records(incoming.designs).map(item => ({
     ...item,
     title: text(item.title, 'Untitled design'),
     accent: /^#[\da-f]{6}$/i.test(text(item.accent)) ? item.accent : '#b79d6c',
+    photoFit: item.photoFit === 'contain' ? 'contain' : 'cover',
   }));
   const sharedSpaces = records(incoming.sharedSpaces).map(item => ({
     ...item,
@@ -104,7 +133,14 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     ...item,
     recipientsList: records(item.recipientsList).map(recipient => ({ ...recipient, id: text(recipient.id), name: text(recipient.name), email: text(recipient.email), group: text(recipient.group), approved: Boolean(recipient.approved) })),
   }));
-  const letters = records(incoming.letters).map(item => ({ ...item, attachmentIds: strings(item.attachmentIds) }));
+  const letters = records(incoming.letters).map(item => ({
+    ...item,
+    attachmentIds: strings(item.attachmentIds),
+    sealedUntilDate: Boolean(item.sealedUntilDate),
+  }));
+  const rawLeadDays = Array.isArray(settings?.leadDays)
+    ? settings.leadDays.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 60)
+    : [7, 1, 0];
 
   return {
     ...(incoming as Workspace),
@@ -124,8 +160,16 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     celebrations: celebrations as Workspace['celebrations'],
     journalEntries: journalEntries as Workspace['journalEntries'],
     designs: designs as Workspace['designs'],
-    notificationSettings: { enabled: Boolean(settings?.enabled), time: validDateTime(settings?.time, '09:00'), lastDelivered },
+    wrappedProjects: wrappedProjects as Workspace['wrappedProjects'],
+    notificationSettings: {
+      enabled: Boolean(settings?.enabled),
+      time: validDateTime(settings?.time, '09:00'),
+      lastDelivered,
+      leadDays: rawLeadDays.length ? Array.from(new Set(rawLeadDays)).sort((a, b) => b - a) : [0],
+    },
     workspaceName: typeof incoming.workspaceName === 'string' && incoming.workspaceName.trim() ? incoming.workspaceName : 'My Year of Us',
+    ownerDisplayName: typeof incoming.ownerDisplayName === 'string' ? incoming.ownerDisplayName : '',
+    liveCircleIds: strings(incoming.liveCircleIds),
     demoMode: Boolean(incoming.demoMode),
   };
 }
