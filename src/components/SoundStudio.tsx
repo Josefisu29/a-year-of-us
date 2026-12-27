@@ -28,6 +28,7 @@ import {
   toggleItemInCollection,
   updateUserAudioRights,
 } from '../lib/sound/audioLibraryService';
+import { trackSoundPlayback, trackUsageEvent } from '../lib/usageTracker';
 import { formatDurationTime } from '../lib/sound/audioMetadataService';
 import {
   audioPlaybackService,
@@ -266,6 +267,7 @@ export default function SoundStudio({
       return;
     }
     void audioPlaybackService.playItem(trackToPlayable(track), licensedQueue);
+    trackSoundPlayback(`lic:${track.id}`);
   };
 
   const handlePlaySfx = (sfx: SoundEffect) => {
@@ -274,6 +276,7 @@ export default function SoundStudio({
       return;
     }
     void audioPlaybackService.playItem(sfxToPlayable(sfx), sfxQueue);
+    trackSoundPlayback(`sfx:${sfx.id}`);
   };
 
   const handlePlayUserAudio = (asset: AudioAsset) => {
@@ -282,6 +285,7 @@ export default function SoundStudio({
       return;
     }
     void audioPlaybackService.playItem(userAudioToPlayable(asset), userAudioQueue);
+    trackSoundPlayback(`user:${asset.id}`);
   };
 
   const handleFavourite = (itemId: string) => {
@@ -312,6 +316,7 @@ export default function SoundStudio({
         userRightsConfirmed: importRightsChecked,
       });
       handleAddAssetToState(asset);
+      trackUsageEvent('localAudioImported');
       setImportTitle('');
       setImportArtist('');
       setImportRightsChecked(false);
@@ -354,6 +359,7 @@ export default function SoundStudio({
         userRightsConfirmed: true,
       });
       handleAddAssetToState(asset);
+      trackUsageEvent('videoAudioExtracted');
       setExtractRightsChecked(false);
       if (videoFileInput.current) videoFileInput.current.value = '';
       notify(

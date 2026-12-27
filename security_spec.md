@@ -26,3 +26,15 @@
 10. **Guest reading another guest's RSVP**: Guest B gets `/hostedCelebrations/cel1/rsvps/guestA`. -> **DENIED**.
 11. **RSVP on completed celebration**: Guest creates/updates RSVP when parent celebration has `status: 'completed'`. -> **DENIED**.
 12. **ID poisoning & timestamp forgery**: Client uses 200-char ID or forged `createdAt` not equal to `request.time`. -> **DENIED**.
+
+## 3. Public Usage Tracker Invariants (`/publicMetrics/global` & `/publicMetricsDaily/{dayId}`)
+5. **Privacy-First Aggregate Metrics**: Public counters store **strictly non-negative integer counts and server timestamps** (`dayKey` only on daily docs). Zero emails, UIDs, names, IPs, URLs, story contents, or media are permitted (`hasOnly`).
+   - Collection `list` is disabled (`allow list: if false;`) on both collections; clients read `global` directly and bounded date-keyed daily documents (`<= 30` reads).
+   - Client `delete` is disabled (`allow delete: if false;`).
+   - Every counter update is monotonically increasing and strictly bounded to `+1` per field (`nextVal >= prevVal && nextVal <= prevVal + 1 && nextVal <= 1000000000`).
+   - `totalRegisteredUsers` can only be incremented by a verified signed-in user (`isVerifiedUser()`).
+13. **Counter decrement or giant jump**: Client sets `wrapsCreated: -5` or `totalVisitors: 999999`. -> **DENIED**.
+14. **PII or shadow field injection in public metrics**: Client attaches `email`, `userId`, or `note` to `/publicMetrics/global`. -> **DENIED** (`hasOnly`).
+15. **Invalid daily bucket ID or collection listing**: Client reads `/publicMetricsDaily/not-a-date` or calls `list`. -> **DENIED**.
+16. **Unauthenticated registered-user inflation**: Unauthenticated client increments `totalRegisteredUsers`. -> **DENIED**.
+

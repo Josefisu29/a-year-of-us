@@ -4,18 +4,39 @@ const DB_VERSION = 1;
 const objectUrls = new Map<string, { url: string; references: number }>();
 const pendingObjectUrls = new Map<string, Promise<string | null>>();
 
+let sharedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openMediaDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (!('indexedDB' in window)) return reject(new Error('This browser does not support local media storage.'));
+  if (sharedDbPromise) return sharedDbPromise;
+  sharedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      sharedDbPromise = null;
+      return reject(new Error('This browser does not support local media storage.'));
+    }
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Could not open media storage.'));
-    request.onblocked = () => reject(new Error('Media storage is being upgraded in another tab.'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => { sharedDbPromise = null; };
+      db.onversionchange = () => {
+        try { db.close(); } catch { /* ignore */ }
+        sharedDbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      sharedDbPromise = null;
+      reject(request.error || new Error('Could not open media storage.'));
+    };
+    request.onblocked = () => {
+      sharedDbPromise = null;
+      reject(new Error('Media storage is being upgraded in another tab.'));
+    };
   });
+  return sharedDbPromise;
 }
 
 
@@ -98,28 +119,24 @@ export async function stripJpegMetadata(blob: Blob): Promise<Blob> {
 
 export async function saveMediaBlob(id: string, blob: Blob): Promise<void> {
   const db = await openMediaDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put({ id, blob, savedAt: new Date().toISOString() });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Could not save this media file.'));
-      tx.onabort = () => reject(tx.error || new Error('Media saving was interrupted.'));
-    });
-  } finally { db.close(); }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put({ id, blob, savedAt: new Date().toISOString() });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not save this media file.'));
+    tx.onabort = () => reject(tx.error || new Error('Media saving was interrupted.'));
+  });
 }
 
 export async function getMediaBlob(id: string): Promise<Blob | null> {
   const db = await openMediaDatabase();
-  try {
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
-      const request = tx.objectStore(STORE).get(id);
-      request.onsuccess = () => resolve(request.result?.blob instanceof Blob ? request.result.blob : null);
-      request.onerror = () => reject(request.error || new Error('Could not read this media file.'));
-      tx.onabort = () => reject(tx.error || new Error('Media read was interrupted.'));
-    });
-  } finally { db.close(); }
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).get(id);
+    request.onsuccess = () => resolve(request.result?.blob instanceof Blob ? request.result.blob : null);
+    request.onerror = () => reject(request.error || new Error('Could not read this media file.'));
+    tx.onabort = () => reject(tx.error || new Error('Media read was interrupted.'));
+  });
 }
 
 export async function getMediaObjectUrl(id: string): Promise<string | null> {
@@ -164,15 +181,13 @@ export async function deleteMediaBlob(id: string): Promise<void> {
   const cached = objectUrls.get(id);
   if (cached) { URL.revokeObjectURL(cached.url); objectUrls.delete(id); }
   const db = await openMediaDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Could not delete this media file.'));
-      tx.onabort = () => reject(tx.error || new Error('Media deletion was interrupted.'));
-    });
-  } finally { db.close(); }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not delete this media file.'));
+    tx.onabort = () => reject(tx.error || new Error('Media deletion was interrupted.'));
+  });
 }
 
 export async function readFileAsDataUrl(blob: Blob): Promise<string> {
@@ -196,28 +211,24 @@ export async function clearAllMedia(): Promise<void> {
   objectUrls.clear();
   pendingObjectUrls.clear();
   const db = await openMediaDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Could not clear local media.'));
-    });
-  } finally { db.close(); }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not clear local media.'));
+  });
 }
 
 export async function listAllMediaBlobIds(): Promise<string[]> {
   if (!('indexedDB' in window)) return [];
   const db = await openMediaDatabase();
-  try {
-    return await new Promise<string[]>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
-      const request = tx.objectStore(STORE).getAllKeys();
-      request.onsuccess = () => resolve((request.result || []).map(String));
-      request.onerror = () => reject(request.error || new Error('Could not list local media files.'));
-      tx.onabort = () => reject(tx.error || new Error('Media listing was interrupted.'));
-    });
-  } finally { db.close(); }
+  return await new Promise<string[]>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).getAllKeys();
+    request.onsuccess = () => resolve((request.result || []).map(String));
+    request.onerror = () => reject(request.error || new Error('Could not list local media files.'));
+    tx.onabort = () => reject(tx.error || new Error('Media listing was interrupted.'));
+  });
 }
 
 export async function hasExpectedAudioSignature(blob: Blob, mimeType: string): Promise<boolean> {

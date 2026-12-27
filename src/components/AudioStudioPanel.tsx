@@ -15,6 +15,7 @@ import {
   type ProceduralSfxKind,
 } from '../lib/sound/proceduralSfxGenerator';
 import { saveProceduralSfxAsset, saveTrimmedAudioAsset } from '../lib/sound/audioLibraryService';
+import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
   userAudioAssets: AudioAsset[];
@@ -347,6 +348,7 @@ export default function AudioStudioPanel({
         volume: sfxVolume,
       });
       onAssetCreated(asset);
+      trackUsageEvent('proceduralSfxCreated');
       setSfxTitle('');
       notify(`Saved procedural effect "${asset.title}" to your local library.`);
     } catch (err) {

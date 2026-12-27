@@ -12,6 +12,7 @@ import {
 import { formatDurationTime } from '../lib/sound/audioMetadataService';
 import { importAiGeneratedAudioFile } from '../lib/sound/audioLibraryService';
 import { getMediaBlob } from '../lib/mediaStore';
+import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
   aiAssets: AudioAsset[];
@@ -75,6 +76,7 @@ export default function AiMusicImportPanel({
         notes: notes.trim() || undefined,
       });
       onAssetImported(asset);
+      trackUsageEvent('aiTracksImported');
       setTitle('');
       setNotes('');
       setCommercialAuthorised(false);

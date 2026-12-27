@@ -281,14 +281,17 @@ export async function renderVerifiedAudioMixBuffer(params: {
       }
       gain.connect(offline.destination);
 
+      const maxLoopCount = Math.min(200, Math.ceil((totalDurationSec - startOffsetSec) / clipDuration));
       let offset = startOffsetSec;
-      while (offset < totalDurationSec) {
+      let loops = 0;
+      while (offset < totalDurationSec && loops < maxLoopCount) {
         const src = offline.createBufferSource();
         src.buffer = decoded;
         src.connect(gain);
         const playLen = Math.min(clipDuration, totalDurationSec - offset);
         src.start(offset, rawStart, playLen);
         offset += clipDuration;
+        loops += 1;
         if (!shouldLoop) break;
       }
       scheduledAnything = true;
@@ -320,13 +323,18 @@ export async function renderVerifiedAudioMixBuffer(params: {
     }
   }
 
-  // 3. Scene-specific original sound effects
+  // 3. Scene-specific original sound effects (cached per preset ID to reduce RAM & decode time)
+  const decodedSfxCache = new Map<string, AudioBuffer>();
   for (const cue of request.mix.sceneCues) {
     const sfx = getSoundEffectById(cue.soundEffectId);
     if (!sfx || !hasSynthPreset(sfx.synthPresetId)) continue;
     try {
-      const blob = getSynthesizedAudioBlob(sfx.synthPresetId);
-      const decoded = await offline.decodeAudioData(await blob.arrayBuffer());
+      let decoded = decodedSfxCache.get(sfx.synthPresetId);
+      if (!decoded) {
+        const blob = getSynthesizedAudioBlob(sfx.synthPresetId);
+        decoded = await offline.decodeAudioData(await blob.arrayBuffer());
+        decodedSfxCache.set(sfx.synthPresetId, decoded);
+      }
       const src = offline.createBufferSource();
       src.buffer = decoded;
       const gain = offline.createGain();

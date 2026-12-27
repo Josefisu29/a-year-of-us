@@ -5,6 +5,7 @@ import {
   type QrTheme
 } from '../lib/qrService';
 import { printHtmlDocument } from '../lib/printHtml';
+import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
   open: boolean;
@@ -37,6 +38,7 @@ export default function QrCodeModal({ open, title, subtitle, recipient, url, onC
         if (cancelled) return;
         setPngUrl(png);
         setSvgMarkup(svg);
+        if (renderKey === 0) trackUsageEvent('qrCodesGenerated');
       })
       .catch(err => {
         if (cancelled) return;

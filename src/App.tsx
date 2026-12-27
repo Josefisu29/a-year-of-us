@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
-  AlertTriangle, ArrowRight, Bell, BellRing, BookHeart, BriefcaseBusiness, CalendarDays,
+  Activity, AlertTriangle, ArrowRight, Bell, BellRing, BookHeart, BriefcaseBusiness, CalendarDays,
   CalendarHeart, Check, CheckCircle2, ChevronRight, CircleUserRound, Clock3, Cloud,
   CloudOff, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, Gift,
   HardDrive, Heart, ImagePlus, Inbox, Info, LayoutDashboard, Link2, LockKeyhole, Mail,
@@ -32,32 +32,44 @@ import {
 } from './lib/workspaceAnalytics';
 import { auth } from './lib/firebase';
 import { pullWorkspaceFromCloud, pushWorkspaceToCloud } from './lib/cloudSync';
-import DirectTransfer from './components/DirectTransfer';
-import MemoryLibrary from './components/MemoryLibrary';
-import CelebrationEngine from './components/CelebrationEngine';
-import CreativeStudio from './components/CreativeStudio';
-import LettersJournal from './components/LettersJournal';
-import YearReview from './components/YearReview';
-import MomentsCalendar from './components/MomentsCalendar';
-import BusinessAppreciation from './components/BusinessAppreciation';
-import CommandPalette from './components/CommandPalette';
-import PersonDetailModal from './components/PersonDetailModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import BackupHealthPanel from './components/BackupHealthPanel';
 import CloudSyncPanel from './components/CloudSyncPanel';
-import LiveCirclePanel from './components/LiveCirclePanel';
-import HostedRsvpLanding from './components/HostedRsvpLanding';
-import WrappedStudio, { SharedWrappedPage } from './components/WrappedStudio';
-import HostedExperienceViewer from './components/HostedExperienceViewer';
-import AppreciationCampaignManager from './components/AppreciationCampaignManager';
-import CloudMediaSyncPanel from './components/CloudMediaSyncPanel';
-import HostedLinksManager from './components/HostedLinksManager';
+import CommandPalette from './components/CommandPalette';
+import PersonDetailModal from './components/PersonDetailModal';
 import QrCodeModal from './components/QrCodeModal';
-import SoundStudio from './components/SoundStudio';
 import SoundPlayerBar from './components/SoundPlayerBar';
 import { getLicensedTrackById } from './lib/sound/licensedAudioService';
 import type { PendingSoundtrackApply } from './types/soundStudio';
+import { trackAppVisit, trackPageView, trackUsageEvent, trackVerifiedUserSignIn } from './lib/usageTracker';
 
-type Page = 'home' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'celebrations' | 'yearbook';
+const DirectTransfer = lazy(() => import('./components/DirectTransfer'));
+const MemoryLibrary = lazy(() => import('./components/MemoryLibrary'));
+const CelebrationEngine = lazy(() => import('./components/CelebrationEngine'));
+const CreativeStudio = lazy(() => import('./components/CreativeStudio'));
+const LettersJournal = lazy(() => import('./components/LettersJournal'));
+const YearReview = lazy(() => import('./components/YearReview'));
+const MomentsCalendar = lazy(() => import('./components/MomentsCalendar'));
+const BusinessAppreciation = lazy(() => import('./components/BusinessAppreciation'));
+const LiveCirclePanel = lazy(() => import('./components/LiveCirclePanel'));
+const HostedRsvpLanding = lazy(() => import('./components/HostedRsvpLanding'));
+const WrappedStudio = lazy(() => import('./components/WrappedStudio'));
+const SharedWrappedPage = lazy(() => import('./components/WrappedStudio').then(m => ({ default: m.SharedWrappedPage })));
+const HostedExperienceViewer = lazy(() => import('./components/HostedExperienceViewer'));
+const AppreciationCampaignManager = lazy(() => import('./components/AppreciationCampaignManager'));
+const CloudMediaSyncPanel = lazy(() => import('./components/CloudMediaSyncPanel'));
+const HostedLinksManager = lazy(() => import('./components/HostedLinksManager'));
+const SoundStudio = lazy(() => import('./components/SoundStudio'));
+const PublicUsageTracker = lazy(() => import('./components/PublicUsageTracker'));
+
+const ViewFallback = () => (
+  <div className="loading-state" role="status" aria-live="polite">
+    <div className="loader-orbit" />
+    <p>Opening view...</p>
+  </div>
+);
+
+type Page = 'home' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'usage' | 'celebrations' | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
 type FormState = {
   type: string; title: string; recipient: string; message: string; theme: string; date: string;
@@ -78,7 +90,7 @@ const navGroups: { label: string; items: { id: Page; label: string; icon: Lucide
   { label: 'CREATE & CELEBRATE', items: [{ id: 'appreciation', label: 'Appreciation', icon: Heart }, { id: 'appreciation-campaigns', label: 'Appreciation campaigns', icon: Send }, { id: 'greetings', label: 'Greetings', icon: Gift }, { id: 'celebrations', label: 'Celebration engine', icon: CalendarHeart }, { id: 'design', label: 'Creative studio', icon: Palette }] },
   { label: 'PEOPLE & MEMORIES', items: [{ id: 'people', label: 'My people', icon: Users }, { id: 'calendar', label: 'Moments calendar', icon: CalendarDays }, { id: 'memories', label: 'Memory library', icon: BookHeart }, { id: 'yearbook', label: 'Year in review', icon: FileHeart }, { id: 'circles', label: 'Our Circle', icon: UsersRound }, { id: 'letters', label: 'Letters & journal', icon: Mail }] },
   { label: 'STAY CONNECTED', items: [{ id: 'inbox', label: 'Inbox', icon: Inbox }] },
-  { label: 'WORK & SETTINGS', items: [{ id: 'business', label: 'Business suite', icon: BriefcaseBusiness }, { id: 'space', label: 'My space & settings', icon: Settings }, { id: 'admin', label: 'Workspace overview', icon: ShieldCheck }] }
+  { label: 'WORK & SETTINGS', items: [{ id: 'business', label: 'Business suite', icon: BriefcaseBusiness }, { id: 'usage', label: 'Public usage', icon: Activity }, { id: 'space', label: 'My space & settings', icon: Settings }, { id: 'admin', label: 'Workspace overview', icon: ShieldCheck }] }
 ];
 
 const pageTitles: Record<Page, string> = {
@@ -86,7 +98,7 @@ const pageTitles: Record<Page, string> = {
   greetings: 'Greeting studio', design: 'Design studio', people: 'The people who matter',
   calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'Better, together',
   letters: 'Letters to tomorrow', inbox: 'A little something for you', business: 'Business appreciation',
-  space: 'Your space, your way', admin: 'Workspace overview', celebrations: 'Plan a celebration', yearbook: 'Your year in review'
+  space: 'Your space, your way', admin: 'Workspace overview', usage: 'Public usage tracker', celebrations: 'Plan a celebration', yearbook: 'Your year in review'
 };
 
 const themesList = [
@@ -139,9 +151,15 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
 
   useEffect(() => {
+    trackAppVisit();
     const onHash = () => setHashTick(t => t + 1);
     window.addEventListener('hashchange', onHash);
-    const unsub = onAuthStateChanged(auth, current => setUser(current));
+    const unsub = onAuthStateChanged(auth, current => {
+      setUser(current);
+      if (current?.uid && current.emailVerified) {
+        trackVerifiedUserSignIn(current.uid, current.emailVerified);
+      }
+    });
     return () => {
       window.removeEventListener('hashchange', onHash);
       unsub();
@@ -168,11 +186,11 @@ function App() {
     setHashTick(t => t + 1);
   };
 
-  if (route.kind === 'hosted') return <HostedExperienceViewer shareId={route.hostedId} onExit={clearHash} />;
-  if (route.kind === 'wrapped-share') return <SharedWrappedPage wrapped={route.wrapped as PublicWrappedPayload} />;
+  if (route.kind === 'hosted') return <ErrorBoundary><Suspense fallback={<ViewFallback />}><HostedExperienceViewer shareId={route.hostedId} onExit={clearHash} /></Suspense></ErrorBoundary>;
+  if (route.kind === 'wrapped-share') return <ErrorBoundary><Suspense fallback={<ViewFallback />}><SharedWrappedPage wrapped={route.wrapped as PublicWrappedPayload} /></Suspense></ErrorBoundary>;
   if (route.kind === 'share') return <PublicSharePage share={route.share} />;
   if (route.kind === 'invite') return <InviteLanding invite={route.invite} />;
-  if (route.kind === 'rsvp') return <HostedRsvpLanding celebrationId={route.rsvpId} user={user} onExit={clearHash} />;
+  if (route.kind === 'rsvp') return <ErrorBoundary><Suspense fallback={<ViewFallback />}><HostedRsvpLanding celebrationId={route.rsvpId} user={user} onExit={clearHash} /></Suspense></ErrorBoundary>;
   return <WorkspaceApp user={user} initialLiveCircleId={route.liveCircleId} onClearLiveCircleHash={clearHash} />;
 }
 
@@ -356,6 +374,10 @@ function WorkspaceApp({
   }, [initialLiveCircleId]);
 
   useEffect(() => {
+    trackPageView(page);
+  }, [page]);
+
+  useEffect(() => {
     let mounted = true;
     getExistingRemotePushSubscription().then(subscription => { if (mounted) setRemotePushSubscribed(Boolean(subscription)); });
     loadWorkspace()
@@ -416,7 +438,7 @@ function WorkspaceApp({
         .catch(error =>
           setToast(error instanceof Error ? `Could not save locally: ${error.message}` : 'Could not save locally. Export a backup and check device storage.')
         );
-    }, 250);
+    }, 500);
     return () => window.clearTimeout(timer);
   }, [data, storageError]);
 
@@ -634,6 +656,9 @@ function WorkspaceApp({
       ? data.experiences.map(e => (e.id === existing.id ? item : e))
       : [item, ...data.experiences];
     updateData({ experiences: nextList });
+    if (!existing) {
+      trackUsageEvent(item.type === 'appreciation' || item.type === 'thank-you' || item.type === 'business' ? 'appreciationsCreated' : 'greetingsCreated');
+    }
     setEditingExperienceId('');
     setModal(null);
     notify(existing ? 'Experience updated.' : 'Your experience has been saved on this device.');
@@ -697,6 +722,7 @@ function WorkspaceApp({
       demo: false,
     };
     updateData({ memories: [item, ...data.memories] });
+    trackUsageEvent('memoriesSaved');
     setModal(null);
     notify('Memory saved to your collection.');
   };
@@ -715,6 +741,7 @@ function WorkspaceApp({
       demo: false,
     };
     updateData({ occasions: [item, ...data.occasions] });
+    trackUsageEvent('occasionsCreated');
     setModal(null);
     notify('Occasion added to your calendar.');
   };
@@ -736,6 +763,7 @@ function WorkspaceApp({
       contributions: [], createdAt: now, updatedAt: now,
     };
     updateData({ circles: [circle, ...data.circles], sharedSpaces: [sharedSpace, ...data.sharedSpaces] });
+    trackUsageEvent('circlesCreated');
     setActiveSpaceId(id);
     setModal(null);
     setPage('circles');
@@ -770,6 +798,7 @@ function WorkspaceApp({
         ...data.letters,
       ],
     });
+    trackUsageEvent('lettersWritten');
     setModal(null);
     notify('Letter saved privately on this device.');
   };
@@ -1594,6 +1623,17 @@ function WorkspaceApp({
         {statCard('Upcoming in 90 days', upcomingMoments.length, CalendarDays, 'blue-bg', 'Birthdays, dates & letters')}
       </section>
 
+      <div className="usage-home-strip">
+        <div className="usage-home-strip-icon"><Activity size={17} /></div>
+        <div className="usage-home-strip-copy">
+          <strong>Public usage tracker</strong>
+          <span>View live anonymous community totals for users, Wrapped stories, exports, shares, and Sound Studio.</span>
+        </div>
+        <button className="btn btn-outline" onClick={() => setNav('usage')}>
+          View live pulse <ArrowRight size={14} />
+        </button>
+      </div>
+
       <section className="section-block">
         <div className="section-heading">
           <div>
@@ -2317,6 +2357,16 @@ function WorkspaceApp({
           </div>
           <span className={data?.lastBackupAt ? 'pill-good' : 'pill-soft'}>{data?.lastBackupAt ? 'Recorded' : 'Pending'}</span>
         </div>
+        <div className="settings-row">
+          <div className="settings-icon"><Activity size={18} /></div>
+          <div>
+            <strong>Public community usage tracker</strong>
+            <span>Inspect anonymous aggregate counts of users, Wraps, exports, shares, and Sound Studio activity.</span>
+          </div>
+          <button className="btn btn-outline" onClick={() => setNav('usage')}>
+            Open tracker <ArrowRight size={14} />
+          </button>
+        </div>
       </div>
     </>
   );
@@ -2461,6 +2511,7 @@ function WorkspaceApp({
       case 'design': return renderDesign();
       case 'space': return renderSpace();
       case 'admin': return renderAdmin();
+      case 'usage': return <PublicUsageTracker notify={notify} />;
       case 'celebrations': return renderCelebrations();
       case 'yearbook': return renderYearbook();
       default: return renderHome();
@@ -2545,7 +2596,13 @@ function WorkspaceApp({
         </header>
 
         <main className="page-content">
-          <div className="page-motion" key={page}>{content()}</div>
+          <div className="page-motion" key={page}>
+            <ErrorBoundary key={page}>
+              <Suspense fallback={<ViewFallback />}>
+                {content()}
+              </Suspense>
+            </ErrorBoundary>
+          </div>
           <footer className="app-footer">
             <span>© {new Date().getFullYear()} A Year of Us</span>
             <span>Made with care · In collaboration with The TechSpace</span>

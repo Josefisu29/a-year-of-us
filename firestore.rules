@@ -411,5 +411,182 @@ service cloud.firestore {
           && (existing().respondentUid == request.auth.uid || isCelebrationOwner(celebrationId));
       }
     }
+
+    // -------------------------------------------------------------------------
+    // 4. Privacy-First Public Usage Tracker (Strictly Numeric, Zero PII)
+    // -------------------------------------------------------------------------
+    function isValidDayKey(dayId) {
+      return dayId is string && dayId.size() == 10 && dayId.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isCounterInit(val) {
+      return val is int && val >= 0 && val <= 1;
+    }
+
+    function isCounterStep(nextVal, prevVal) {
+      return nextVal is int && prevVal is int && nextVal >= prevVal && nextVal <= prevVal + 1 && nextVal <= 1000000000;
+    }
+
+    function hasPublicTotalsKeys(data) {
+      return data.keys().hasAll([
+          'totalVisitors', 'totalRegisteredUsers', 'totalSessions', 'totalPageViews',
+          'wrapsCreated', 'wrapsExportedMp4', 'wrapsExportedWebm', 'wrapsShared',
+          'appreciationsCreated', 'greetingsCreated', 'memoriesSaved', 'occasionsCreated',
+          'lettersWritten', 'circlesCreated', 'campaignsPublished', 'hostedLinksPublished',
+          'qrCodesGenerated', 'soundTracksPlayed', 'aiTracksImported', 'localAudioImported',
+          'videoAudioExtracted', 'proceduralSfxCreated', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'totalVisitors', 'totalRegisteredUsers', 'totalSessions', 'totalPageViews',
+          'wrapsCreated', 'wrapsExportedMp4', 'wrapsExportedWebm', 'wrapsShared',
+          'appreciationsCreated', 'greetingsCreated', 'memoriesSaved', 'occasionsCreated',
+          'lettersWritten', 'circlesCreated', 'campaignsPublished', 'hostedLinksPublished',
+          'qrCodesGenerated', 'soundTracksPlayed', 'aiTracksImported', 'localAudioImported',
+          'videoAudioExtracted', 'proceduralSfxCreated', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidPublicTotalsInit(data) {
+      return hasPublicTotalsKeys(data)
+        && isCounterInit(data.totalVisitors)
+        && isCounterInit(data.totalRegisteredUsers)
+        && isCounterInit(data.totalSessions)
+        && isCounterInit(data.totalPageViews)
+        && isCounterInit(data.wrapsCreated)
+        && isCounterInit(data.wrapsExportedMp4)
+        && isCounterInit(data.wrapsExportedWebm)
+        && isCounterInit(data.wrapsShared)
+        && isCounterInit(data.appreciationsCreated)
+        && isCounterInit(data.greetingsCreated)
+        && isCounterInit(data.memoriesSaved)
+        && isCounterInit(data.occasionsCreated)
+        && isCounterInit(data.lettersWritten)
+        && isCounterInit(data.circlesCreated)
+        && isCounterInit(data.campaignsPublished)
+        && isCounterInit(data.hostedLinksPublished)
+        && isCounterInit(data.qrCodesGenerated)
+        && isCounterInit(data.soundTracksPlayed)
+        && isCounterInit(data.aiTracksImported)
+        && isCounterInit(data.localAudioImported)
+        && isCounterInit(data.videoAudioExtracted)
+        && isCounterInit(data.proceduralSfxCreated)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicTotalsStep(data, prev) {
+      return hasPublicTotalsKeys(data)
+        && data.createdAt == prev.createdAt
+        && isCounterStep(data.totalVisitors, prev.totalVisitors)
+        && isCounterStep(data.totalRegisteredUsers, prev.totalRegisteredUsers)
+        && isCounterStep(data.totalSessions, prev.totalSessions)
+        && isCounterStep(data.totalPageViews, prev.totalPageViews)
+        && isCounterStep(data.wrapsCreated, prev.wrapsCreated)
+        && isCounterStep(data.wrapsExportedMp4, prev.wrapsExportedMp4)
+        && isCounterStep(data.wrapsExportedWebm, prev.wrapsExportedWebm)
+        && isCounterStep(data.wrapsShared, prev.wrapsShared)
+        && isCounterStep(data.appreciationsCreated, prev.appreciationsCreated)
+        && isCounterStep(data.greetingsCreated, prev.greetingsCreated)
+        && isCounterStep(data.memoriesSaved, prev.memoriesSaved)
+        && isCounterStep(data.occasionsCreated, prev.occasionsCreated)
+        && isCounterStep(data.lettersWritten, prev.lettersWritten)
+        && isCounterStep(data.circlesCreated, prev.circlesCreated)
+        && isCounterStep(data.campaignsPublished, prev.campaignsPublished)
+        && isCounterStep(data.hostedLinksPublished, prev.hostedLinksPublished)
+        && isCounterStep(data.qrCodesGenerated, prev.qrCodesGenerated)
+        && isCounterStep(data.soundTracksPlayed, prev.soundTracksPlayed)
+        && isCounterStep(data.aiTracksImported, prev.aiTracksImported)
+        && isCounterStep(data.localAudioImported, prev.localAudioImported)
+        && isCounterStep(data.videoAudioExtracted, prev.videoAudioExtracted)
+        && isCounterStep(data.proceduralSfxCreated, prev.proceduralSfxCreated)
+        && data.diff(prev).affectedKeys().hasOnly([
+          'totalVisitors', 'totalRegisteredUsers', 'totalSessions', 'totalPageViews',
+          'wrapsCreated', 'wrapsExportedMp4', 'wrapsExportedWebm', 'wrapsShared',
+          'appreciationsCreated', 'greetingsCreated', 'memoriesSaved', 'occasionsCreated',
+          'lettersWritten', 'circlesCreated', 'campaignsPublished', 'hostedLinksPublished',
+          'qrCodesGenerated', 'soundTracksPlayed', 'aiTracksImported', 'localAudioImported',
+          'videoAudioExtracted', 'proceduralSfxCreated', 'updatedAt'
+        ]);
+    }
+
+    function hasPublicDailyKeys(data) {
+      return data.keys().hasAll([
+          'dayKey', 'visitors', 'sessions', 'pageViews', 'wrapsCreated',
+          'wrapsExported', 'wrapsShared', 'appreciationsCreated',
+          'memoriesSaved', 'soundActions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dayKey', 'visitors', 'sessions', 'pageViews', 'wrapsCreated',
+          'wrapsExported', 'wrapsShared', 'appreciationsCreated',
+          'memoriesSaved', 'soundActions', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidPublicDailyInit(data, dayId) {
+      return hasPublicDailyKeys(data)
+        && data.dayKey == dayId
+        && isCounterInit(data.visitors)
+        && isCounterInit(data.sessions)
+        && isCounterInit(data.pageViews)
+        && isCounterInit(data.wrapsCreated)
+        && isCounterInit(data.wrapsExported)
+        && isCounterInit(data.wrapsShared)
+        && isCounterInit(data.appreciationsCreated)
+        && isCounterInit(data.memoriesSaved)
+        && isCounterInit(data.soundActions)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicDailyStep(data, prev, dayId) {
+      return hasPublicDailyKeys(data)
+        && data.dayKey == dayId
+        && data.dayKey == prev.dayKey
+        && data.createdAt == prev.createdAt
+        && isCounterStep(data.visitors, prev.visitors)
+        && isCounterStep(data.sessions, prev.sessions)
+        && isCounterStep(data.pageViews, prev.pageViews)
+        && isCounterStep(data.wrapsCreated, prev.wrapsCreated)
+        && isCounterStep(data.wrapsExported, prev.wrapsExported)
+        && isCounterStep(data.wrapsShared, prev.wrapsShared)
+        && isCounterStep(data.appreciationsCreated, prev.appreciationsCreated)
+        && isCounterStep(data.memoriesSaved, prev.memoriesSaved)
+        && isCounterStep(data.soundActions, prev.soundActions)
+        && data.diff(prev).affectedKeys().hasOnly([
+          'visitors', 'sessions', 'pageViews', 'wrapsCreated',
+          'wrapsExported', 'wrapsShared', 'appreciationsCreated',
+          'memoriesSaved', 'soundActions', 'updatedAt'
+        ]);
+    }
+
+    match /publicMetrics/{metricId} {
+      // Single global aggregate document only — zero PII, zero collection listing
+      allow get: if metricId == 'global';
+      allow list: if false;
+      allow create: if metricId == 'global'
+        && isValidPublicTotalsInit(incoming())
+        && (incoming().totalRegisteredUsers == 0 || (isVerifiedUser() && incoming().totalRegisteredUsers <= 1))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if metricId == 'global'
+        && isValidPublicTotalsStep(incoming(), existing())
+        && (incoming().totalRegisteredUsers == existing().totalRegisteredUsers || isVerifiedUser())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /publicMetricsDaily/{dayId} {
+      // Public daily UTC aggregate buckets read directly by date key — zero listing, zero PII
+      allow get: if isValidDayKey(dayId);
+      allow list: if false;
+      allow create: if isValidDayKey(dayId)
+        && isValidPublicDailyInit(incoming(), dayId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidDayKey(dayId)
+        && isValidPublicDailyStep(incoming(), existing(), dayId)
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
   }
 }

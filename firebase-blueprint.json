@@ -257,6 +257,69 @@
         }
       },
       "required": ["celebrationId", "respondentUid", "guestName", "status", "note", "createdAt", "updatedAt"]
+    },
+    "PublicUsageTotals": {
+      "title": "PublicUsageTotals",
+      "description": "Privacy-first global aggregate usage counters for A Year of Us (strictly numeric counts and server timestamps; zero PII).",
+      "type": "object",
+      "properties": {
+        "totalVisitors": { "type": "number" },
+        "totalRegisteredUsers": { "type": "number" },
+        "totalSessions": { "type": "number" },
+        "totalPageViews": { "type": "number" },
+        "wrapsCreated": { "type": "number" },
+        "wrapsExportedMp4": { "type": "number" },
+        "wrapsExportedWebm": { "type": "number" },
+        "wrapsShared": { "type": "number" },
+        "appreciationsCreated": { "type": "number" },
+        "greetingsCreated": { "type": "number" },
+        "memoriesSaved": { "type": "number" },
+        "occasionsCreated": { "type": "number" },
+        "lettersWritten": { "type": "number" },
+        "circlesCreated": { "type": "number" },
+        "campaignsPublished": { "type": "number" },
+        "hostedLinksPublished": { "type": "number" },
+        "qrCodesGenerated": { "type": "number" },
+        "soundTracksPlayed": { "type": "number" },
+        "aiTracksImported": { "type": "number" },
+        "localAudioImported": { "type": "number" },
+        "videoAudioExtracted": { "type": "number" },
+        "proceduralSfxCreated": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "totalVisitors", "totalRegisteredUsers", "totalSessions", "totalPageViews",
+        "wrapsCreated", "wrapsExportedMp4", "wrapsExportedWebm", "wrapsShared",
+        "appreciationsCreated", "greetingsCreated", "memoriesSaved", "occasionsCreated",
+        "lettersWritten", "circlesCreated", "campaignsPublished", "hostedLinksPublished",
+        "qrCodesGenerated", "soundTracksPlayed", "aiTracksImported", "localAudioImported",
+        "videoAudioExtracted", "proceduralSfxCreated", "createdAt", "updatedAt"
+      ]
+    },
+    "PublicUsageDaily": {
+      "title": "PublicUsageDaily",
+      "description": "Compact daily UTC aggregate activity bucket for public usage trend charts (strictly numeric counts; zero PII).",
+      "type": "object",
+      "properties": {
+        "dayKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "visitors": { "type": "number" },
+        "sessions": { "type": "number" },
+        "pageViews": { "type": "number" },
+        "wrapsCreated": { "type": "number" },
+        "wrapsExported": { "type": "number" },
+        "wrapsShared": { "type": "number" },
+        "appreciationsCreated": { "type": "number" },
+        "memoriesSaved": { "type": "number" },
+        "soundActions": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dayKey", "visitors", "sessions", "pageViews", "wrapsCreated",
+        "wrapsExported", "wrapsShared", "appreciationsCreated",
+        "memoriesSaved", "soundActions", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -283,6 +346,14 @@
     "/hostedCelebrations/{celebrationId}/rsvps/{rsvpId}": {
       "schema": { "$ref": "#/entities/HostedRsvp" },
       "description": "Authenticated guest RSVP responses for a hosted celebration."
+    },
+    "/publicMetrics/{metricId}": {
+      "schema": { "$ref": "#/entities/PublicUsageTotals" },
+      "description": "Global anonymous aggregate usage counters at document ID 'global' (zero PII)."
+    },
+    "/publicMetricsDaily/{dayId}": {
+      "schema": { "$ref": "#/entities/PublicUsageDaily" },
+      "description": "Daily UTC anonymous aggregate usage counters keyed by YYYY-MM-DD (zero PII)."
     }
   }
 }

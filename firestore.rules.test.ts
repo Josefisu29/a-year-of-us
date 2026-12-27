@@ -47,8 +47,23 @@ test('firestore.rules enforces all Eight Pillars and covers every blueprint coll
 
   // Blueprint synchronization: all blueprint top-level collections exist in rules
   const paths = Object.keys(blueprint.firestore || {});
-  assert.ok(paths.length >= 6);
-  for (const collectionPath of ['users/{userId}/workspaces/{workspaceId}', 'liveCircles/{circleId}', 'hostedCelebrations/{celebrationId}']) {
+  assert.ok(paths.length >= 8);
+  for (const collectionPath of [
+    'users/{userId}/workspaces/{workspaceId}',
+    'liveCircles/{circleId}',
+    'hostedCelebrations/{celebrationId}',
+    'publicMetrics/{metricId}',
+    'publicMetricsDaily/{dayId}',
+  ]) {
     assert.ok(rules.includes(collectionPath), `Missing match block for ${collectionPath}`);
   }
+
+  // Public Usage Tracker invariants: zero list, zero delete, strict +1 monotonic bounds, parenthesized auth check
+  assert.match(rules, /function isValidDayKey\(dayId\)/);
+  assert.match(rules, /function isCounterStep\(nextVal, prevVal\)/);
+  assert.match(rules, /nextVal >= prevVal && nextVal <= prevVal \+ 1/);
+  assert.match(rules, /\(incoming\(\)\.totalRegisteredUsers == 0 \|\| \(isVerifiedUser\(\) && incoming\(\)\.totalRegisteredUsers <= 1\)\)/);
+  assert.match(rules, /allow get: if metricId == 'global';/);
+  assert.match(rules, /allow list: if false;/);
+  assert.match(rules, /allow delete: if false;/);
 });

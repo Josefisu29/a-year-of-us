@@ -10,6 +10,7 @@ import {
 } from '../lib/mp4Renderer';
 import { totalScenesDuration } from '../lib/sceneHistory';
 import { buildAudioExportRequest } from '../lib/sound/audioExportAdapter';
+import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
   project: WrappedProject;
@@ -34,24 +35,41 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const previewUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    detectVideoExportCapabilities().then(res => {
-      setCaps(res);
-      if (!res.supportsWebCodecsMp4 && res.supportsWebmFallback) {
-        setFormat('webm');
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
       }
-    }).catch(() => {});
+    };
   }, []);
 
+  const dims = getExportDimensions(aspectRatio, quality);
+
   useEffect(() => {
+    let active = true;
+    detectVideoExportCapabilities({ width: dims.width, height: dims.height, fps })
+      .then(res => {
+        if (!active || !mountedRef.current) return;
+        setCaps(res);
+        if (!res.supportsWebCodecsMp4 && res.supportsWebmFallback) {
+          setFormat('webm');
+        }
+      })
+      .catch(() => {});
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      active = false;
     };
-  }, [previewUrl]);
+  }, [dims.width, dims.height, fps]);
 
   const durationSec = totalScenesDuration(scenes);
-  const dims = getExportDimensions(aspectRatio, quality);
   const estMb = estimateRenderSizeMb(durationSec, quality, fps);
   const audioCheck = useMemo(
     () =>
@@ -75,8 +93,9 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
     setError('');
     setRendering(true);
     setProgress({ phase: 'preparing', percent: 0, currentFrame: 0, totalFrames: 1, sceneTitle: 'Starting render…' });
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
       setPreviewUrl(null);
     }
     setOutput(null);
@@ -94,19 +113,25 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
         quality,
         fps,
         preferredFormat: format,
-        onProgress: setProgress,
+        onProgress: next => {
+          if (mountedRef.current) setProgress(next);
+        },
         signal: controller.signal,
       });
+      if (!mountedRef.current) return;
       const url = URL.createObjectURL(result.blob);
+      previewUrlRef.current = url;
       setOutput(result);
       setPreviewUrl(url);
+      trackUsageEvent(result.extension === 'mp4' ? 'wrapsExportedMp4' : 'wrapsExportedWebm');
       notify(`Rendered genuine ${result.extension.toUpperCase()} video (${(result.blob.size / 1024 / 1024).toFixed(1)} MB).`);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Video rendering failed.';
       setError(msg);
       notify(msg);
     } finally {
-      setRendering(false);
+      if (mountedRef.current) setRendering(false);
       abortRef.current = null;
     }
   };
@@ -272,6 +297,9 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
             </button>
           </div>
           <video controls playsInline src={previewUrl} className="mp4-output-video" />
+          {output.warnings && output.warnings.length > 0 && (
+            <p className="mp4-cap-note">{output.warnings.join(' ')}</p>
+          )}
         </div>
       )}
     </div>

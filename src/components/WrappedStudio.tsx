@@ -18,11 +18,13 @@ import { deriveProjectSyncState, formatSyncStateLabel } from '../lib/storageProv
 import { buildHostedLinkUrl, publishHostedExperience } from '../lib/hostedLinksClient';
 import { getLicensedTrackById } from '../lib/sound/licensedAudioService';
 import { clampSoundtrackPatch, createSoundtrackFromLicensedTrack, createSoundtrackFromUserAudio } from '../lib/sound/soundtrackEditorService';
+import { trackUsageEvent } from '../lib/usageTracker';
 import { MediaPreview } from './MediaPreview';
 import SceneEditorWorkspace from './SceneEditorWorkspace';
 import VideoEditorStudio from './VideoEditorStudio';
 import StorySoundtrackPanel from './StorySoundtrackPanel';
 import Mp4ExportPanel from './Mp4ExportPanel';
+import { ErrorBoundary } from './ErrorBoundary';
 import AiStoryAssistant from './AiStoryAssistant';
 import QrCodeModal from './QrCodeModal';
 import HostedLinksManager from './HostedLinksManager';
@@ -269,6 +271,7 @@ export default function WrappedStudio({
     setTab('story');
     setView('editor');
     onProjectsChange([project, ...projects]);
+    trackUsageEvent('wrapsCreated');
   };
 
   const openProject = (project: WrappedProject) => {
@@ -486,6 +489,8 @@ export default function WrappedStudio({
       setHostPassword('');
       update({ status: 'published', storageMode: mode, hostedShareId: entry.shareId });
       onHostedLinksChange?.([entry, ...hostedLinks.filter(l => l.shareId !== entry.shareId)]);
+      trackUsageEvent('wrapsShared');
+      trackUsageEvent('hostedLinksPublished');
       notify(`Hosted Wrapped link published (${entry.mediaCount} media file(s) uploaded${entry.passwordProtected ? ', password-protected' : ''}).`);
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Hosted upload was interrupted or failed.');
@@ -800,14 +805,16 @@ export default function WrappedStudio({
             </div>}
 
             {tab === 'export' && (
-              <Mp4ExportPanel
-                project={activeProject}
-                scenes={effectiveScenes}
-                mediaAssets={mediaAssets}
-                userAudioAssets={userAudioAssets}
-                regionCode={preferredRegion}
-                notify={notify}
-              />
+              <ErrorBoundary>
+                <Mp4ExportPanel
+                  project={activeProject}
+                  scenes={effectiveScenes}
+                  mediaAssets={mediaAssets}
+                  userAudioAssets={userAudioAssets}
+                  regionCode={preferredRegion}
+                  notify={notify}
+                />
+              </ErrorBoundary>
             )}
 
             {tab === 'share' && (

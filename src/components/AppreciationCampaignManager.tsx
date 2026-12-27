@@ -12,6 +12,7 @@ import { getMediaBlob, readFileAsDataUrl } from '../lib/mediaStore';
 import { MediaPreview } from './MediaPreview';
 import QrCodeModal from './QrCodeModal';
 import AiStoryAssistant from './AiStoryAssistant';
+import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
   campaigns: AppreciationCampaign[];
@@ -99,6 +100,7 @@ export default function AppreciationCampaignManager({
       updatedAt: nowIso(),
     };
     onCampaignsChange([created, ...campaigns]);
+    trackUsageEvent('campaignsPublished');
     setActiveCampaignId(created.id);
     setSelectedRecipientId('');
     setNewCampName('');
@@ -199,6 +201,8 @@ export default function AppreciationCampaignManager({
         },
       });
       onHostedLinkCreated(entry);
+      trackUsageEvent('hostedLinksPublished');
+      trackUsageEvent('wrapsShared');
       updateRecipient(rec.id, {
         status: 'published',
         hostedShareId: entry.shareId,
