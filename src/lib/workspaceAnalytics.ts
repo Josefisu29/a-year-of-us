@@ -481,3 +481,44 @@ export function auditWorkspaceIntegrity(w: Workspace, storedBlobIds: string[]): 
     totalRecords: countWorkspaceRecords(w),
   };
 }
+
+function escapeCsvField(value: unknown): string {
+  const raw = String(value ?? '');
+  const trimmed = raw.replace(/\r?\n/g, ' ');
+  // Neutralize spreadsheet formula prefixes (CWE-1236)
+  const safe = /^[=+\-@\t\r]/.test(trimmed) ? `'${trimmed}` : trimmed;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Generates a formula-safe CSV summary of public/non-private workspace records.
+ * Strictly skips private journal entries and sealed future-dated letters.
+ */
+export function buildWorkspaceSummaryCsv(w: Workspace, from = new Date()): string {
+  const header = ['Category', 'Title', 'Date', 'People', 'Details'];
+  const rows: string[][] = [];
+
+  for (const person of w.people) {
+    rows.push(['Person', person.name, person.birthday || '', person.group, person.role || person.note || '']);
+  }
+  for (const memory of w.memories) {
+    rows.push(['Memory', memory.title, memory.date, (memory.people || []).join('; '), memory.caption || '']);
+  }
+  for (const exp of w.experiences) {
+    rows.push(['Appreciation', exp.title, exp.date, exp.recipient || '', exp.message || '']);
+  }
+  for (const occ of w.occasions) {
+    rows.push(['Occasion', occ.title, occ.date, occ.person || '', `${occ.type}${occ.description ? ` - ${occ.description}` : ''}`]);
+  }
+  for (const cel of w.celebrations) {
+    rows.push(['Celebration', cel.title, cel.date, '', cel.description || '']);
+  }
+  for (const letter of w.letters) {
+    if (isLetterSealed(letter, from)) continue;
+    rows.push(['Letter', letter.title, letter.scheduled, letter.recipient || '', letter.excerpt || '']);
+  }
+
+  return [header, ...rows]
+    .map(cols => cols.map(escapeCsvField).join(','))
+    .join('\n');
+}

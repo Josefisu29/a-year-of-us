@@ -8,6 +8,7 @@ import {
   getPersonaRecommendation,
   sanitizeOnboardingState,
   shouldAutoOpenOnboarding,
+  shouldShowIntroSplash,
 } from '../src/lib/onboarding';
 
 test('onboarding exposes 6 ordered steps covering the core system', () => {
@@ -82,4 +83,12 @@ test('computeOnboardingChecklist derives live progress accurately from workspace
   const creatorRec = getPersonaRecommendation('creator');
   assert.ok(creatorRec.recommendedPages.includes('wrapped'));
   assert.ok(creatorRec.recommendedPages.includes('sound-studio'));
+});
+
+test('shouldShowIntroSplash gates once per session and honors intro=1 / autostart=1', () => {
+  assert.equal(shouldShowIntroSplash('', false), true);
+  assert.equal(shouldShowIntroSplash('', true), false);
+  assert.equal(shouldShowIntroSplash('?autostart=1', false), false);
+  assert.equal(shouldShowIntroSplash('?intro=1', true), true);
+  assert.equal(shouldShowIntroSplash('?autostart=1&intro=1', true), true);
 });

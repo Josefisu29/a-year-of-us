@@ -13,5 +13,19 @@
     { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "2026 Wrapped Studio",
+      "short_name": "Wrapped",
+      "description": "Open Wrapped Studio to build and export stories",
+      "url": "./?autostart=1"
+    },
+    {
+      "name": "Sound Studio",
+      "short_name": "Sound",
+      "description": "Browse original tracks, SFX, and music discovery",
+      "url": "./?autostart=1"
+    }
   ]
 }

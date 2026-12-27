@@ -83,8 +83,3 @@ export async function testConnection(): Promise<void> {
     }
   }
 }
-
-// Run connectivity probe once on module load in browser environments
-if (typeof window !== 'undefined') {
-  void testConnection();
-}

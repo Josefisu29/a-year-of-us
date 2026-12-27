@@ -4,6 +4,7 @@ import { createEmptyWorkspace, type Person } from '../src/data/seed.ts';
 import { getPersonTimeline } from '../src/lib/workspaceAnalytics.ts';
 import {
   TIMELINE_FILTERS,
+  buildPersonKeepsakeHtml,
   buildUnifiedPersonTimeline,
   filterTimelineEntries,
   getTimelineFilterCounts,
@@ -137,4 +138,53 @@ test('filterTimelineEntries filters cleanly by each badge category', () => {
   assert.deepEqual(filterTimelineEntries(unified, 'appreciations').map(e => e.id), ['e1']);
   assert.equal(filterTimelineEntries(unified, 'moments').length, 0);
   assert.equal(filterTimelineEntries(unified, 'letters').length, 0);
+});
+
+test('buildUnifiedPersonTimeline unlocks past-due letters and buildPersonKeepsakeHtml escapes XSS & masks sealed text', () => {
+  const ws = createEmptyWorkspace();
+  const person = { ...makePerson(), note: '<script>alert("xss")</script>' };
+  ws.memories = [
+    {
+      id: 'm1',
+      title: 'Picnic <tag>',
+      caption: 'Sunny day & cake',
+      date: '2026-06-01',
+      category: 'Travel',
+      people: ['Ada Okafor'],
+      tags: [],
+    },
+  ];
+  ws.letters = [
+    {
+      id: 'l-future',
+      title: 'Future Capsule',
+      recipient: 'Ada Okafor',
+      scheduled: '2099-01-01',
+      status: 'Scheduled',
+      excerpt: 'DO_NOT_LEAK_FUTURE_TEXT',
+      sealedUntilDate: true,
+    },
+    {
+      id: 'l-past',
+      title: 'Past Capsule',
+      recipient: 'Ada Okafor',
+      scheduled: '2025-01-01',
+      status: 'Scheduled',
+      excerpt: 'VISIBLE_PAST_TEXT',
+      sealedUntilDate: true,
+    },
+  ];
+
+  const refDate = new Date('2026-12-26T12:00:00Z');
+  const timeline = getPersonTimeline(ws, person, refDate);
+  const unified = buildUnifiedPersonTimeline(timeline, refDate);
+  assert.equal(unified.find(e => e.id === 'l-future')?.isSealed, true);
+  assert.equal(unified.find(e => e.id === 'l-past')?.isSealed, false);
+
+  const html = buildPersonKeepsakeHtml(person, timeline, refDate);
+  assert.equal(html.includes('<script>'), false);
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(html.includes('Picnic &lt;tag&gt;'));
+  assert.equal(html.includes('DO_NOT_LEAK_FUTURE_TEXT'), false);
+  assert.ok(html.includes('VISIBLE_PAST_TEXT'));
 });

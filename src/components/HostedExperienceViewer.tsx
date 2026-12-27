@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type TouchEvent } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Check, Clock, Link2, LockKeyhole, QrCode, ShieldOff
+  AlertTriangle, ArrowLeft, ArrowRight, Check, Clock, Link2, LockKeyhole, Pause, Play, QrCode, ShieldOff
 } from 'lucide-react';
 import { getWrappedPalette, type WrappedTheme } from '../data/wrappedTemplates';
 import {
@@ -21,18 +21,48 @@ type HostedSlide = {
   mediaId?: string;
 };
 
+const AUTOPLAY_INTERVAL_MS = 5000;
+const SWIPE_THRESHOLD_PX = 48;
+
+const hostedTokenKey = (shareId: string) => `ayou_hosted_token_${shareId}`;
+
+function readSessionToken(shareId: string): string {
+  try {
+    return window.sessionStorage.getItem(hostedTokenKey(shareId)) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeSessionToken(shareId: string, token: string): void {
+  try {
+    if (token) window.sessionStorage.setItem(hostedTokenKey(shareId), token);
+    else window.sessionStorage.removeItem(hostedTokenKey(shareId));
+  } catch {
+    // Ignore storage restrictions in private iframes
+  }
+}
+
 export default function HostedExperienceViewer({ shareId, onExit }: Props) {
   const [loading, setLoading] = useState(true);
   const [response, setResponse] = useState<HostedViewerResponse | null>(null);
-  // Access token is kept strictly in React memory — never persisted to localStorage
-  const [accessToken, setAccessToken] = useState<string>('');
+  // Access token is scoped strictly to the current browser tab (sessionStorage) — never persisted to localStorage
+  const [accessToken, setAccessToken] = useState<string>(() => readSessionToken(shareId));
   const [password, setPassword] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
   const [sceneIndex, setSceneIndex] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
   const [showQr, setShowQr] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setAccessToken(readSessionToken(shareId));
+    setSceneIndex(0);
+    setIsPlaying(false);
+  }, [shareId]);
 
   useEffect(() => {
     let active = true;
@@ -40,6 +70,11 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
     fetchHostedExperience(shareId, accessToken || undefined)
       .then(data => {
         if (!active) return;
+        // Clear any stale or revoked tab-scoped token if the server asks for password again
+        if (data.requiresPassword && accessToken) {
+          writeSessionToken(shareId, '');
+          setAccessToken('');
+        }
         setResponse(data);
         setLoading(false);
       })
@@ -126,6 +161,92 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
     return list;
   }, [response]);
 
+  const isPlayable = Boolean(
+    !loading &&
+    response &&
+    !response.requiresPassword &&
+    response.status !== 'revoked' &&
+    response.status !== 'deleted' &&
+    response.status !== 'expired' &&
+    slides.length > 1
+  );
+
+  const goToPrev = useCallback(() => {
+    setIsPlaying(false);
+    setSceneIndex(i => Math.max(0, i - 1));
+  }, []);
+
+  const goToNext = useCallback(() => {
+    setIsPlaying(false);
+    setSceneIndex(i => Math.min(Math.max(0, slides.length - 1), i + 1));
+  }, [slides.length]);
+
+  const togglePlay = useCallback(() => {
+    if (slides.length <= 1) return;
+    setIsPlaying(prev => {
+      if (!prev && sceneIndex >= slides.length - 1) {
+        setSceneIndex(0);
+      }
+      return !prev;
+    });
+  }, [sceneIndex, slides.length]);
+
+  useEffect(() => {
+    if (!isPlaying || !isPlayable) return;
+    const timer = window.setInterval(() => {
+      setSceneIndex(prev => {
+        if (prev >= slides.length - 1) {
+          setIsPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, AUTOPLAY_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, isPlayable, slides.length]);
+
+  useEffect(() => {
+    if (!isPlayable || showQr) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        goToPrev();
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        goToNext();
+      } else if (event.key === ' ' && tag !== 'button' && tag !== 'a') {
+        event.preventDefault();
+        togglePlay();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPlayable, showQr, goToPrev, goToNext, togglePlay]);
+
+  const handleTouchStart = (event: TouchEvent<HTMLElement>) => {
+    const touch = event.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchEnd = (event: TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || slides.length <= 1) return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < SWIPE_THRESHOLD_PX || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    if (dx < 0 && sceneIndex < slides.length - 1) goToNext();
+    else if (dx > 0 && sceneIndex > 0) goToPrev();
+  };
+
   const handleUnlock = async (e: FormEvent) => {
     e.preventDefault();
     if (!password.trim()) return setUnlockError('Enter the password shared with you.');
@@ -138,6 +259,7 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
       return;
     }
     setPassword('');
+    writeSessionToken(shareId, result.accessToken);
     setAccessToken(result.accessToken);
   };
 
@@ -219,7 +341,12 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
   };
 
   return (
-    <main className="shared-wrapped-shell" style={{ background: palette.background, color: palette.foreground, '--shared-accent': palette.accent } as CSSProperties}>
+    <main
+      className="shared-wrapped-shell"
+      style={{ background: palette.background, color: palette.foreground, '--shared-accent': palette.accent } as CSSProperties}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
       <header>
         <span>A YEAR OF US</span>
         <small>
@@ -229,16 +356,23 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
       </header>
 
       <div className="shared-wrapped-progress" aria-label={`Scene ${sceneIndex + 1} of ${slides.length}`}>
-        {slides.map((s, idx) => <span key={`${s.kind}-${idx}`} className={idx <= sceneIndex ? 'active' : ''} />)}
+        {slides.map((s, idx) => (
+          <span key={`${s.kind}-${idx}`} className={idx < sceneIndex ? 'active' : idx === sceneIndex ? (isPlaying ? 'active current-playing' : 'active') : ''}>
+            {idx === sceneIndex && isPlaying && <i key={`bar-${sceneIndex}`} className="hosted-autoplay-bar" />}
+          </span>
+        ))}
       </div>
 
       {current && (
-        <article className={`shared-wrapped-scene ${sceneIndex === 0 ? 'opening' : sceneIndex === slides.length - 1 ? 'closing' : ''}`}>
+        <article
+          key={`slide-${sceneIndex}`}
+          className={`shared-wrapped-scene hosted-slide-enter ${sceneIndex === 0 ? 'opening' : sceneIndex === slides.length - 1 ? 'closing' : ''}`}
+        >
           <span className="shared-wrapped-kicker">{current.kind.toUpperCase()}{payload?.year ? ` · ${payload.year}` : ''}</span>
           {mediaEntry && mediaSrc && (
             <div className="hosted-scene-media">
               {mediaEntry.kind === 'video' ? (
-                <video controls playsInline src={mediaSrc} />
+                <video controls playsInline src={mediaSrc} onPlay={() => setIsPlaying(false)} />
               ) : (
                 <img src={mediaSrc} alt={mediaEntry.caption || mediaEntry.name} />
               )}
@@ -252,11 +386,22 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
       )}
 
       <nav className="shared-wrapped-controls" aria-label="Hosted experience navigation">
-        <button type="button" onClick={() => setSceneIndex(i => Math.max(0, i - 1))} disabled={sceneIndex === 0}>
+        <button type="button" onClick={goToPrev} disabled={sceneIndex === 0}>
           <ArrowLeft size={15} /> Previous
         </button>
+        {slides.length > 1 && (
+          <button
+            type="button"
+            className="hosted-playback-btn"
+            onClick={togglePlay}
+            aria-label={isPlaying ? 'Pause slideshow' : 'Play slideshow'}
+          >
+            {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+            {isPlaying ? 'Pause' : sceneIndex >= slides.length - 1 ? 'Replay' : 'Play'}
+          </button>
+        )}
         <span>{sceneIndex + 1} / {Math.max(1, slides.length)}</span>
-        <button type="button" onClick={() => setSceneIndex(i => Math.min(slides.length - 1, i + 1))} disabled={sceneIndex >= slides.length - 1}>
+        <button type="button" onClick={goToNext} disabled={sceneIndex >= slides.length - 1}>
           Next <ArrowRight size={15} />
         </button>
       </nav>

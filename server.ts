@@ -5,6 +5,7 @@ import { HostedStore, isValidSafeId, type HostedPayload, type HostedStorageMode 
 import { AI_STORY_TASKS, AI_WRITING_TONES, defaultAiStoryProvider, validateAiStoryRequest } from './server/aiStoryService.ts';
 import {
   MusicDiscoveryService,
+  SlidingWindowRateLimiter,
   isValidYouTubeVideoId,
   validateServerAudioExportRequest,
 } from './server/musicDiscoveryService.ts';
@@ -22,8 +23,14 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 export function createApiApp(
   store = new HostedStore(),
   musicService = new MusicDiscoveryService(),
-  ffmpegExtractor = new FfmpegAudioExtractor()
+  ffmpegExtractor = new FfmpegAudioExtractor(),
+  options?: {
+    aiRateLimiter?: SlidingWindowRateLimiter;
+    publishRateLimiter?: SlidingWindowRateLimiter;
+  }
 ) {
+  const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
+  const publishRateLimiter = options?.publishRateLimiter ?? new SlidingWindowRateLimiter(30, 15 * 60 * 1000);
   const app = express();
   app.set('trust proxy', 1);
 
@@ -110,6 +117,16 @@ export function createApiApp(
   });
 
   app.post('/api/ai/story', async (req: Request, res: Response) => {
+    const verdict = aiRateLimiter.check(getClientIp(req));
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({
+        error: `AI storytelling rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+        code: 'AI_RATE_LIMITED',
+      });
+      return;
+    }
     const validated = validateAiStoryRequest(req.body);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -136,6 +153,16 @@ export function createApiApp(
   // ---------------------------------------------------------------------------
 
   app.post('/api/hosted/publish', async (req: Request, res: Response) => {
+    const verdict = publishRateLimiter.check(getClientIp(req));
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({
+        error: `Publishing rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+        code: 'PUBLISH_RATE_LIMITED',
+      });
+      return;
+    }
     try {
       const body = req.body as {
         storageMode?: HostedStorageMode;
@@ -181,9 +208,18 @@ export function createApiApp(
         const mediaId = String(req.params.mediaId || '');
         const ownerToken = String(req.headers['x-owner-token'] || '').trim();
         const mimeType = String(req.headers['x-media-mime'] || req.headers['content-type'] || 'application/octet-stream');
-        const name = decodeURIComponent(String(req.headers['x-media-name'] || 'media'));
+        const safeDecodeHeader = (raw: string, fallback: string) => {
+          try {
+            return decodeURIComponent(raw);
+          } catch {
+            return fallback;
+          }
+        };
+        const name = safeDecodeHeader(String(req.headers['x-media-name'] || 'media'), 'media');
         const captionHeader = req.headers['x-media-caption'];
-        const caption = typeof captionHeader === 'string' && captionHeader ? decodeURIComponent(captionHeader) : undefined;
+        const caption = typeof captionHeader === 'string' && captionHeader
+          ? safeDecodeHeader(captionHeader, captionHeader)
+          : undefined;
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
 
         const entry = await store.uploadHostedMedia({
@@ -627,6 +663,36 @@ export function createApiApp(
     }
   );
 
+  // Structured JSON error handler for malformed JSON bodies, oversized payloads, and unexpected API failures
+  app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const statusCandidate = (err as { status?: number; statusCode?: number })?.status
+      ?? (err as { status?: number; statusCode?: number })?.statusCode;
+    const typeCandidate = (err as { type?: string })?.type;
+    if (req.path.startsWith('/api/')) {
+      if (typeCandidate === 'entity.parse.failed' || (err instanceof SyntaxError && statusCandidate === 400)) {
+        res.status(400).json({ error: 'Invalid JSON request body.', code: 'INVALID_JSON' });
+        return;
+      }
+      if (typeCandidate === 'entity.too.large' || statusCandidate === 413) {
+        res.status(413).json({ error: 'Request payload is too large.', code: 'PAYLOAD_TOO_LARGE' });
+        return;
+      }
+      const status = typeof statusCandidate === 'number' && statusCandidate >= 400 && statusCandidate < 600
+        ? statusCandidate
+        : 500;
+      res.status(status).json({
+        error: status === 500 ? 'Internal server error.' : (err instanceof Error ? err.message : 'Request failed.'),
+        code: status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR',
+      });
+      return;
+    }
+    next(err);
+  });
+
   return app;
 }
 
@@ -634,9 +700,10 @@ async function startServer() {
   const store = new HostedStore();
   await store.init();
   void store.sweepExpiredGuestLinks().catch(() => {});
-  setInterval(() => {
+  const sweepTimer = setInterval(() => {
     void store.sweepExpiredGuestLinks().catch(() => {});
-  }, 60 * 60 * 1000).unref();
+  }, 60 * 60 * 1000);
+  sweepTimer.unref();
 
   const app = createApiApp(store);
 
@@ -655,9 +722,18 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`A Year of Us v3.2.0 server listening on http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`A Year of Us v3.4.0 server listening on http://localhost:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    clearInterval(sweepTimer);
+    console.log(`Received ${signal}; shutting down gracefully...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 // Only auto-start when run directly (not when imported by unit tests)

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookHeart, Download, FilePlus2, Lock, LockKeyhole, Mail, Save, Search, Sparkles, Trash2, Unlock } from 'lucide-react';
+import { BookHeart, Download, FilePlus2, Lock, LockKeyhole, Mail, Printer, Save, Search, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { WRITING_PROMPTS, type JournalEntry, type Letter, type MediaAsset } from '../data/seed';
 import { deleteMediaBlob, getMediaBlob, readFileAsDataUrl, saveMediaBlob } from '../lib/mediaStore';
 import { parseLocalDate } from '../lib/calendar';
+import { printHtmlDocument } from '../lib/printHtml';
 import { daysUntilDate, isLetterSealed } from '../lib/workspaceAnalytics';
 
 type Props = {
@@ -45,6 +46,7 @@ export default function LettersJournal({
   const [journalDate, setJournalDate] = useState(today());
   const [mood, setMood] = useState('Grateful');
   const [moodFilter, setMoodFilter] = useState('All');
+  const [letterFilter, setLetterFilter] = useState<'all' | 'unlocked' | 'sealed'>('all');
   const [tags, setTags] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -61,16 +63,23 @@ export default function LettersJournal({
     onClearPrefill?.();
   }, [prefillRecipient, onClearPrefill]);
 
+  const letterCounts = useMemo(() => {
+    const sealed = letters.filter(item => isLetterSealed(item)).length;
+    return { all: letters.length, unlocked: letters.length - sealed, sealed };
+  }, [letters]);
+
   const visibleLetters = useMemo(
     () =>
       letters
         .filter(item => {
           const sealed = isLetterSealed(item);
+          if (letterFilter === 'sealed' && !sealed) return false;
+          if (letterFilter === 'unlocked' && sealed) return false;
           const haystack = `${item.title} ${item.recipient} ${sealed ? '' : item.content || item.excerpt}`.toLowerCase();
           return haystack.includes(search.toLowerCase());
         })
         .sort((a, b) => b.scheduled.localeCompare(a.scheduled)),
-    [letters, search]
+    [letters, search, letterFilter]
   );
 
   const visibleJournal = useMemo(
@@ -244,24 +253,28 @@ export default function LettersJournal({
     }
   };
 
+  const buildLetterHtml = async (letter: Letter) => {
+    const attachmentMarkup: string[] = [];
+    for (const id of letter.attachmentIds || []) {
+      const asset = mediaAssets.find(item => item.id === id);
+      const blob = await getMediaBlob(id);
+      if (!asset || !blob || blob.size > 12 * 1024 * 1024) continue;
+      const src = await readFileAsDataUrl(blob);
+      attachmentMarkup.push(
+        asset.kind === 'image'
+          ? `<img src="${src}" alt="${escapeText(asset.name)}">`
+          : asset.kind === 'video'
+            ? `<video controls preload="metadata" src="${src}"></video>`
+            : `<p>Attachment: ${escapeText(asset.name)}</p>`
+      );
+    }
+    return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeText(letter.title)}</title><style>body{margin:0;background:#f2f0e9;color:#2b3b30;font:16px/1.8 Georgia,serif;padding:30px;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{max-width:760px;margin:auto;background:#fffefa;padding:clamp(24px,6vw,64px);border:1px solid #e6e1d5}h1{font-weight:500}p{white-space:pre-wrap}img,video{max-width:100%;max-height:500px;display:block;margin:24px auto}@media print{body{background:#fff;padding:0}main{border:0;padding:12px}}</style><main><small>A YEAR OF US · PRIVATE LETTER</small><h1>${escapeText(letter.title)}</h1><p>For ${escapeText(letter.recipient)} · ${escapeText(letter.scheduled)}</p><hr><p>${escapeText(letter.content || letter.excerpt)}</p>${attachmentMarkup.join('')}</main></html>`;
+  };
+
   const exportLetter = async (letter: Letter) => {
     if (isLetterSealed(letter)) return notify('Unseal this letter first if you want to export its full text.');
     try {
-      const attachmentMarkup: string[] = [];
-      for (const id of letter.attachmentIds || []) {
-        const asset = mediaAssets.find(item => item.id === id);
-        const blob = await getMediaBlob(id);
-        if (!asset || !blob || blob.size > 12 * 1024 * 1024) continue;
-        const src = await readFileAsDataUrl(blob);
-        attachmentMarkup.push(
-          asset.kind === 'image'
-            ? `<img src="${src}" alt="${escapeText(asset.name)}">`
-            : asset.kind === 'video'
-              ? `<video controls src="${src}"></video>`
-              : `<p>Attachment: ${escapeText(asset.name)}</p>`
-        );
-      }
-      const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeText(letter.title)}</title><style>body{margin:0;background:#f2f0e9;color:#2b3b30;font:16px/1.8 Georgia,serif;padding:30px}main{max-width:760px;margin:auto;background:#fffefa;padding:clamp(24px,6vw,64px);border:1px solid #e6e1d5}h1{font-weight:500}p{white-space:pre-wrap}img,video{max-width:100%;max-height:500px;display:block;margin:24px auto}</style><main><small>A YEAR OF US · PRIVATE LETTER</small><h1>${escapeText(letter.title)}</h1><p>For ${escapeText(letter.recipient)} · ${escapeText(letter.scheduled)}</p><hr><p>${escapeText(letter.content || letter.excerpt)}</p>${attachmentMarkup.join('')}</main></html>`;
+      const html = await buildLetterHtml(letter);
       downloadLocal(`${safeFileName(letter.title)}.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
       notify('Standalone letter keepsake exported.');
     } catch (error) {
@@ -269,27 +282,52 @@ export default function LettersJournal({
     }
   };
 
+  const printLetter = async (letter: Letter) => {
+    if (isLetterSealed(letter)) return notify('Unseal this letter first if you want to print it.');
+    try {
+      const html = await buildLetterHtml(letter);
+      const ok = printHtmlDocument(html);
+      notify(ok ? `Print dialog opened for “${letter.title}”. Choose Save as PDF.` : 'Could not open the print dialog in this browser.');
+    } catch {
+      notify('Could not prepare this letter for printing.');
+    }
+  };
+
+  const buildJournalHtml = async (entry: JournalEntry) => {
+    const attachmentMarkup: string[] = [];
+    for (const id of entry.attachmentIds || []) {
+      const asset = mediaAssets.find(item => item.id === id);
+      const blob = await getMediaBlob(id);
+      if (!asset || !blob || blob.size > 12 * 1024 * 1024) continue;
+      const src = await readFileAsDataUrl(blob);
+      attachmentMarkup.push(
+        asset.kind === 'image'
+          ? `<img src="${src}" alt="${escapeText(asset.name)}">`
+          : asset.kind === 'video'
+            ? `<video controls preload="metadata" src="${src}"></video>`
+            : `<p>Attachment: ${escapeText(asset.name)}</p>`
+      );
+    }
+    return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeText(entry.title)}</title><style>body{max-width:760px;margin:40px auto;padding:24px;color:#304235;font:17px/1.8 Georgia,serif;background:#f7f5ef;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{background:#fffefa;padding:clamp(24px,6vw,56px);border:1px solid #e6e1d5}h1{font-weight:500}p{white-space:pre-wrap}img,video{max-width:100%;max-height:500px;display:block;margin:24px auto}@media print{body{background:#fff;margin:0;padding:0}main{border:0;padding:12px}}</style><main><small>A YEAR OF US · PRIVATE JOURNAL</small><h1>${escapeText(entry.title)}</h1><p>${escapeText(entry.date)} · ${escapeText(entry.mood)}</p><hr><p>${escapeText(entry.content)}</p><p>${(entry.tags || []).map(escapeText).join(' · ')}</p>${attachmentMarkup.join('')}</main></html>`;
+  };
+
   const exportJournal = async (entry: JournalEntry) => {
     try {
-      const attachmentMarkup: string[] = [];
-      for (const id of entry.attachmentIds || []) {
-        const asset = mediaAssets.find(item => item.id === id);
-        const blob = await getMediaBlob(id);
-        if (!asset || !blob || blob.size > 12 * 1024 * 1024) continue;
-        const src = await readFileAsDataUrl(blob);
-        attachmentMarkup.push(
-          asset.kind === 'image'
-            ? `<img src="${src}" alt="${escapeText(asset.name)}">`
-            : asset.kind === 'video'
-              ? `<video controls src="${src}"></video>`
-              : `<p>Attachment: ${escapeText(asset.name)}</p>`
-        );
-      }
-      const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeText(entry.title)}</title><style>body{max-width:760px;margin:60px auto;padding:24px;color:#304235;font:17px/1.8 Georgia,serif;background:#f7f5ef}main{background:#fffefa;padding:clamp(24px,6vw,56px);border:1px solid #e6e1d5}h1{font-weight:500}p{white-space:pre-wrap}img,video{max-width:100%;max-height:500px;display:block;margin:24px auto}</style><main><small>A YEAR OF US · PRIVATE JOURNAL</small><h1>${escapeText(entry.title)}</h1><p>${escapeText(entry.date)} · ${escapeText(entry.mood)}</p><hr><p>${escapeText(entry.content)}</p><p>${(entry.tags || []).map(escapeText).join(' · ')}</p>${attachmentMarkup.join('')}</main></html>`;
+      const html = await buildJournalHtml(entry);
       downloadLocal(`${safeFileName(entry.title)}.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
       notify('Journal entry exported as a standalone keepsake.');
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not export this journal entry.');
+    }
+  };
+
+  const printJournal = async (entry: JournalEntry) => {
+    try {
+      const html = await buildJournalHtml(entry);
+      const ok = printHtmlDocument(html);
+      notify(ok ? `Print dialog opened for “${entry.title}”. Choose Save as PDF.` : 'Could not open the print dialog in this browser.');
+    } catch {
+      notify('Could not prepare this journal entry for printing.');
     }
   };
 
@@ -435,6 +473,37 @@ export default function LettersJournal({
           </div>
 
           <div className="saved-letter-list">
+            {letters.length > 0 && (
+              <div className="letter-filter-chips" role="tablist" aria-label="Filter letters by status">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={letterFilter === 'all'}
+                  className={letterFilter === 'all' ? 'selected' : ''}
+                  onClick={() => setLetterFilter('all')}
+                >
+                  All <span>{letterCounts.all}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={letterFilter === 'unlocked'}
+                  className={letterFilter === 'unlocked' ? 'selected' : ''}
+                  onClick={() => setLetterFilter('unlocked')}
+                >
+                  Unlocked <span>{letterCounts.unlocked}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={letterFilter === 'sealed'}
+                  className={letterFilter === 'sealed' ? 'selected' : ''}
+                  onClick={() => setLetterFilter('sealed')}
+                >
+                  Sealed <span>{letterCounts.sealed}</span>
+                </button>
+              </div>
+            )}
             {visibleLetters.map(letter => {
               const sealed = isLetterSealed(letter);
               const daysLeft = daysUntilDate(letter.scheduled);
@@ -477,9 +546,14 @@ export default function LettersJournal({
                     )}
                     <div className="button-row">
                       {!sealed && (
-                        <button className="text-button" onClick={() => void exportLetter(letter)}>
-                          <Download size={13} /> Export
-                        </button>
+                        <>
+                          <button className="text-button" onClick={() => void printLetter(letter)}>
+                            <Printer size={13} /> Print
+                          </button>
+                          <button className="text-button" onClick={() => void exportLetter(letter)}>
+                            <Download size={13} /> Export
+                          </button>
+                        </>
                       )}
                       <button className="icon-button" onClick={() => removeLetter(letter)} aria-label={`Delete ${letter.title}`}>
                         <Trash2 size={14} />
@@ -614,6 +688,9 @@ export default function LettersJournal({
                       Edit entry
                     </button>
                     <div className="button-row">
+                      <button className="text-button" onClick={() => void printJournal(entry)}>
+                        <Printer size={13} /> Print
+                      </button>
                       <button className="text-button" onClick={() => void exportJournal(entry)}>
                         <Download size={13} /> Export
                       </button>

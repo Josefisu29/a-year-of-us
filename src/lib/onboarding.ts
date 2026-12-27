@@ -191,11 +191,23 @@ export function sanitizeOnboardingState(raw: unknown): OnboardingState {
   };
 }
 
+export const INTRO_SESSION_KEY = 'ayou_intro_seen';
+
 export function shouldAutoOpenOnboarding(state: OnboardingState, search = ''): boolean {
   if (typeof search === 'string' && /[?&]autostart=1(?:&|$)/.test(search)) {
     return false;
   }
   return !state.completed && !state.skipped;
+}
+
+export function shouldShowIntroSplash(search = '', alreadySeen = false): boolean {
+  if (typeof search === 'string' && /[?&]intro=1(?:&|$)/.test(search)) {
+    return true;
+  }
+  if (typeof search === 'string' && /[?&]autostart=1(?:&|$)/.test(search)) {
+    return false;
+  }
+  return !alreadySeen;
 }
 
 export function loadOnboardingState(storage?: Storage): OnboardingState {

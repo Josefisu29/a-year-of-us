@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   ArrowUpRight, BookHeart, CalendarDays, Gift, Heart, Lock, Mail,
-  Pencil, Plus, Sparkles, Trash2, X
+  Pencil, Plus, Printer, Sparkles, Trash2, X
 } from 'lucide-react';
 import type { Person, Workspace } from '../data/seed';
+import { printHtmlDocument } from '../lib/printHtml';
 import { getPersonTimeline } from '../lib/workspaceAnalytics';
 import {
   TIMELINE_FILTERS,
+  buildPersonKeepsakeHtml,
   buildUnifiedPersonTimeline,
   filterTimelineEntries,
   getTimelineFilterCounts,
@@ -174,6 +176,13 @@ export default function PersonDetailModal({
             </div>
           </div>
           <div className="person-detail-header-actions">
+            <button
+              className="btn btn-outline"
+              onClick={() => printHtmlDocument(buildPersonKeepsakeHtml(person, timeline))}
+              title={`Print keepsake for ${person.name}`}
+            >
+              <Printer size={14} /> Print
+            </button>
             <button className="btn btn-outline" onClick={() => setEditing(v => !v)}>
               <Pencil size={14} /> {editing ? 'Done editing' : 'Edit'}
             </button>

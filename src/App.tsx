@@ -36,14 +36,17 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import BackupHealthPanel from './components/BackupHealthPanel';
 import CloudSyncPanel from './components/CloudSyncPanel';
 import CommandPalette from './components/CommandPalette';
+import IntroSplash from './components/IntroSplash';
 import PersonDetailModal from './components/PersonDetailModal';
 import QrCodeModal from './components/QrCodeModal';
 import SoundPlayerBar from './components/SoundPlayerBar';
 import { OnboardingChecklistCard, SystemOnboardingModal } from './components/SystemOnboarding';
 import {
+  INTRO_SESSION_KEY,
   loadOnboardingState,
   saveOnboardingState,
   shouldAutoOpenOnboarding,
+  shouldShowIntroSplash,
   type OnboardingState,
   type OnboardingTargetPage,
 } from './lib/onboarding';
@@ -337,6 +340,8 @@ function WorkspaceApp({
   const [filter, setFilter] = useState('All');
   const [toast, setToast] = useState('');
   const [online, setOnline] = useState(navigator.onLine);
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> } | null>(null);
+  const [installDismissed, setInstallDismissed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [form, setForm] = useState<FormState>(initialForm);
   const [photo, setPhoto] = useState('');
@@ -373,6 +378,17 @@ function WorkspaceApp({
     const initial = loadOnboardingState();
     return shouldAutoOpenOnboarding(initial, typeof window !== 'undefined' ? window.location.search : '');
   });
+  const [introOpen, setIntroOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    let seen = false;
+    try {
+      seen = window.sessionStorage.getItem(INTRO_SESSION_KEY) === '1';
+    } catch {
+      seen = false;
+    }
+    return shouldShowIntroSplash(window.location.search, seen);
+  });
+  const [introReplayKey, setIntroReplayKey] = useState(0);
 
   const dataRef = useRef<Workspace | null>(null);
   dataRef.current = data;
@@ -387,6 +403,34 @@ function WorkspaceApp({
   useEffect(() => {
     if (initialLiveCircleId) setPage('circles');
   }, [initialLiveCircleId]);
+
+  useEffect(() => {
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as unknown as { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> });
+    };
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      notify('A Year of Us was installed on this device.');
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!modal && !menuOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (modal) setModal(null);
+      else if (menuOpen) setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [modal, menuOpen]);
 
   useEffect(() => {
     trackPageView(page);
@@ -576,6 +620,11 @@ function WorkspaceApp({
   const handleReplayOnboarding = useCallback(() => {
     setOnboardingState(prev => saveOnboardingState({ ...prev, currentStep: 0 }));
     setOnboardingOpen(true);
+  }, []);
+
+  const handleReplayIntro = useCallback(() => {
+    setIntroReplayKey(prev => prev + 1);
+    setIntroOpen(true);
   }, []);
 
   const handleDismissChecklist = useCallback(() => {
@@ -1341,7 +1390,12 @@ function WorkspaceApp({
   const navButton = (item: { id: Page; label: string; icon: LucideIcon }) => {
     const Icon = item.icon;
     return (
-      <button key={item.id} className={'nav-item ' + (page === item.id ? 'active' : '')} onClick={() => setNav(item.id)}>
+      <button
+        key={item.id}
+        className={'nav-item ' + (page === item.id ? 'active' : '')}
+        aria-current={page === item.id ? 'page' : undefined}
+        onClick={() => setNav(item.id)}
+      >
         <Icon size={17} />
         <span>{item.label}</span>
         {item.id === 'inbox' && counts.unread > 0 ? <em>{counts.unread}</em> : null}
@@ -2379,6 +2433,7 @@ function WorkspaceApp({
       occasions={data!.occasions}
       celebrations={data!.celebrations}
       journalEntries={data!.journalEntries}
+      letters={data!.letters}
       people={data!.people}
       mediaAssets={data!.mediaAssets}
       notify={notify}
@@ -2541,6 +2596,9 @@ function WorkspaceApp({
           <button type="button" className="btn btn-dark" onClick={handleReplayOnboarding}>
             <Compass size={15} /> Replay onboarding guide
           </button>
+          <button type="button" className="btn btn-outline" onClick={handleReplayIntro}>
+            <Sparkles size={15} /> Replay intro animation
+          </button>
           {onboardingState.checklistDismissed && (
             <button type="button" className="btn btn-outline" onClick={handleShowChecklist}>
               Show checklist on Overview
@@ -2605,12 +2663,29 @@ function WorkspaceApp({
     }
   };
 
-  if (!data) return <div className="app-loading"><div className="brand-loading">a year <i>of</i> us</div><div className="loader-orbit" /><p>Making space for what matters.</p></div>;
+  if (!data) {
+    return (
+      <>
+        <div className="app-loading">
+          <div className="brand-loading">a year <i>of</i> us</div>
+          <div className="loader-orbit" />
+          <p>Making space for what matters.</p>
+        </div>
+        <IntroSplash
+          open={introOpen}
+          ready={Boolean(storageError)}
+          replayKey={introReplayKey}
+          onDone={() => setIntroOpen(false)}
+        />
+      </>
+    );
+  }
 
   const userInitials = (data.ownerDisplayName || user?.displayName || data.workspaceName || 'YO').slice(0, 2).toUpperCase();
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-to-content">Skip to main content</a>
       <aside className={'sidebar ' + (menuOpen ? 'sidebar-open' : '')}>
         <button className="brand-lockup" onClick={() => setNav('home')}>
           <span>a year <i>of</i> us</span>
@@ -2682,7 +2757,33 @@ function WorkspaceApp({
           </div>
         </header>
 
-        <main className="page-content">
+        <main id="main-content" tabIndex={-1} className="page-content">
+          {!online && (
+            <div className="pwa-status-banner offline" role="status">
+              <CloudOff size={15} />
+              <span>You are offline. Changes stay safely saved on this device and will sync when you reconnect.</span>
+            </div>
+          )}
+          {online && installPrompt && !installDismissed && (
+            <div className="pwa-status-banner install" role="region" aria-label="Install app">
+              <Download size={15} />
+              <span>Install <strong>A Year of Us</strong> for faster launch and offline access on this device.</span>
+              <div className="pwa-status-actions">
+                <button
+                  type="button"
+                  className="btn btn-dark btn-xs"
+                  onClick={() => {
+                    void installPrompt.prompt().then(() => installPrompt.userChoice).finally(() => setInstallPrompt(null));
+                  }}
+                >
+                  Install
+                </button>
+                <button type="button" className="icon-button" onClick={() => setInstallDismissed(true)} aria-label="Dismiss install banner">
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
           <div className="page-motion" key={page}>
             <ErrorBoundary key={page}>
               <Suspense fallback={<ViewFallback />}>
@@ -2735,16 +2836,26 @@ function WorkspaceApp({
         workspace={data}
         onClose={() => setPaletteOpen(false)}
         onSelect={handlePaletteSelect}
+        onNavigatePage={target => setNav(target as Page)}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
+        onReplayIntro={handleReplayIntro}
       />
 
       <SystemOnboardingModal
-        open={onboardingOpen}
+        open={onboardingOpen && !introOpen}
         state={onboardingState}
         workspace={data}
         onStateChange={persistOnboarding}
         onUpdateWorkspace={updateData}
         onNavigate={(target: OnboardingTargetPage) => setNav(target)}
         onClose={handleOnboardingClose}
+      />
+
+      <IntroSplash
+        open={introOpen}
+        ready
+        replayKey={introReplayKey}
+        onDone={() => setIntroOpen(false)}
       />
 
       <PersonDetailModal
@@ -2787,11 +2898,16 @@ function WorkspaceApp({
 
       {modal && (
         <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setModal(null); }}>
-          <section className={'modal-card ' + (modal === 'preview' ? 'preview-modal' : '')}>
+          <section
+            className={'modal-card ' + (modal === 'preview' ? 'preview-modal' : '')}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="global-modal-title"
+          >
             <div className="modal-top">
               <div>
                 <span className="eyebrow-small">{modal === 'preview' ? 'A PERSONAL EXPERIENCE' : 'MAKE IT YOURS'}</span>
-                <h2>
+                <h2 id="global-modal-title">
                   {modal === 'preview'
                     ? 'A closer look'
                     : ({

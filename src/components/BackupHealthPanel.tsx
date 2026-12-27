@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import type { Workspace } from '../data/seed';
 import { deleteMediaBlob, listAllMediaBlobIds } from '../lib/mediaStore';
-import { auditWorkspaceIntegrity, countWorkspaceRecords, type IntegrityReport } from '../lib/workspaceAnalytics';
+import { auditWorkspaceIntegrity, buildWorkspaceSummaryCsv, countWorkspaceRecords, type IntegrityReport } from '../lib/workspaceAnalytics';
 
 type Props = {
   workspace: Workspace;
@@ -116,6 +116,18 @@ export default function BackupHealthPanel({
     notify('Workspace profile updated.');
   };
 
+  const exportCsvSummary = () => {
+    const csv = buildWorkspaceSummaryCsv(workspace);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `a-year-of-us-summary-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    notify('CSV summary exported (private journal entries and sealed letters excluded).');
+  };
+
   const confirmReset = async () => {
     if (resetPhrase.trim().toUpperCase() !== 'ERASE') return notify('Type ERASE to confirm resetting this device.');
     setResetting(true);
@@ -161,9 +173,14 @@ export default function BackupHealthPanel({
             <h3>Storage & media integrity</h3>
             <p>Monitor browser storage usage, track when you last exported a backup, and verify every attached photo and video.</p>
           </div>
-          <button className="btn btn-outline" disabled={checking} onClick={() => void runIntegrityAudit()}>
-            <Wrench size={14} /> {checking ? 'Checking…' : 'Run integrity check'}
-          </button>
+          <div className="button-row">
+            <button className="btn btn-outline" disabled={totalRecords === 0} onClick={exportCsvSummary}>
+              <Download size={14} /> Export CSV
+            </button>
+            <button className="btn btn-outline" disabled={checking} onClick={() => void runIntegrityAudit()}>
+              <Wrench size={14} /> {checking ? 'Checking…' : 'Run integrity check'}
+            </button>
+          </div>
         </div>
 
         <div className="health-metrics-grid">
