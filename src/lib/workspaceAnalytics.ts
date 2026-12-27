@@ -102,8 +102,12 @@ export function countWorkspaceRecords(w: Workspace): number {
     w.mediaAssets.length +
     w.celebrations.length +
     w.journalEntries.length +
+<<<<<<< HEAD
     w.designs.length +
     (w.wrappedProjects?.length || 0)
+=======
+    w.designs.length
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
   );
 }
 

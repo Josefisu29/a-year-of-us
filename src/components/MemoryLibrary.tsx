@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, Eye, FolderPlus, ImagePlus, Pencil, Plus, Search, Star, Tag, Trash2, Upload, X
 } from 'lucide-react';
+<<<<<<< HEAD
 import type { Album, AlbumFolder, Celebration, CreativeDesign, JournalEntry, Letter, MediaAsset, Memory, Person, WrappedProject } from '../data/seed';
+=======
+import type { Album, AlbumFolder, Celebration, CreativeDesign, JournalEntry, Letter, MediaAsset, Memory, Person } from '../data/seed';
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
 import { saveMediaBlob, deleteMediaBlob, getMediaBlob, readFileAsDataUrl } from '../lib/mediaStore';
 import { parseLocalDate } from '../lib/calendar';
 import { MediaPreview } from './MediaPreview';
@@ -18,7 +22,10 @@ type Props = {
   letters: Letter[];
   journalEntries: JournalEntry[];
   celebrations: Celebration[];
+<<<<<<< HEAD
   wrappedProjects: WrappedProject[];
+=======
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
   onChange: (patch: { memories?: Memory[]; albums?: Album[]; folders?: AlbumFolder[]; mediaAssets?: MediaAsset[] }) => void;
   notify: (message: string) => void;
   focusMemoryId?: string;
@@ -33,7 +40,11 @@ const localDate = () => {
 };
 
 export default function MemoryLibrary({
+<<<<<<< HEAD
   memories, albums, folders, mediaAssets, people, designs, letters, journalEntries, celebrations, wrappedProjects,
+=======
+  memories, albums, folders, mediaAssets, people, designs, letters, journalEntries, celebrations,
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
   onChange, notify, focusMemoryId, prefillPersonName, onClearPrefill
 }: Props) {
   const [query, setQuery] = useState('');

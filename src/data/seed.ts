@@ -54,6 +54,7 @@ export type SharedSpace = {
   ownerName: string; role: 'owner' | 'contributor' | 'viewer'; localMemberId: string;
   members: CircleMember[]; contributions: CircleContribution[]; createdAt: string; updatedAt: string;
 };
+<<<<<<< HEAD
 export type WrappedProject = {
   id: string;
   year: number;
@@ -77,6 +78,8 @@ export type WrappedProject = {
   updatedAt: string;
 };
 
+=======
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
 export type NotificationSettings = {
   enabled: boolean; time: string; lastDelivered: Record<string, string>;
   leadDays?: number[];
@@ -116,7 +119,10 @@ export type Workspace = {
   albums: Album[]; folders: AlbumFolder[]; mediaAssets: MediaAsset[];
   celebrations: Celebration[]; journalEntries: JournalEntry[]; designs: CreativeDesign[];
   ownerDisplayName?: string;
+<<<<<<< HEAD
   wrappedProjects: WrappedProject[];
+=======
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
   lastBackupAt?: string;
   lastBackupRecordCount?: number;
   lastCloudSyncAt?: string;
@@ -235,7 +241,11 @@ export const WRITING_PROMPTS: string[] = [
 export function createEmptyWorkspace(): Workspace {
   return {
     people: [], experiences: [], memories: [], occasions: [], circles: [], letters: [], inbox: [], campaigns: [],
+<<<<<<< HEAD
     templates: [], sharedSpaces: [], albums: [], folders: [], mediaAssets: [], celebrations: [], journalEntries: [], designs: [], wrappedProjects: [],
+=======
+    templates: [], sharedSpaces: [], albums: [], folders: [], mediaAssets: [], celebrations: [], journalEntries: [], designs: [],
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
     notificationSettings: { enabled: false, time: '09:00', lastDelivered: {}, leadDays: [7, 1, 0] },
     demoMode: false, workspaceName: 'My Year of Us', createdAt: new Date().toISOString(),
     ownerDisplayName: '',

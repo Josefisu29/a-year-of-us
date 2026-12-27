@@ -2589,6 +2589,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
     transform: none !important;
   }
 }
+<<<<<<< HEAD
 
 /* 2026 Wrapped Studio — premium editorial storytelling experience */
 .wrapped-page { display: flex; flex-direction: column; gap: 25px; color: #26352e; }
@@ -2853,3 +2854,5 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .shared-wrapped-controls button:disabled { opacity:.35; cursor:not-allowed; }
 .shared-wrapped-controls > span { min-width:45px; text-align:center; font-size:10px; opacity:.7; }
 @media(max-width:600px) { .shared-wrapped-shell{padding:18px 13px}.shared-wrapped-shell>header{gap:10px}.shared-wrapped-shell>header span{font-size:19px}.shared-wrapped-shell>header small{font-size:7px}.shared-wrapped-scene{min-height:62vh;padding:25px 19px;border-radius:16px}.shared-wrapped-scene.opening,.shared-wrapped-scene.closing{min-height:66vh}.shared-wrapped-controls{gap:8px}.shared-wrapped-controls button{padding:9px 11px;font-size:9px} }
+=======
+>>>>>>> f61fd26f317e768d9af25a33ebe57e71d974848f047d08df82738b3f8ae3d39d
