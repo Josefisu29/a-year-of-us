@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type {
   AcquisitionConfirmationPayload,
   LicenceCode,
+  ProviderAvailabilityState,
   UniversalAudioCandidate,
   UniversalProviderId,
   UniversalProviderSearchBucket,
@@ -17,9 +18,11 @@ import {
 } from '../src/lib/sound/licencePolicyEngine.ts';
 import {
   SlidingWindowRateLimiter,
+  buildYouTubeDirectSearchUrl,
   sanitizeMusicQuery,
   type MusicDiscoveryService,
 } from './musicDiscoveryService.ts';
+import type { ExtractAudioFormat, FfmpegAudioExtractor } from './ffmpegAudioExtractor.ts';
 
 type FetchLike = typeof fetch;
 
@@ -216,8 +219,12 @@ export function hasValidAudioMagicBytes(buffer: Buffer): { valid: boolean; detec
 
 function inferFormatFromMimeOrUrl(mime?: string, url?: string): { format: string; mimeType: string } {
   const m = (mime || '').toLowerCase().split(';')[0].trim();
-  if (m === 'audio/mpeg' || m === 'audio/mp3') return { format: 'MP3', mimeType: 'audio/mpeg' };
-  if (m === 'audio/ogg' || m === 'application/ogg') return { format: 'OGG', mimeType: 'audio/ogg' };
+  if (m === 'audio/mpeg' || m === 'audio/mp3' || m === 'audio/mp32' || m === 'audio/mp31') {
+    return { format: 'MP3', mimeType: 'audio/mpeg' };
+  }
+  if (m === 'audio/ogg' || m === 'application/ogg' || m === 'audio/oga' || m === 'audio/opus') {
+    return { format: 'OGG', mimeType: 'audio/ogg' };
+  }
   if (m === 'audio/wav' || m === 'audio/x-wav' || m === 'audio/wave') return { format: 'WAV', mimeType: 'audio/wav' };
   if (m === 'audio/flac' || m === 'audio/x-flac') return { format: 'FLAC', mimeType: 'audio/flac' };
   if (m === 'audio/mp4' || m === 'audio/x-m4a' || m === 'audio/m4a') return { format: 'M4A', mimeType: 'audio/mp4' };
@@ -226,7 +233,7 @@ function inferFormatFromMimeOrUrl(mime?: string, url?: string): { format: string
 
   const cleanPath = (url || '').split('?')[0].toLowerCase();
   const ext = cleanPath.split('.').pop() || '';
-  if (ext === 'mp3') return { format: 'MP3', mimeType: 'audio/mpeg' };
+  if (ext === 'mp3' || ext === 'mp32' || ext === 'mp31') return { format: 'MP3', mimeType: 'audio/mpeg' };
   if (ext === 'ogg' || ext === 'oga' || ext === 'opus') return { format: 'OGG', mimeType: 'audio/ogg' };
   if (ext === 'wav') return { format: 'WAV', mimeType: 'audio/wav' };
   if (ext === 'flac') return { format: 'FLAC', mimeType: 'audio/flac' };
@@ -292,23 +299,36 @@ export class OpenverseAudioProvider {
   readonly docsUrl = 'https://api.openverse.org/v1/';
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: string;
+  private lastState: ProviderAvailabilityState = 'available';
+  private lastStateUntil = 0;
 
   constructor(options?: { fetchImpl?: FetchLike; baseUrl?: string }) {
     this.fetchImpl = options?.fetchImpl ?? fetch;
     this.baseUrl = (options?.baseUrl || 'https://api.openverse.org/v1').replace(/\/$/, '');
   }
 
+  getAvailabilityState(now = Date.now()): ProviderAvailabilityState {
+    if (this.lastState !== 'available' && now < this.lastStateUntil) return this.lastState;
+    return 'available';
+  }
+
   getStatus(): UniversalProviderStatus {
+    const availabilityState = this.getAvailabilityState();
     return {
       id: 'openverse',
       name: this.name,
       enabled: true,
       configured: true,
+      availabilityState,
       commercialPermitted: true,
       directDownloadSupported: true,
       requiresAttributionByDefault: true,
       statusNote:
-        'Primary open-licence audio search via official Openverse API v1. Individual licences are independently verified before acquisition.',
+        availabilityState === 'rate_limited'
+          ? 'Openverse anonymous rate limit temporarily reached. Wikimedia Commons and local libraries continue working.'
+          : availabilityState === 'temporarily_unavailable'
+            ? 'Openverse API is temporarily unreachable. Wikimedia Commons and local libraries continue working.'
+            : 'Primary no-key open-licence audio search via official Openverse API v1. Individual licences are independently verified before acquisition.',
       docsUrl: this.docsUrl,
     };
   }
@@ -408,11 +428,15 @@ export class OpenverseAudioProvider {
     licence?: string;
     category?: UniversalSearchCategory;
     limit: number;
+    page?: number;
   }): Promise<UniversalProviderSearchBucket> {
     const fetchedAt = new Date().toISOString();
+    const page = Math.max(1, Math.min(20, Math.floor(Number(params.page) || 1)));
+    const pageSize = Math.max(1, Math.min(20, params.limit));
     const url = new URL(`${this.baseUrl}/audio/`);
     url.searchParams.set('q', params.query);
-    url.searchParams.set('page_size', String(Math.max(1, Math.min(20, params.limit))));
+    url.searchParams.set('page_size', String(pageSize));
+    url.searchParams.set('page', String(page));
 
     if (params.creator?.trim()) {
       url.searchParams.set('creator', params.creator.trim().slice(0, 80));
@@ -441,25 +465,33 @@ export class OpenverseAudioProvider {
       });
 
       if (response.status === 429) {
+        this.lastState = 'rate_limited';
+        this.lastStateUntil = Date.now() + 60 * 1000;
         return {
           provider: 'openverse',
           providerLabel: this.name,
           available: false,
+          availabilityState: 'rate_limited',
           cached: false,
           fetchedAt,
-          error: 'Openverse API rate limit temporarily reached. Try again in a moment.',
+          page,
+          error: 'Openverse API rate limit temporarily reached. Wikimedia Commons and local audio remain available.',
           rankingNote: 'Openverse relevance ranking',
           items: [],
         };
       }
       if (!response.ok) {
+        this.lastState = 'temporarily_unavailable';
+        this.lastStateUntil = Date.now() + 45 * 1000;
         return {
           provider: 'openverse',
           providerLabel: this.name,
           available: false,
+          availabilityState: 'temporarily_unavailable',
           cached: false,
           fetchedAt,
-          error: `Openverse Audio API returned HTTP ${response.status}.`,
+          page,
+          error: `Openverse Audio API returned HTTP ${response.status}. Other providers continue working.`,
           rankingNote: 'Openverse relevance ranking',
           items: [],
         };
@@ -467,30 +499,48 @@ export class OpenverseAudioProvider {
 
       const data = (await response.json()) as {
         result_count?: number;
+        page_count?: number;
         results?: Array<Record<string, unknown>>;
       };
+      this.lastState = 'available';
+      this.lastStateUntil = 0;
+
+      const offsetRank = (page - 1) * pageSize;
       const items = (Array.isArray(data.results) ? data.results : [])
-        .map((row, idx) => this.mapRawItem(row, idx + 1, fetchedAt))
+        .map((row, idx) => this.mapRawItem(row, offsetRank + idx + 1, fetchedAt))
         .filter((x): x is UniversalAudioCandidate => Boolean(x));
+
+      const pageCount = typeof data.page_count === 'number' && data.page_count > 0
+        ? Math.min(20, data.page_count)
+        : undefined;
+      const hasNextPage = pageCount ? page < pageCount : items.length === pageSize && page < 20;
 
       return {
         provider: 'openverse',
         providerLabel: this.name,
         available: true,
+        availabilityState: 'available',
         cached: false,
         fetchedAt,
         totalEstimate: typeof data.result_count === 'number' ? data.result_count : items.length,
-        rankingNote: 'Ranked by Openverse official relevance (each licence independently evaluated)',
+        page,
+        pageCount,
+        hasNextPage,
+        rankingNote: 'Ranked by Openverse official relevance (each licence independently evaluated — always recheck original source)',
         items,
       };
     } catch {
+      this.lastState = 'temporarily_unavailable';
+      this.lastStateUntil = Date.now() + 45 * 1000;
       return {
         provider: 'openverse',
         providerLabel: this.name,
         available: false,
+        availabilityState: 'temporarily_unavailable',
         cached: false,
         fetchedAt,
-        error: 'Could not reach Openverse Audio API right now.',
+        page,
+        error: 'Could not reach Openverse Audio API right now. Wikimedia Commons and local audio remain available.',
         rankingNote: 'Openverse relevance ranking',
         items: [],
       };
@@ -528,23 +578,36 @@ export class WikimediaCommonsAudioProvider {
   readonly docsUrl = 'https://commons.wikimedia.org/w/api.php';
   private readonly fetchImpl: FetchLike;
   private readonly apiUrl: string;
+  private lastState: ProviderAvailabilityState = 'available';
+  private lastStateUntil = 0;
 
   constructor(options?: { fetchImpl?: FetchLike; apiUrl?: string }) {
     this.fetchImpl = options?.fetchImpl ?? fetch;
     this.apiUrl = options?.apiUrl || 'https://commons.wikimedia.org/w/api.php';
   }
 
+  getAvailabilityState(now = Date.now()): ProviderAvailabilityState {
+    if (this.lastState !== 'available' && now < this.lastStateUntil) return this.lastState;
+    return 'available';
+  }
+
   getStatus(): UniversalProviderStatus {
+    const availabilityState = this.getAvailabilityState();
     return {
       id: 'wikimedia',
       name: this.name,
       enabled: true,
       configured: true,
+      availabilityState,
       commercialPermitted: true,
       directDownloadSupported: true,
       requiresAttributionByDefault: true,
       statusNote:
-        'Secondary open-archive discovery via official MediaWiki API. File descriptions and licence metadata are checked before approval.',
+        availabilityState === 'rate_limited'
+          ? 'Wikimedia Commons is temporarily rate-limiting requests. Openverse and local libraries continue working.'
+          : availabilityState === 'temporarily_unavailable'
+            ? 'Wikimedia Commons search is temporarily busy or unreachable. Openverse and local libraries continue working.'
+            : 'Secondary no-key open-archive discovery via official MediaWiki API. Uncertain licence metadata is flagged for manual review.',
       docsUrl: this.docsUrl,
     };
   }
@@ -587,7 +650,7 @@ export class WikimediaCommonsAudioProvider {
     const sizeBytes = typeof imageinfo.size === 'number' ? imageinfo.size : undefined;
     const { format, mimeType } = inferFormatFromMimeOrUrl(mime, directUrl);
 
-    const decision = evaluateLicencePolicy({
+    const baseDecision = evaluateLicencePolicy({
       rawLicence: licenceShort,
       licenceUrl,
       title,
@@ -595,6 +658,18 @@ export class WikimediaCommonsAudioProvider {
       sourcePageUrl,
       providerLabel: this.name,
     });
+
+    // Wikimedia Commons extmetadata can be incomplete or ambiguous; flag uncertain entries explicitly for manual review.
+    const uncertainLicence = !licenceShort || baseDecision.licenceCode === 'CUSTOM' || (!licenceUrl && baseDecision.licenceCode !== 'CC0' && baseDecision.licenceCode !== 'PD');
+    const decision =
+      uncertainLicence && baseDecision.reviewStatus !== 'unverified-blocked' && baseDecision.reviewStatus !== 'no-derivatives-blocked'
+        ? {
+            ...baseDecision,
+            reviewStatus: 'manual-review-required' as const,
+            requiresManualReview: true,
+            guidance: `${baseDecision.guidance} Verify the original Wikimedia Commons file description page before approving this audio.`,
+          }
+        : baseDecision;
 
     const dlValidation = validateAuthorisedDownloadUrl(directUrl, 'wikimedia');
     const directDownloadPermitted = dlValidation.ok && decision.acquisitionPermitted;
@@ -675,14 +750,33 @@ export class WikimediaCommonsAudioProvider {
         signal: AbortSignal.timeout(9000),
       });
 
-      if (!response.ok) {
+      if (response.status === 429) {
+        this.lastState = 'rate_limited';
+        this.lastStateUntil = Date.now() + 60 * 1000;
         return {
           provider: 'wikimedia',
           providerLabel: this.name,
           available: false,
+          availabilityState: 'rate_limited',
           cached: false,
           fetchedAt,
-          error: `Wikimedia Commons API returned HTTP ${response.status}.`,
+          error: 'Wikimedia Commons rate limit reached temporarily. Openverse and local audio remain available.',
+          rankingNote: 'MediaWiki search ranking',
+          items: [],
+        };
+      }
+
+      if (!response.ok) {
+        this.lastState = 'temporarily_unavailable';
+        this.lastStateUntil = Date.now() + 45 * 1000;
+        return {
+          provider: 'wikimedia',
+          providerLabel: this.name,
+          available: false,
+          availabilityState: 'temporarily_unavailable',
+          cached: false,
+          fetchedAt,
+          error: `Wikimedia Commons API returned HTTP ${response.status}. Other providers continue working.`,
           rankingNote: 'MediaWiki search ranking',
           items: [],
         };
@@ -693,20 +787,26 @@ export class WikimediaCommonsAudioProvider {
         query?: { pages?: Record<string, Record<string, unknown>> };
       };
       if (data.error) {
+        this.lastState = 'temporarily_unavailable';
+        this.lastStateUntil = Date.now() + 45 * 1000;
         return {
           provider: 'wikimedia',
           providerLabel: this.name,
           available: false,
+          availabilityState: 'temporarily_unavailable',
           cached: false,
           fetchedAt,
           error:
             data.error.code === 'cirrussearch-too-busy-error'
-              ? 'Wikimedia Commons search is temporarily busy. Try again in a moment.'
+              ? 'Wikimedia Commons search is temporarily busy. Openverse and local audio remain available.'
               : data.error.info || 'Wikimedia Commons search returned an API error.',
           rankingNote: 'MediaWiki search ranking',
           items: [],
         };
       }
+      this.lastState = 'available';
+      this.lastStateUntil = 0;
+
       const pages = data.query?.pages ? Object.values(data.query.pages) : [];
       pages.sort((a, b) => Number(a.index || 999) - Number(b.index || 999));
 
@@ -723,6 +823,7 @@ export class WikimediaCommonsAudioProvider {
         provider: 'wikimedia',
         providerLabel: this.name,
         available: true,
+        availabilityState: 'available',
         cached: false,
         fetchedAt,
         totalEstimate: items.length,
@@ -730,13 +831,16 @@ export class WikimediaCommonsAudioProvider {
         items,
       };
     } catch {
+      this.lastState = 'temporarily_unavailable';
+      this.lastStateUntil = Date.now() + 45 * 1000;
       return {
         provider: 'wikimedia',
         providerLabel: this.name,
         available: false,
+        availabilityState: 'temporarily_unavailable',
         cached: false,
         fetchedAt,
-        error: 'Could not reach Wikimedia Commons API right now.',
+        error: 'Could not reach Wikimedia Commons API right now. Openverse and local audio remain available.',
         rankingNote: 'MediaWiki search ranking',
         items: [],
       };
@@ -813,11 +917,17 @@ export class FreesoundAudioProvider {
     const hasKey = Boolean(this.getApiKey());
     const approved = this.isCommercialApproved();
     const enabled = hasKey && approved;
+    const availabilityState: ProviderAvailabilityState = enabled
+      ? 'available'
+      : hasKey && !approved
+        ? 'requires_authorization'
+        : 'disabled';
     return {
       id: 'freesound',
       name: this.name,
       enabled,
       configured: hasKey,
+      availabilityState,
       commercialPermitted: approved,
       directDownloadSupported: enabled && Boolean(this.getOAuthToken()),
       requiresAttributionByDefault: true,
@@ -907,6 +1017,7 @@ export class FreesoundAudioProvider {
         provider: 'freesound',
         providerLabel: this.name,
         available: false,
+        availabilityState: this.getStatus().availabilityState,
         cached: false,
         fetchedAt,
         error: this.getStatus().statusNote,
@@ -929,11 +1040,38 @@ export class FreesoundAudioProvider {
         },
         signal: AbortSignal.timeout(9000),
       });
+      if (response.status === 429) {
+        return {
+          provider: 'freesound',
+          providerLabel: this.name,
+          available: false,
+          availabilityState: 'rate_limited',
+          cached: false,
+          fetchedAt,
+          error: 'Freesound API rate limit reached temporarily.',
+          rankingNote: 'Freesound relevance ranking',
+          items: [],
+        };
+      }
+      if (response.status === 401 || response.status === 403) {
+        return {
+          provider: 'freesound',
+          providerLabel: this.name,
+          available: false,
+          availabilityState: 'requires_authorization',
+          cached: false,
+          fetchedAt,
+          error: 'Freesound API credentials were rejected.',
+          rankingNote: 'Freesound relevance ranking',
+          items: [],
+        };
+      }
       if (!response.ok) {
         return {
           provider: 'freesound',
           providerLabel: this.name,
           available: false,
+          availabilityState: 'temporarily_unavailable',
           cached: false,
           fetchedAt,
           error: `Freesound API returned HTTP ${response.status}.`,
@@ -950,6 +1088,7 @@ export class FreesoundAudioProvider {
         provider: 'freesound',
         providerLabel: this.name,
         available: true,
+        availabilityState: 'available',
         cached: false,
         fetchedAt,
         totalEstimate: typeof data.count === 'number' ? data.count : items.length,
@@ -961,6 +1100,7 @@ export class FreesoundAudioProvider {
         provider: 'freesound',
         providerLabel: this.name,
         available: false,
+        availabilityState: 'temporarily_unavailable',
         cached: false,
         fetchedAt,
         error: 'Could not reach Freesound API right now.',
@@ -1009,6 +1149,7 @@ export class UniversalAudioService {
   readonly searchRateLimiter: SlidingWindowRateLimiter;
   readonly acquireRateLimiter: SlidingWindowRateLimiter;
   private readonly musicDiscovery?: MusicDiscoveryService;
+  private readonly ffmpegExtractor?: FfmpegAudioExtractor;
   private readonly fetchImpl: FetchLike;
   private readonly cache = new Map<string, CacheItem<unknown>>();
   private readonly cacheTtlMs: number;
@@ -1018,6 +1159,7 @@ export class UniversalAudioService {
     wikimedia?: WikimediaCommonsAudioProvider;
     freesound?: FreesoundAudioProvider;
     musicDiscovery?: MusicDiscoveryService;
+    ffmpegExtractor?: FfmpegAudioExtractor;
     fetchImpl?: FetchLike;
     cacheTtlMs?: number;
   }) {
@@ -1026,6 +1168,7 @@ export class UniversalAudioService {
     this.wikimedia = options?.wikimedia ?? new WikimediaCommonsAudioProvider({ fetchImpl: this.fetchImpl });
     this.freesound = options?.freesound ?? new FreesoundAudioProvider({ fetchImpl: this.fetchImpl });
     this.musicDiscovery = options?.musicDiscovery;
+    this.ffmpegExtractor = options?.ffmpegExtractor;
     this.cacheTtlMs = options?.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.searchRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
     this.acquireRateLimiter = new SlidingWindowRateLimiter(10, 60_000);
@@ -1050,9 +1193,15 @@ export class UniversalAudioService {
   }
 
   getProviderStatuses(): UniversalProviderStatus[] {
-    const ytConfigured = Boolean(
-      (process.env.YOUTUBE_DATA_API_KEY || process.env.YOUTUBE_API_KEY || '').trim()
-    );
+    const ytStatus = this.musicDiscovery?.youtubeProvider.getStatus();
+    const ytConfigured = ytStatus
+      ? ytStatus.configured
+      : Boolean((process.env.YOUTUBE_DATA_API_KEY || '').trim());
+    const ytAvailabilityState: ProviderAvailabilityState = ytStatus
+      ? ytStatus.availabilityState
+      : ytConfigured
+        ? 'available'
+        : 'not_configured';
     return [
       this.openverse.getStatus(),
       this.wikimedia.getStatus(),
@@ -1060,17 +1209,38 @@ export class UniversalAudioService {
       {
         id: 'youtube-discovery',
         name: 'YouTube Data API v3',
-        enabled: ytConfigured,
+        enabled: ytConfigured && ytAvailabilityState === 'available',
         configured: ytConfigured,
+        availabilityState: ytAvailabilityState,
         commercialPermitted: false,
         directDownloadSupported: false,
         requiresAttributionByDefault: true,
-        statusNote: ytConfigured
-          ? 'Discovery & visible official IFrame preview only. Never downloaded, extracted, or saved as an audio asset.'
-          : 'Optional YouTube discovery (set YOUTUBE_DATA_API_KEY for live YouTube search). Strictly preview-only; never downloaded or extracted.',
+        statusNote: ytStatus
+          ? ytStatus.note
+          : ytConfigured
+            ? 'Discovery & visible official IFrame preview only. Never downloaded, extracted, or saved as an audio asset.'
+            : 'Optional YouTube discovery (set YOUTUBE_DATA_API_KEY for live YouTube search). Strictly preview-only; never downloaded or extracted.',
         docsUrl: 'https://developers.google.com/youtube/v3',
       },
     ];
+  }
+
+  getProviderHealthReport(): {
+    checkedAt: string;
+    overall: 'healthy' | 'degraded';
+    noKeyDiscoveryAvailable: boolean;
+    providers: UniversalProviderStatus[];
+  } {
+    const providers = this.getProviderStatuses();
+    const openverseOk = providers.find(p => p.id === 'openverse')?.availabilityState === 'available';
+    const wikimediaOk = providers.find(p => p.id === 'wikimedia')?.availabilityState === 'available';
+    const noKeyDiscoveryAvailable = openverseOk || wikimediaOk;
+    return {
+      checkedAt: new Date().toISOString(),
+      overall: noKeyDiscoveryAvailable ? 'healthy' : 'degraded',
+      noKeyDiscoveryAvailable,
+      providers,
+    };
   }
 
   async searchUniversal(params: {
@@ -1081,22 +1251,31 @@ export class UniversalAudioService {
     creator?: string;
     region?: string;
     limit?: number;
+    page?: number;
   }): Promise<UniversalSearchResponse> {
     const query = sanitizeMusicQuery(params.query);
     const limit = Math.max(1, Math.min(15, Number(params.limit) || 10));
+    const page = Math.max(1, Math.min(20, Math.floor(Number(params.page) || 1)));
     const category = params.category || 'all';
     const licence = params.licence || 'all';
     const creator = sanitizeMusicQuery(params.creator || '');
     const region = (params.region || 'NG').toUpperCase();
     const fetchedAt = new Date().toISOString();
+    const directSearchUrl = buildYouTubeDirectSearchUrl(query);
 
     if (!query) {
+      const ytStatus = this.musicDiscovery?.youtubeProvider.getStatus();
       return {
         query: '',
         fetchedAt,
         providers: this.getProviderStatuses(),
         buckets: [],
-        youtubeDiscovery: { available: false, entries: [] },
+        youtubeDiscovery: {
+          available: false,
+          availabilityState: ytStatus?.availabilityState ?? 'not_configured',
+          directSearchUrl,
+          entries: [],
+        },
       };
     }
 
@@ -1106,11 +1285,12 @@ export class UniversalAudioService {
         : ['openverse', 'wikimedia', 'youtube-discovery']
     );
 
-    const cacheKey = `search:${query.toLowerCase()}:${Array.from(requested).sort().join(',')}:${category}:${licence}:${creator.toLowerCase()}:${region}:${limit}`;
+    const cacheKey = `search:${query.toLowerCase()}:${Array.from(requested).sort().join(',')}:${category}:${licence}:${creator.toLowerCase()}:${region}:${limit}:p${page}`;
     const cached = this.getCached<UniversalSearchResponse>(cacheKey);
     if (cached) {
       return {
         ...cached,
+        providers: this.getProviderStatuses(),
         buckets: cached.buckets.map(b => ({ ...b, cached: true })),
       };
     }
@@ -1118,22 +1298,24 @@ export class UniversalAudioService {
     const tasks: Array<Promise<UniversalProviderSearchBucket>> = [];
 
     if (requested.has('openverse')) {
-      tasks.push(this.openverse.search({ query, creator, licence, category, limit }));
+      tasks.push(this.openverse.search({ query, creator, licence, category, limit, page }));
     }
-    if (requested.has('wikimedia')) {
+    if (requested.has('wikimedia') && page === 1) {
       tasks.push(this.wikimedia.search({ query, creator, licence, category, limit }));
     }
-    if (requested.has('freesound')) {
+    if (requested.has('freesound') && page === 1) {
       tasks.push(this.freesound.search({ query, limit }));
     }
 
     const ytPromise: Promise<UniversalSearchResponse['youtubeDiscovery']> =
-      requested.has('youtube-discovery') && this.musicDiscovery
+      requested.has('youtube-discovery') && page === 1 && this.musicDiscovery
         ? this.musicDiscovery
             .searchYouTube({ query, region, limit: Math.min(8, limit) })
             .then(res => ({
               available: res.available,
+              availabilityState: res.availabilityState,
               unavailableReason: res.unavailableReason,
+              directSearchUrl: res.directSearchUrl,
               entries: res.tracks
                 .filter(t => Boolean(t.youtubeVideoId))
                 .map<YouTubeDiscoveryEntry>((t, idx) => ({
@@ -1157,14 +1339,18 @@ export class UniversalAudioService {
             }))
             .catch(() => ({
               available: false,
-              unavailableReason: 'YouTube Data API v3 discovery is currently unavailable.',
+              availabilityState: 'temporarily_unavailable' as const,
+              unavailableReason: 'YouTube Data API v3 discovery is temporarily unavailable. Use "Search directly on YouTube" or browse Openverse and Wikimedia Commons.',
+              directSearchUrl,
               entries: [],
             }))
         : Promise.resolve({
             available: false,
-            unavailableReason: requested.has('youtube-discovery')
-              ? 'YouTube Data API v3 key is not configured.'
+            availabilityState: this.musicDiscovery?.youtubeProvider.getAvailabilityState() ?? 'not_configured',
+            unavailableReason: requested.has('youtube-discovery') && page === 1
+              ? 'YouTube Data API is not configured on this server. Use "Search directly on YouTube", paste a YouTube video link to preview it visibly, or search Openverse and Wikimedia Commons.'
               : undefined,
+            directSearchUrl,
             entries: [],
           });
 
@@ -1327,6 +1513,15 @@ export class UniversalAudioService {
     sha256: string;
     licence: ReturnType<typeof buildAudioLicenceFromPolicy>;
     licenceCode: LicenceCode;
+    transformed: boolean;
+    originalFormat: string;
+    outputFormat: string;
+    durationSec: number;
+    sampleRate?: number;
+    channels?: number;
+    normalized: boolean;
+    trimmed: boolean;
+    transformNote?: string;
   }> {
     if (!payload.confirmedByUser || !payload.confirmedSourceVerified) {
       const err = new Error('Explicit user rights confirmation and source verification are required before acquiring audio.') as Error & {
@@ -1467,9 +1662,48 @@ export class UniversalAudioService {
       extraHeaders
     );
 
-    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    const formatInfo = inferFormatFromMimeOrUrl(contentType, candidate.downloadUrl);
-    const fileName = sanitizeSafeFileName(candidate.title, formatInfo.format);
+    const originalFormatInfo = inferFormatFromMimeOrUrl(contentType, candidate.downloadUrl);
+    let finalBuffer = buffer;
+    let finalMimeType = originalFormatInfo.mimeType;
+    let finalFormat = originalFormatInfo.format;
+    let finalDurationSec = candidate.durationSec || 0;
+    let finalSampleRate: number | undefined;
+    let finalChannels: number | undefined;
+    let transformed = false;
+    let normalized = false;
+    let trimmed = false;
+    let transformNote: string | undefined;
+
+    const shouldTransform = payload.transformForWrap !== false && Boolean(this.ffmpegExtractor);
+    if (shouldTransform && this.ffmpegExtractor) {
+      const targetFormat: ExtractAudioFormat =
+        payload.targetFormat === 'wav' || payload.targetFormat === 'm4a' ? payload.targetFormat : 'mp3';
+      try {
+        const result = await this.ffmpegExtractor.transformAudioForWrap({
+          buffer,
+          fileName: sanitizeSafeFileName(candidate.title, originalFormatInfo.format),
+          mimeType: originalFormatInfo.mimeType,
+          targetFormat,
+          normalizeLoudness: payload.normalizeLoudness !== false,
+          trimDurationSec: payload.trimDurationSec,
+        });
+        finalBuffer = result.buffer;
+        finalMimeType = result.mimeType;
+        finalFormat = result.fileExtension.toUpperCase();
+        finalDurationSec = result.durationSec || finalDurationSec;
+        finalSampleRate = result.sampleRate;
+        finalChannels = result.channels;
+        transformed = true;
+        normalized = result.normalized;
+        trimmed = result.trimmed;
+        transformNote = `${originalFormatInfo.format} → ${finalFormat} · 44.1 kHz Stereo${normalized ? ' · Normalized (-16 LUFS)' : ''}${trimmed ? ` · Trimmed to ${Math.round(finalDurationSec)}s` : ''}`;
+      } catch {
+        transformNote = 'Kept verified original audio format (automatic FFmpeg conversion unavailable for this file).';
+      }
+    }
+
+    const sha256 = crypto.createHash('sha256').update(finalBuffer).digest('hex');
+    const fileName = sanitizeSafeFileName(candidate.title, finalFormat);
     const licence = buildAudioLicenceFromPolicy({
       provider: candidate.provider,
       providerLabel: candidate.providerLabel,
@@ -1480,17 +1714,29 @@ export class UniversalAudioService {
     });
 
     return {
-      buffer,
+      buffer: finalBuffer,
       candidate: {
         ...candidate,
+        durationSec: finalDurationSec,
+        format: finalFormat,
+        mimeType: finalMimeType,
         licenceDecision: decision,
         detailedRights: decision.detailedRights,
       },
       fileName,
-      mimeType: formatInfo.mimeType,
+      mimeType: finalMimeType,
       sha256,
       licence,
       licenceCode: decision.licenceCode,
+      transformed,
+      originalFormat: originalFormatInfo.format,
+      outputFormat: finalFormat,
+      durationSec: finalDurationSec,
+      sampleRate: finalSampleRate,
+      channels: finalChannels,
+      normalized,
+      trimmed,
+      transformNote,
     };
   }
 }

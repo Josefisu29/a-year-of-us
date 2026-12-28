@@ -5,6 +5,7 @@ import type {
   DiscoveryProviderStatus,
   MusicChart,
   MusicTrack,
+  ProviderAvailabilityState,
   SupportedMusicRegion,
 } from '../src/types/soundStudio.ts';
 
@@ -56,6 +57,16 @@ export function isValidYouTubeVideoId(value: unknown): value is string {
   return typeof value === 'string' && YOUTUBE_VIDEO_ID_RE.test(value.trim());
 }
 
+export function buildYouTubeDirectSearchUrl(query: string): string {
+  const clean = sanitizeMusicQuery(query);
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(clean)}`;
+}
+
+function scrubSecretValue(message: string, secret: string): string {
+  if (!secret || !message) return message;
+  return message.split(secret).join('[REDACTED]');
+}
+
 export function parseIso8601Duration(iso: string | undefined): number {
   if (!iso || typeof iso !== 'string') return 0;
   const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i.exec(iso.trim());
@@ -99,11 +110,13 @@ export interface MusicDiscoveryProvider {
   searchTracks?(query: string, regionCode: string, limit: number): Promise<{
     tracks: MusicTrack[];
     available: boolean;
+    availabilityState?: ProviderAvailabilityState;
     unavailableReason?: string;
   }>;
   getVideoDetails?(videoId: string): Promise<{
     track: MusicTrack | null;
     available: boolean;
+    availabilityState?: ProviderAvailabilityState;
     unavailableReason?: string;
   }>;
 }
@@ -155,9 +168,12 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
   private readonly getApiKey: () => string;
   private readonly fetchImpl: FetchLike;
   private quotaExhaustedUntil = 0;
+  private lastErrorState: ProviderAvailabilityState | null = null;
+  private lastErrorNote = '';
+  private lastErrorUntil = 0;
 
   constructor(options?: { apiKey?: string; fetchImpl?: FetchLike }) {
-    this.getApiKey = () => (options?.apiKey ?? process.env.YOUTUBE_DATA_API_KEY ?? process.env.YOUTUBE_API_KEY ?? '').trim();
+    this.getApiKey = () => (options?.apiKey ?? process.env.YOUTUBE_DATA_API_KEY ?? '').trim();
     this.fetchImpl = options?.fetchImpl ?? fetch;
   }
 
@@ -165,28 +181,58 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
     return this.getApiKey().length > 0;
   }
 
+  getAvailabilityState(now = Date.now()): ProviderAvailabilityState {
+    if (!this.isConfigured()) return 'not_configured';
+    if (now < this.quotaExhaustedUntil) return 'rate_limited';
+    if (this.lastErrorState && now < this.lastErrorUntil) return this.lastErrorState;
+    return 'available';
+  }
+
+  private recordErrorState(state: ProviderAvailabilityState, note: string, ttlMs: number): void {
+    this.lastErrorState = state;
+    this.lastErrorNote = note;
+    this.lastErrorUntil = Date.now() + ttlMs;
+  }
+
+  private clearErrorState(): void {
+    this.lastErrorState = null;
+    this.lastErrorNote = '';
+    this.lastErrorUntil = 0;
+  }
+
   getStatus(): DiscoveryProviderStatus {
     const configured = this.isConfigured();
-    const quotaLimited = Date.now() < this.quotaExhaustedUntil;
+    const availabilityState = this.getAvailabilityState();
+    const quotaLimited = availabilityState === 'rate_limited';
+    let note = 'Connected via official YouTube Data API v3 (embeddable videos only, category 10 Music).';
+    if (availabilityState === 'not_configured') {
+      note = 'YouTube Data API v3 is optional and not configured on this server. Openverse, Wikimedia Commons, local libraries, direct YouTube search, and pasted YouTube URL playback all work without it.';
+    } else if (availabilityState === 'rate_limited') {
+      note = 'YouTube Data API quota limit was recently reached. Other providers remain available until quota resets.';
+    } else if (availabilityState === 'requires_authorization') {
+      note = this.lastErrorNote || 'Configured YOUTUBE_DATA_API_KEY was rejected by Google. Verify the key and API restrictions in Google Cloud Console.';
+    } else if (availabilityState === 'disabled') {
+      note = this.lastErrorNote || 'YouTube Data API v3 is disabled for the configured Google Cloud project. Enable it in Google Cloud Console.';
+    } else if (availabilityState === 'temporarily_unavailable') {
+      note = this.lastErrorNote || 'Unable to reach YouTube Data API v3 right now. Other providers continue working.';
+    }
     return {
       id: this.id,
       name: this.name,
       kind: this.kind,
       configured,
-      available: configured && !quotaLimited,
+      available: availabilityState === 'available',
+      availabilityState,
       attributionLabel: this.attributionLabel,
       quotaLimited,
-      note: !configured
-        ? 'YouTube Data API v3 is not configured on this server. Set YOUTUBE_DATA_API_KEY in the server environment to enable official YouTube search and Most Popular Music Videos charts.'
-        : quotaLimited
-          ? 'YouTube Data API daily quota was recently reached. Please try again later.'
-          : 'Connected via official YouTube Data API v3 (embeddable videos only, category 10 Music).',
+      note,
     };
   }
 
   private async requestJson(endpoint: 'videos' | 'search', params: URLSearchParams): Promise<{
     ok: boolean;
     status: number;
+    availabilityState: ProviderAvailabilityState;
     data?: Record<string, unknown>;
     errorReason?: string;
     quotaExceeded?: boolean;
@@ -196,51 +242,120 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       return {
         ok: false,
         status: 503,
-        errorReason: 'YouTube Data API v3 key (YOUTUBE_DATA_API_KEY) is not configured on the server.',
+        availabilityState: 'not_configured',
+        errorReason: 'YouTube Data API is not configured on this server. Use "Search directly on YouTube", paste a YouTube video URL to preview it visibly, or search Openverse and Wikimedia Commons.',
       };
     }
     if (Date.now() < this.quotaExhaustedUntil) {
       return {
         ok: false,
         status: 429,
+        availabilityState: 'rate_limited',
         quotaExceeded: true,
-        errorReason: 'YouTube Data API quota limit reached. Using cached or alternative providers until quota resets.',
+        errorReason: 'YouTube Data API quota limit reached. Openverse, Wikimedia Commons, and your local library remain available until quota resets.',
       };
     }
 
-    params.set('key', apiKey);
+    // Pass API key strictly via header — never in query string, logs, or responses.
     const url = `https://www.googleapis.com/youtube/v3/${endpoint}?${params.toString()}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
     try {
       const response = await this.fetchImpl(url, {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         signal: controller.signal,
       });
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) {
-        const errObj = data.error as { message?: string; errors?: Array<{ reason?: string }> } | undefined;
-        const reason = errObj?.errors?.[0]?.reason || '';
-        const isQuota = response.status === 429 || reason === 'quotaExceeded' || reason === 'dailyLimitExceeded';
+        const errObj = data.error as {
+          message?: string;
+          status?: string;
+          errors?: Array<{ reason?: string; message?: string }>;
+        } | undefined;
+        const reason = String(errObj?.errors?.[0]?.reason || '').toLowerCase();
+        const rawMsg = scrubSecretValue(String(errObj?.message || ''), apiKey).toLowerCase();
+
+        const isQuota =
+          response.status === 429 ||
+          reason === 'quotaexceeded' ||
+          reason === 'dailylimitexceeded' ||
+          reason === 'ratelimitexceeded' ||
+          rawMsg.includes('quota');
+
+        const isDisabled =
+          reason === 'accessnotconfigured' ||
+          reason === 'servicedisabled' ||
+          rawMsg.includes('has not been used in project') ||
+          rawMsg.includes('is disabled');
+
+        const isInvalidCreds =
+          response.status === 401 ||
+          reason === 'keyinvalid' ||
+          reason === 'badrequest' && rawMsg.includes('api key') ||
+          reason === 'forbidden' && rawMsg.includes('api key') ||
+          rawMsg.includes('api key not valid') ||
+          rawMsg.includes('api_key_invalid') ||
+          rawMsg.includes('requests from this referer') ||
+          rawMsg.includes('ip address restriction');
+
         if (isQuota) {
           this.quotaExhaustedUntil = Date.now() + 15 * 60 * 1000;
+          const note = 'YouTube Data API daily quota limit has been exceeded. Openverse, Wikimedia Commons, and your local library continue working.';
+          this.recordErrorState('rate_limited', note, 15 * 60 * 1000);
+          return {
+            ok: false,
+            status: 429,
+            availabilityState: 'rate_limited',
+            quotaExceeded: true,
+            errorReason: note,
+          };
         }
+
+        if (isDisabled) {
+          const note = 'YouTube Data API v3 is disabled in the configured Google Cloud project. Enable it in Google Cloud Console; other providers continue working.';
+          this.recordErrorState('disabled', note, 5 * 60 * 1000);
+          return {
+            ok: false,
+            status: 503,
+            availabilityState: 'disabled',
+            errorReason: note,
+          };
+        }
+
+        if (isInvalidCreds) {
+          const note = 'YouTube Data API credentials were rejected. Check YOUTUBE_DATA_API_KEY and its API restrictions; Openverse and Wikimedia Commons continue working.';
+          this.recordErrorState('requires_authorization', note, 5 * 60 * 1000);
+          return {
+            ok: false,
+            status: response.status === 401 ? 401 : 403,
+            availabilityState: 'requires_authorization',
+            errorReason: note,
+          };
+        }
+
+        const note = `YouTube Data API responded with status ${response.status}. Other providers continue working.`;
+        this.recordErrorState('temporarily_unavailable', note, 60 * 1000);
         return {
           ok: false,
           status: response.status,
-          quotaExceeded: isQuota,
-          errorReason: isQuota
-            ? 'YouTube Data API quota limit has been exceeded.'
-            : `YouTube Data API responded with status ${response.status}.`,
+          availabilityState: 'temporarily_unavailable',
+          errorReason: note,
         };
       }
-      return { ok: true, status: response.status, data };
+      this.clearErrorState();
+      return { ok: true, status: response.status, availabilityState: 'available', data };
     } catch {
+      const note = 'Unable to reach YouTube Data API v3 right now (network issue or timeout). Openverse, Wikimedia Commons, and local audio remain available.';
+      this.recordErrorState('temporarily_unavailable', note, 60 * 1000);
       return {
         ok: false,
         status: 502,
-        errorReason: 'Unable to reach YouTube Data API v3 from this server.',
+        availabilityState: 'temporarily_unavailable',
+        errorReason: note,
       };
     } finally {
       clearTimeout(timer);
@@ -367,15 +482,23 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
   async searchTracks(query: string, regionCode: string, limit = 12): Promise<{
     tracks: MusicTrack[];
     available: boolean;
+    availabilityState: ProviderAvailabilityState;
     unavailableReason?: string;
   }> {
     const cleanQuery = sanitizeMusicQuery(query);
-    if (!cleanQuery) return { tracks: [], available: true };
+    if (!cleanQuery) {
+      return {
+        tracks: [],
+        available: this.isConfigured(),
+        availabilityState: this.getAvailabilityState(),
+      };
+    }
     if (!this.isConfigured()) {
       return {
         tracks: [],
         available: false,
-        unavailableReason: 'YouTube search requires YOUTUBE_DATA_API_KEY configured on the server.',
+        availabilityState: 'not_configured',
+        unavailableReason: 'YouTube Data API is not configured on this server. Use "Search directly on YouTube", paste a YouTube video link to preview visibly, or browse Openverse and Wikimedia Commons.',
       };
     }
 
@@ -394,6 +517,7 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       return {
         tracks: [],
         available: false,
+        availabilityState: res.availabilityState,
         unavailableReason: res.errorReason || 'YouTube search failed.',
       };
     }
@@ -403,22 +527,29 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
       .map(item => this.mapVideoItem(item, normalizeRegionCode(regionCode)))
       .filter((t): t is MusicTrack => Boolean(t));
 
-    return { tracks, available: true };
+    return { tracks, available: true, availabilityState: 'available' };
   }
 
   async getVideoDetails(videoId: string): Promise<{
     track: MusicTrack | null;
     available: boolean;
+    availabilityState: ProviderAvailabilityState;
     unavailableReason?: string;
   }> {
     if (!isValidYouTubeVideoId(videoId)) {
-      return { track: null, available: false, unavailableReason: 'Invalid YouTube video ID.' };
+      return {
+        track: null,
+        available: false,
+        availabilityState: this.getAvailabilityState(),
+        unavailableReason: 'Invalid YouTube video ID.',
+      };
     }
     if (!this.isConfigured()) {
       return {
         track: null,
         available: false,
-        unavailableReason: 'YOUTUBE_DATA_API_KEY is not configured on the server.',
+        availabilityState: 'not_configured',
+        unavailableReason: 'Playing via official YouTube embed. Extended title and channel metadata requires YOUTUBE_DATA_API_KEY on the server.',
       };
     }
     const params = new URLSearchParams({
@@ -427,13 +558,19 @@ export class YouTubeDataApiProvider implements MusicDiscoveryProvider {
     });
     const res = await this.requestJson('videos', params);
     if (!res.ok || !res.data) {
-      return { track: null, available: false, unavailableReason: res.errorReason };
+      return {
+        track: null,
+        available: false,
+        availabilityState: res.availabilityState,
+        unavailableReason: res.errorReason,
+      };
     }
     const items = Array.isArray(res.data.items) ? (res.data.items as Record<string, unknown>[]) : [];
     const mapped = items[0] ? this.mapVideoItem(items[0], 'NG') : null;
     return {
       track: mapped,
       available: true,
+      availabilityState: 'available',
       unavailableReason: mapped ? undefined : 'Video not found or embedding is restricted by the owner.',
     };
   }
@@ -446,6 +583,7 @@ export class AppleRssChartProvider implements MusicDiscoveryProvider {
   readonly attributionLabel = 'Apple Music Most-Played Songs (Public RSS Feed)';
 
   private readonly fetchImpl: FetchLike;
+  private unavailableUntil = 0;
 
   constructor(options?: { fetchImpl?: FetchLike }) {
     this.fetchImpl = options?.fetchImpl ?? fetch;
@@ -456,14 +594,18 @@ export class AppleRssChartProvider implements MusicDiscoveryProvider {
   }
 
   getStatus(): DiscoveryProviderStatus {
+    const tempDown = Date.now() < this.unavailableUntil;
     return {
       id: this.id,
       name: this.name,
       kind: this.kind,
       configured: true,
-      available: true,
+      available: !tempDown,
+      availabilityState: tempDown ? 'temporarily_unavailable' : 'available',
       attributionLabel: this.attributionLabel,
-      note: 'Public territory music charts from Apple Marketing Tools RSS (no API key required; discovery metadata only, not licensed for export).',
+      note: tempDown
+        ? 'Public chart RSS feed was temporarily unreachable. Other providers continue working.'
+        : 'Public territory music charts from Apple Marketing Tools RSS (no API key required; discovery metadata only, not licensed for export).',
     };
   }
 
@@ -482,6 +624,7 @@ export class AppleRssChartProvider implements MusicDiscoveryProvider {
         signal: controller.signal,
       });
       if (!response.ok) {
+        this.unavailableUntil = Date.now() + 60 * 1000;
         return {
           id: `${this.id}-${region.code}`,
           providerId: this.id,
@@ -544,6 +687,7 @@ export class AppleRssChartProvider implements MusicDiscoveryProvider {
         };
       });
 
+      this.unavailableUntil = 0;
       return {
         id: `${this.id}-${region.code}`,
         providerId: this.id,
@@ -558,6 +702,7 @@ export class AppleRssChartProvider implements MusicDiscoveryProvider {
         tracks,
       };
     } catch {
+      this.unavailableUntil = Date.now() + 60 * 1000;
       return {
         id: `${this.id}-${region.code}`,
         providerId: this.id,
@@ -793,21 +938,26 @@ export class MusicDiscoveryService {
     query: string;
     regionCode: string;
     available: boolean;
+    availabilityState: ProviderAvailabilityState;
     cached: boolean;
     unavailableReason?: string;
+    directSearchUrl: string;
     tracks: MusicTrack[];
     attributionLabel: string;
   }> {
     const query = sanitizeMusicQuery(options.query);
     const regionCode = normalizeRegionCode(options.region, 'NG');
     const limit = Math.min(20, Math.max(1, Number(options.limit) || 12));
+    const directSearchUrl = buildYouTubeDirectSearchUrl(query);
 
     if (!query) {
       return {
         query: '',
         regionCode,
         available: this.youtubeProvider.isConfigured(),
+        availabilityState: this.youtubeProvider.getAvailabilityState(),
         cached: false,
+        directSearchUrl,
         tracks: [],
         attributionLabel: this.youtubeProvider.attributionLabel,
       };
@@ -820,7 +970,9 @@ export class MusicDiscoveryService {
         query,
         regionCode,
         available: true,
+        availabilityState: 'available',
         cached: true,
+        directSearchUrl,
         tracks: hit,
         attributionLabel: 'YouTube Data API v3 · Embeddable Music Videos',
       };
@@ -835,8 +987,10 @@ export class MusicDiscoveryService {
       query,
       regionCode,
       available: result.available,
+      availabilityState: result.availabilityState,
       cached: false,
       unavailableReason: result.unavailableReason,
+      directSearchUrl,
       tracks: result.tracks,
       attributionLabel: 'YouTube Data API v3 · Embeddable Music Videos',
     };
@@ -845,6 +999,7 @@ export class MusicDiscoveryService {
   async getYouTubeVideo(videoId: string): Promise<{
     videoId: string;
     available: boolean;
+    availabilityState: ProviderAvailabilityState;
     cached: boolean;
     unavailableReason?: string;
     track: MusicTrack | null;
@@ -853,6 +1008,7 @@ export class MusicDiscoveryService {
       return {
         videoId: String(videoId || ''),
         available: false,
+        availabilityState: this.youtubeProvider.getAvailabilityState(),
         cached: false,
         unavailableReason: 'Invalid YouTube video ID format.',
         track: null,
@@ -861,7 +1017,7 @@ export class MusicDiscoveryService {
     const cacheKey = `yt-video:${videoId}`;
     const hit = this.getCached<MusicTrack>(cacheKey);
     if (hit) {
-      return { videoId, available: true, cached: true, track: hit };
+      return { videoId, available: true, availabilityState: 'available', cached: true, track: hit };
     }
     const res = await this.youtubeProvider.getVideoDetails(videoId);
     if (res.available && res.track) {
@@ -870,6 +1026,7 @@ export class MusicDiscoveryService {
     return {
       videoId,
       available: res.available,
+      availabilityState: res.availabilityState,
       cached: false,
       unavailableReason: res.unavailableReason,
       track: res.track,

@@ -30,6 +30,7 @@ export async function searchUniversalAudio(params: {
   creator?: string;
   region?: string;
   limit?: number;
+  page?: number;
 }): Promise<UniversalSearchResponse> {
   const url = new URL('/api/audio/universal/search', window.location.origin);
   url.searchParams.set('q', params.query);
@@ -50,6 +51,9 @@ export async function searchUniversalAudio(params: {
   }
   if (params.limit) {
     url.searchParams.set('limit', String(params.limit));
+  }
+  if (params.page && params.page > 1) {
+    url.searchParams.set('page', String(params.page));
   }
 
   const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
@@ -87,12 +91,27 @@ export async function computeBlobSha256(blob: Blob): Promise<string> {
   return `size-${blob.size}-${Date.now()}`;
 }
 
+export interface AudioTransformMeta {
+  transformed: boolean;
+  originalFormat: string;
+  outputFormat: string;
+  durationSec?: number;
+  sampleRate?: number;
+  channels?: number;
+  normalized: boolean;
+  trimmed: boolean;
+  transformNote?: string;
+}
+
+export type AcquireStage = 'verifying' | 'downloading' | 'transforming' | 'saving';
+
 export type AcquireResult =
   | {
       status: 'acquired';
       asset: AudioAsset;
       auditRecord: RightsAuditRecord;
       duplicateOf?: AudioAsset;
+      transformMeta?: AudioTransformMeta;
     }
   | {
       status: 'manual-download';
@@ -115,13 +134,88 @@ function safeDecodeHeader(val: string | null, fallback = ''): string {
   }
 }
 
+export async function transformLocalAudioForWrap(
+  file: File | Blob,
+  fileName: string,
+  options: {
+    targetFormat: 'mp3' | 'wav' | 'm4a';
+    normalizeLoudness?: boolean;
+    trimDurationSec?: number;
+  }
+): Promise<{
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  durationSec: number;
+  sampleRate: number;
+  channels: number;
+  originalFormat: string;
+  outputFormat: string;
+  normalized: boolean;
+  trimmed: boolean;
+  transformNote: string;
+}> {
+  const bytes = await file.arrayBuffer();
+  const res = await fetch('/api/audio/transform-for-wrap', {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-Audio-Name': encodeURIComponent(fileName),
+      'X-Audio-Mime': file.type || 'application/octet-stream',
+      'X-Output-Format': options.targetFormat,
+      'X-Normalize-Loudness': options.normalizeLoudness === false ? 'false' : 'true',
+      'X-Trim-Duration-Sec': String(options.trimDurationSec && options.trimDurationSec > 0 ? options.trimDurationSec : 0),
+    },
+    body: bytes,
+  });
+
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || `Audio conversion failed (HTTP ${res.status}).`);
+  }
+
+  const blob = await res.blob();
+  const outName = sanitizeAudioFileName(
+    safeDecodeHeader(res.headers.get('X-Audio-Filename'), `${fileName.replace(/\.[^.]+$/, '')}-wrapped.${options.targetFormat}`)
+  );
+  const mimeType = res.headers.get('Content-Type') || (options.targetFormat === 'wav' ? 'audio/wav' : options.targetFormat === 'm4a' ? 'audio/mp4' : 'audio/mpeg');
+  const originalFormat = res.headers.get('X-Audio-Original-Format') || 'AUDIO';
+  const outputFormat = res.headers.get('X-Audio-Output-Format') || options.targetFormat.toUpperCase();
+  const durationSec = Number(res.headers.get('X-Audio-Duration') || 0);
+  const sampleRate = Number(res.headers.get('X-Audio-Sample-Rate') || 44100);
+  const channels = Number(res.headers.get('X-Audio-Channels') || 2);
+  const normalized = res.headers.get('X-Audio-Normalized') === 'true';
+  const trimmed = res.headers.get('X-Audio-Trimmed') === 'true';
+
+  const parts = [`${originalFormat} → ${outputFormat}`, `${(sampleRate / 1000).toFixed(1)} kHz Stereo`];
+  if (normalized) parts.push('Normalized (-16 LUFS)');
+  if (trimmed && durationSec > 0) parts.push(`Trimmed ${Math.round(durationSec)}s`);
+
+  return {
+    blob,
+    fileName: outName,
+    mimeType,
+    durationSec,
+    sampleRate,
+    channels,
+    originalFormat,
+    outputFormat,
+    normalized,
+    trimmed,
+    transformNote: parts.join(' · '),
+  };
+}
+
 export async function acquireUniversalAudioAsset(params: {
   candidate: UniversalAudioCandidate;
   confirmation: AcquisitionConfirmationPayload;
   existingAssets: AudioAsset[];
+  onStage?: (stage: AcquireStage) => void;
 }): Promise<AcquireResult> {
-  const { candidate, confirmation, existingAssets } = params;
+  const { candidate, confirmation, existingAssets, onStage } = params;
   const now = new Date().toISOString();
+
+  onStage?.('verifying');
 
   // Check duplicate by provider + providerItemId before network download
   const existingByProvider = existingAssets.find(
@@ -148,11 +242,22 @@ export async function acquireUniversalAudioAsset(params: {
     return { status: 'acquired', asset: existingByProvider, auditRecord, duplicateOf: existingByProvider };
   }
 
-  const response = await fetch('/api/audio/universal/acquire', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(confirmation),
-  });
+  onStage?.('downloading');
+  const stageTimer =
+    confirmation.transformForWrap !== false && typeof window !== 'undefined'
+      ? window.setTimeout(() => onStage?.('transforming'), 950)
+      : undefined;
+
+  let response: Response;
+  try {
+    response = await fetch('/api/audio/universal/acquire', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(confirmation),
+    });
+  } finally {
+    if (stageTimer !== undefined) window.clearTimeout(stageTimer);
+  }
 
   if (!response.ok) {
     const errBody = (await response.json().catch(() => ({}))) as {
@@ -188,9 +293,43 @@ export async function acquireUniversalAudioAsset(params: {
     return { status: 'blocked', message, auditRecord };
   }
 
+  onStage?.('saving');
   const blob = await response.blob();
+  const transformed = response.headers.get('X-Audio-Transformed') === 'true';
+  const originalFormat = response.headers.get('X-Audio-Original-Format') || candidate.format || 'AUDIO';
+  const outputFormat = response.headers.get('X-Audio-Output-Format') || candidate.format || 'AUDIO';
+  const headerDuration = Number(response.headers.get('X-Audio-Duration') || 0);
+  const headerSampleRate = Number(response.headers.get('X-Audio-Sample-Rate') || 0);
+  const headerChannels = Number(response.headers.get('X-Audio-Channels') || 0);
+  const normalized = response.headers.get('X-Audio-Normalized') === 'true';
+  const trimmed = response.headers.get('X-Audio-Trimmed') === 'true';
+  const decodedTransformNote = safeDecodeHeader(response.headers.get('X-Audio-Transform-Note'), '');
+
+  const transformMeta: AudioTransformMeta = {
+    transformed,
+    originalFormat,
+    outputFormat,
+    durationSec: headerDuration > 0 ? headerDuration : undefined,
+    sampleRate: headerSampleRate > 0 ? headerSampleRate : undefined,
+    channels: headerChannels > 0 ? headerChannels : undefined,
+    normalized,
+    trimmed,
+    transformNote:
+      decodedTransformNote ||
+      (transformed
+        ? [
+            `${originalFormat} → ${outputFormat}`,
+            headerSampleRate ? `${(headerSampleRate / 1000).toFixed(1)} kHz Stereo` : '44.1 kHz Stereo',
+            normalized ? 'Normalized (-16 LUFS)' : '',
+            trimmed && headerDuration > 0 ? `Trimmed ${Math.round(headerDuration)}s` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : undefined),
+  };
+
   const fileName = sanitizeAudioFileName(
-    safeDecodeHeader(response.headers.get('X-Audio-Filename'), `${candidate.title}.${candidate.format.toLowerCase()}`)
+    safeDecodeHeader(response.headers.get('X-Audio-Filename'), `${candidate.title}.${outputFormat.toLowerCase()}`)
   );
   const mimeType = response.headers.get('Content-Type') || candidate.mimeType || 'audio/mpeg';
   const file = new File([blob], fileName, { type: mimeType });
@@ -240,7 +379,7 @@ export async function acquireUniversalAudioAsset(params: {
       reason: `Duplicate file detected (matches "${duplicateByHash.title}"). Reusing existing local asset.`,
       fileSha256: serverSha,
     };
-    return { status: 'acquired', asset: duplicateByHash, auditRecord, duplicateOf: duplicateByHash };
+    return { status: 'acquired', asset: duplicateByHash, auditRecord, duplicateOf: duplicateByHash, transformMeta };
   }
 
   const meta = await extractAudioMetadata(blob);
@@ -287,12 +426,14 @@ export async function acquireUniversalAudioAsset(params: {
     fileName,
     mimeType: validation.mimeType,
     sizeBytes: blob.size,
-    durationSec: meta.durationSec || candidate.durationSec || 0,
-    sampleRate: meta.sampleRate,
-    channels: meta.channels,
+    durationSec: headerDuration || meta.durationSec || candidate.durationSec || 0,
+    sampleRate: headerSampleRate || meta.sampleRate,
+    channels: headerChannels || meta.channels,
     createdAt: now,
     source: 'acquired-open-licence',
-    originLabel: `${candidate.providerLabel} · ${decision.licenceCode}`,
+    originLabel: transformed
+      ? `${candidate.providerLabel} · ${decision.licenceCode} · Wrapped ${outputFormat}`
+      : `${candidate.providerLabel} · ${decision.licenceCode}`,
     commercialAuthorised: decision.commercialUsePermitted,
     privateLocalOnly: true,
     userRightsConfirmed: true,
@@ -318,7 +459,9 @@ export async function acquireUniversalAudioAsset(params: {
       manualShareAlikeReviewed: confirmation.confirmedShareAlikeReviewed,
       nonCommercialPersonalOnly: confirmation.confirmedNonCommercialOnly,
     },
-    notes: decision.detailedRights.attributionText,
+    notes: transformMeta.transformNote
+      ? `${decision.detailedRights.attributionText || ''}${decision.detailedRights.attributionText ? ' | ' : ''}Wrapped-ready: ${transformMeta.transformNote}`
+      : decision.detailedRights.attributionText,
   };
 
   const auditRecord: RightsAuditRecord = {
@@ -338,7 +481,7 @@ export async function acquireUniversalAudioAsset(params: {
     fileSha256: serverSha,
   };
 
-  return { status: 'acquired', asset, auditRecord };
+  return { status: 'acquired', asset, auditRecord, transformMeta };
 }
 
 function trackMatchesQuery(haystack: string, query: string): boolean {
@@ -558,6 +701,7 @@ export function buildLocalSearchBuckets(params: {
         provider: 'local-catalogue',
         providerLabel: 'A Year of Us Verified Originals',
         available: true,
+        availabilityState: 'available',
         cached: false,
         fetchedAt,
         totalEstimate: combined.length,
@@ -585,6 +729,7 @@ export function buildLocalSearchBuckets(params: {
         provider: 'user-audio',
         providerLabel: 'My Audio (Saved Locally)',
         available: true,
+        availabilityState: 'available',
         cached: false,
         fetchedAt,
         totalEstimate: userItems.length,

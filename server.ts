@@ -34,7 +34,9 @@ export function createApiApp(
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
   const publishRateLimiter = options?.publishRateLimiter ?? new SlidingWindowRateLimiter(30, 15 * 60 * 1000);
-  const universalAudio = options?.universalAudioService ?? new UniversalAudioService({ musicDiscovery: musicService });
+  const universalAudio =
+    options?.universalAudioService ??
+    new UniversalAudioService({ musicDiscovery: musicService, ffmpegExtractor });
   const app = express();
   app.set('trust proxy', 1);
 
@@ -617,6 +619,51 @@ export function createApiApp(
     });
   });
 
+  app.get('/api/audio/providers/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const report = universalAudio.getProviderHealthReport();
+    const appleStatus = musicService.getStatus().providers.find(p => p.id === 'apple-rss-charts');
+    const providers = [
+      ...report.providers,
+      ...(appleStatus
+        ? [
+            {
+              id: 'apple-rss-charts',
+              name: appleStatus.name,
+              enabled: true,
+              available: appleStatus.available,
+              availabilityState: appleStatus.availabilityState,
+              requiresApiKey: false,
+              commercialPermitted: false,
+              downloadSupported: false,
+              statusNote: appleStatus.available
+                ? 'Regional chart discovery feed reachable (preview/discovery only).'
+                : appleStatus.note || 'Regional chart feed temporarily unavailable.',
+            },
+          ]
+        : []),
+      {
+        id: 'local-catalogue',
+        name: 'A Year of Us Verified Originals',
+        enabled: true,
+        available: true,
+        availabilityState: 'available' as const,
+        requiresApiKey: false,
+        commercialPermitted: true,
+        downloadSupported: true,
+        statusNote: 'In-app verified original instrumentals and sound effects always available offline.',
+      },
+    ];
+    res.json({
+      checkedAt: report.checkedAt,
+      overall: report.overall,
+      noKeyDiscoveryAvailable: report.noKeyDiscoveryAvailable,
+      youtubeConfigured: musicService.youtubeProvider.isConfigured(),
+      youtubeAvailabilityState: musicService.youtubeProvider.getAvailabilityState(),
+      providers,
+    });
+  });
+
   app.get('/api/audio/universal/search', async (req: Request, res: Response) => {
     const verdict = universalAudio.searchRateLimiter.check(getClientIp(req));
     res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
@@ -653,6 +700,8 @@ export function createApiApp(
       const creator = typeof req.query.creator === 'string' ? req.query.creator : '';
       const region = typeof req.query.region === 'string' ? req.query.region : 'NG';
       const limit = Math.max(1, Math.min(15, Number(req.query.limit || 10)));
+      const rawPage = Number(req.query.page || 1);
+      const page = Number.isFinite(rawPage) ? Math.max(1, Math.min(20, Math.floor(rawPage))) : 1;
 
       const result = await universalAudio.searchUniversal({
         query,
@@ -662,6 +711,7 @@ export function createApiApp(
         creator,
         region,
         limit,
+        page,
       });
       res.setHeader('Cache-Control', 'private, max-age=60');
       res.json(result);
@@ -729,6 +779,12 @@ export function createApiApp(
         : 'personal-wrapped';
 
     try {
+      const targetRaw = String(body.targetFormat || 'mp3').toLowerCase();
+      const targetFormat: ExtractAudioFormat =
+        targetRaw === 'wav' || targetRaw === 'm4a' ? targetRaw : 'mp3';
+      const rawTrim = Number(body.trimDurationSec || 0);
+      const trimDurationSec = Number.isFinite(rawTrim) && rawTrim > 0 ? Math.min(1200, rawTrim) : undefined;
+
       const acquired = await universalAudio.acquireAudio({
         provider,
         providerItemId,
@@ -741,6 +797,10 @@ export function createApiApp(
         confirmedShareAlikeReviewed: Boolean(body.confirmedShareAlikeReviewed),
         confirmedNonCommercialOnly: Boolean(body.confirmedNonCommercialOnly),
         confirmedWrittenNdPermission: Boolean(body.confirmedWrittenNdPermission),
+        transformForWrap: body.transformForWrap !== false,
+        targetFormat,
+        normalizeLoudness: body.normalizeLoudness !== false,
+        trimDurationSec,
       });
 
       res.setHeader('Content-Type', acquired.mimeType);
@@ -756,6 +816,17 @@ export function createApiApp(
       res.setHeader('X-Audio-Source-Url', encodeURIComponent(acquired.candidate.sourcePageUrl));
       res.setHeader('X-Audio-Licence-Url', encodeURIComponent(acquired.candidate.licenceUrl || ''));
       res.setHeader('X-Audio-Attribution', encodeURIComponent(acquired.candidate.attributionText || ''));
+      res.setHeader('X-Audio-Transformed', acquired.transformed ? 'true' : 'false');
+      res.setHeader('X-Audio-Original-Format', acquired.originalFormat);
+      res.setHeader('X-Audio-Output-Format', acquired.outputFormat);
+      res.setHeader('X-Audio-Duration', String(acquired.durationSec || 0));
+      if (acquired.sampleRate) res.setHeader('X-Audio-Sample-Rate', String(acquired.sampleRate));
+      if (acquired.channels) res.setHeader('X-Audio-Channels', String(acquired.channels));
+      res.setHeader('X-Audio-Normalized', acquired.normalized ? 'true' : 'false');
+      res.setHeader('X-Audio-Trimmed', acquired.trimmed ? 'true' : 'false');
+      if (acquired.transformNote) {
+        res.setHeader('X-Audio-Transform-Note', encodeURIComponent(acquired.transformNote));
+      }
       res.send(acquired.buffer);
     } catch (error) {
       const e = error as { statusCode?: number; code?: string; sourcePageUrl?: string };
@@ -825,6 +896,67 @@ export function createApiApp(
         const code = (error as { code?: string })?.code || 'EXTRACTION_FAILED';
         res.status(statusCode).json({
           error: error instanceof Error ? error.message : 'Could not extract audio from video.',
+          code,
+        });
+      }
+    }
+  );
+
+  // Automatic conversion & loudness normalization for user-selected local audio files (no URLs accepted)
+  app.post(
+    '/api/audio/transform-for-wrap',
+    express.raw({ type: '*/*', limit: '31mb' }),
+    async (req: Request, res: Response) => {
+      const verdict = ffmpegExtractor.rateLimiter.check(getClientIp(req));
+      res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+      if (!verdict.allowed) {
+        res.setHeader('Retry-After', String(verdict.retryAfterSec));
+        res.status(429).json({
+          error: `Audio transform rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+        });
+        return;
+      }
+
+      const rawName = String(req.headers['x-audio-name'] || 'local-audio.mp3');
+      let fileName = 'local-audio.mp3';
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+      const fmtRaw = String(req.headers['x-output-format'] || 'mp3').toLowerCase();
+      const targetFormat: ExtractAudioFormat = fmtRaw === 'wav' || fmtRaw === 'm4a' ? fmtRaw : 'mp3';
+      const normalizeLoudness = String(req.headers['x-normalize-loudness'] ?? 'true').toLowerCase() !== 'false';
+      const rawTrim = Number(req.headers['x-trim-duration-sec'] || 0);
+      const trimDurationSec = Number.isFinite(rawTrim) && rawTrim > 0 ? Math.min(1200, rawTrim) : undefined;
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+
+      try {
+        const result = await ffmpegExtractor.transformAudioForWrap({
+          buffer,
+          fileName,
+          mimeType: String(req.headers['x-audio-mime'] || req.headers['content-type'] || ''),
+          targetFormat,
+          normalizeLoudness,
+          trimDurationSec,
+        });
+        res.setHeader('Content-Type', result.mimeType);
+        res.setHeader('Content-Length', String(result.buffer.length));
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Audio-Filename', encodeURIComponent(result.outputFileName));
+        res.setHeader('X-Audio-Duration', String(result.durationSec));
+        res.setHeader('X-Audio-Sample-Rate', String(result.sampleRate));
+        res.setHeader('X-Audio-Channels', String(result.channels));
+        res.setHeader('X-Audio-Original-Format', result.originalFormat);
+        res.setHeader('X-Audio-Output-Format', result.fileExtension.toUpperCase());
+        res.setHeader('X-Audio-Normalized', result.normalized ? 'true' : 'false');
+        res.setHeader('X-Audio-Trimmed', result.trimmed ? 'true' : 'false');
+        res.send(result.buffer);
+      } catch (error) {
+        const statusCode = (error as { statusCode?: number })?.statusCode || 422;
+        const code = (error as { code?: string })?.code || 'TRANSFORM_FAILED';
+        res.status(statusCode).json({
+          error: error instanceof Error ? error.message : 'Could not transform audio file for Wrapped.',
           code,
         });
       }

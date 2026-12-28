@@ -11,6 +11,7 @@ import type {
   MusicChart,
   MusicTrack,
   PendingSoundtrackApply,
+  ProviderAvailabilityState,
   SoundEffect,
   SoundEffectCategory,
   SoundStudioState,
@@ -47,6 +48,7 @@ import {
   getLicensedTrackById,
 } from '../lib/sound/licensedAudioService';
 import {
+  buildYouTubeExternalLinks,
   fetchMusicCharts,
   fetchMusicDiscoveryStatus,
   searchYouTubeMusic,
@@ -67,6 +69,11 @@ import YouTubePreviewPlayer from './YouTubePreviewPlayer';
 import AiMusicImportPanel from './AiMusicImportPanel';
 import AudioStudioPanel from './AudioStudioPanel';
 import UniversalAudioSearch from './UniversalAudioSearch';
+import { SoundStudioOnboardingBanner, SoundStudioOnboardingModal } from './SoundStudioOnboarding';
+import { sanitizeSoundStudioOnboarding } from '../lib/sound/soundStudioOnboarding';
+import { transformLocalAudioForWrap } from '../lib/sound/universalAudioClient';
+import { getMediaBlob, saveMediaBlob } from '../lib/mediaStore';
+import type { SoundStudioOnboardingState } from '../types/soundStudio';
 import type { YouTubeDiscoveryEntry } from '../types/universalAudio';
 
 type SoundTab = 'discover' | 'ai-music' | 'sound-library' | 'my-audio' | 'audio-studio';
@@ -89,6 +96,25 @@ const FALLBACK_REGIONS: SupportedMusicRegion[] = [
   { code: 'US', name: 'United States', appleStorefront: 'us', group: 'Americas' },
   { code: 'CA', name: 'Canada', appleStorefront: 'ca', group: 'Americas' },
 ];
+
+function formatProviderAvailabilityLabel(state?: ProviderAvailabilityState): string {
+  switch (state) {
+    case 'available':
+      return 'Available';
+    case 'not_configured':
+      return 'Not configured';
+    case 'rate_limited':
+      return 'Rate limited';
+    case 'temporarily_unavailable':
+      return 'Temporarily unavailable';
+    case 'disabled':
+      return 'Disabled';
+    case 'requires_authorization':
+      return 'Needs authorization';
+    default:
+      return 'Unavailable';
+  }
+}
 
 export default function SoundStudio({
   soundStudio,
@@ -113,6 +139,7 @@ export default function SoundStudio({
   const [discoverSearch, setDiscoverSearch] = useState('');
   const [searchResults, setSearchResults] = useState<MusicTrack[] | null>(null);
   const [searchNotice, setSearchNotice] = useState('');
+  const [searchDirectUrl, setSearchDirectUrl] = useState('');
   const [searchLoading, setSearchLoading] = useState(false);
 
   // YouTube visible preview state (lives inside Discover)
@@ -153,6 +180,74 @@ export default function SoundStudio({
   const [selectedCollectionId, setSelectedCollectionId] = useState<string>(state.collections[0]?.id || 'col-favourites');
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newCollectionDesc, setNewCollectionDesc] = useState('');
+
+  // Onboarding & local audio conversion state
+  const onboarding = useMemo(() => sanitizeSoundStudioOnboarding(state.onboarding), [state.onboarding]);
+  const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
+  const [convertingAssetId, setConvertingAssetId] = useState<string | null>(null);
+
+  const updateOnboarding = (patch: Partial<SoundStudioOnboardingState>) => {
+    const nextOnboarding = sanitizeSoundStudioOnboarding({ ...onboarding, ...patch });
+    onSoundStudioChange({ ...state, onboarding: nextOnboarding });
+  };
+
+  const handleApplyWithOnboarding = (item: PendingSoundtrackApply) => {
+    if (!onboarding.hasAttachedToWrapped) {
+      updateOnboarding({ hasAttachedToWrapped: true });
+    }
+    onApplySoundtrackToWrapped(item);
+  };
+
+  const handleOnboardingEvent = (event: 'searched' | 'previewed' | 'acquired') => {
+    if (event === 'searched' && !onboarding.hasSearched) {
+      updateOnboarding({ hasSearched: true });
+    } else if (event === 'previewed' && !onboarding.hasPreviewed) {
+      updateOnboarding({ hasPreviewed: true });
+    }
+  };
+
+  const handleConvertAssetForWrapped = async (asset: AudioAsset) => {
+    setConvertingAssetId(asset.id);
+    try {
+      const existingBlob = await getMediaBlob(asset.mediaBlobId);
+      if (!existingBlob) {
+        notify(`Could not load audio bytes for "${asset.title}" from local storage.`);
+        return;
+      }
+      const transformed = await transformLocalAudioForWrap(existingBlob, asset.fileName, {
+        targetFormat: 'mp3',
+        normalizeLoudness: true,
+      });
+      const newId = `wrap-${crypto.randomUUID().slice(0, 10)}`;
+      const newBlobId = `soundblob-${newId}`;
+      await saveMediaBlob(newBlobId, transformed.blob);
+
+      const newAsset: AudioAsset = {
+        ...asset,
+        id: newId,
+        mediaBlobId: newBlobId,
+        title: asset.title.includes('(Wrapped)') ? asset.title : `${asset.title} (Wrapped)`.slice(0, 120),
+        fileName: transformed.fileName,
+        mimeType: transformed.mimeType,
+        sizeBytes: transformed.blob.size,
+        durationSec: transformed.durationSec || asset.durationSec,
+        sampleRate: transformed.sampleRate,
+        channels: transformed.channels,
+        createdAt: new Date().toISOString(),
+        originLabel: `Wrapped-Ready · ${transformed.outputFormat}`,
+        notes: `Converted for Wrapped: ${transformed.transformNote}`,
+      };
+      onSoundStudioChange({
+        ...state,
+        userAudioAssets: [newAsset, ...state.userAudioAssets],
+      });
+      notify(`Converted "${asset.title}" for Wrapped (${transformed.transformNote}).`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not convert this audio file for Wrapped.');
+    } finally {
+      setConvertingAssetId(null);
+    }
+  };
 
   useEffect(() => audioPlaybackService.subscribe(setPlayerSnap), []);
 
@@ -205,11 +300,17 @@ export default function SoundStudio({
     }
     setSearchLoading(true);
     setSearchNotice('');
+    setSearchDirectUrl(buildYouTubeExternalLinks(undefined, q).youtubeUrl);
     try {
       const res = await searchYouTubeMusic(q, regionCode, 12);
       setSearchResults(res.tracks);
-      if (!res.available && res.unavailableReason) {
-        setSearchNotice(res.unavailableReason);
+      if (res.directSearchUrl) setSearchDirectUrl(res.directSearchUrl);
+      if (!res.available) {
+        setSearchNotice(
+          res.availabilityState === 'not_configured'
+            ? 'Direct YouTube API search is optional and not configured on this server. Openverse, Wikimedia Commons, and your local catalogue remain ready above, or search directly on YouTube and paste a link into the official visible player.'
+            : res.unavailableReason || 'YouTube Data API search is currently unavailable. Try searching directly on YouTube below.'
+        );
       } else if (res.tracks.length === 0) {
         setSearchNotice(`No embeddable YouTube music videos matched "${q}" in ${regionCode}.`);
       }
@@ -310,6 +411,7 @@ export default function SoundStudio({
     }
     void audioPlaybackService.playItem(trackToPlayable(track), licensedQueue);
     trackSoundPlayback(`lic:${track.id}`);
+    handleOnboardingEvent('previewed');
   };
 
   const handlePlaySfx = (sfx: SoundEffect) => {
@@ -319,6 +421,7 @@ export default function SoundStudio({
     }
     void audioPlaybackService.playItem(sfxToPlayable(sfx), sfxQueue);
     trackSoundPlayback(`sfx:${sfx.id}`);
+    handleOnboardingEvent('previewed');
   };
 
   const handlePlayUserAudio = (asset: AudioAsset) => {
@@ -328,6 +431,7 @@ export default function SoundStudio({
     }
     void audioPlaybackService.playItem(userAudioToPlayable(asset), userAudioQueue);
     trackSoundPlayback(`user:${asset.id}`);
+    handleOnboardingEvent('previewed');
   };
 
   const handleFavourite = (itemId: string) => {
@@ -528,8 +632,40 @@ export default function SoundStudio({
             <strong>{state.userAudioAssets.length}</strong>
             <span>My local audio</span>
           </div>
+          <button
+            type="button"
+            className="btn btn-outline compact sound-guide-btn"
+            onClick={() => setOnboardingModalOpen(true)}
+          >
+            <Compass size={14} /> Guide
+          </button>
         </div>
       </div>
+
+      <SoundStudioOnboardingBanner
+        state={state}
+        wrappedProjects={wrappedProjects}
+        onOpenTour={() => setOnboardingModalOpen(true)}
+        onDismiss={() => updateOnboarding({ bannerDismissed: true })}
+        onNavigateTab={target => setTab(target)}
+      />
+
+      <SoundStudioOnboardingModal
+        open={onboardingModalOpen}
+        onboarding={onboarding}
+        soundStudioState={state}
+        wrappedProjects={wrappedProjects}
+        onChange={next => onSoundStudioChange({ ...state, onboarding: next })}
+        onNavigateTab={target => setTab(target)}
+        onClose={mode => {
+          updateOnboarding({
+            completed: mode === 'completed' || onboarding.completed,
+            skipped: mode === 'skipped' && !onboarding.completed,
+            completedAt: mode === 'completed' ? new Date().toISOString() : onboarding.completedAt,
+          });
+          setOnboardingModalOpen(false);
+        }}
+      />
 
       {/* 5 PRIMARY SOUND STUDIO SECTIONS (Section 6) */}
       <nav className="sound-tabs" role="tablist" aria-label="Sound Studio primary sections">
@@ -558,9 +694,10 @@ export default function SoundStudio({
             regionCode={regionCode}
             playerSnap={playerSnap}
             onSoundStudioChange={onSoundStudioChange}
-            onApplySoundtrackToWrapped={onApplySoundtrackToWrapped}
+            onApplySoundtrackToWrapped={handleApplyWithOnboarding}
             onPreviewYouTubeEntry={openYouTubeDiscoveryEntry}
             onNavigateMyAudio={() => setTab('my-audio')}
+            onOnboardingEvent={handleOnboardingEvent}
             notify={notify}
           />
 
@@ -654,14 +791,17 @@ export default function SoundStudio({
           )}
 
           <div className="sound-provider-bar">
-            {providers.map(p => (
-              <div key={p.id} className="sound-provider-row">
-                <strong>{p.name}</strong>
-                <span className="sound-meta-line">
-                  {p.attributionLabel} · {p.available ? 'Connected' : p.configured ? 'Temporarily unavailable' : 'Server key not configured'}
-                </span>
-              </div>
-            ))}
+            {providers.map(p => {
+              const stateLabel = formatProviderAvailabilityLabel(p.availabilityState);
+              return (
+                <div key={p.id} className="sound-provider-row">
+                  <strong>{p.name}</strong>
+                  <span className="sound-meta-line">
+                    {p.attributionLabel} · {stateLabel}
+                  </span>
+                </div>
+              );
+            })}
             <p className="sound-rights-banner">
               <Info size={14} /> Discovered chart tracks and YouTube previews are for <strong>discovery and inspiration only</strong>.
               YouTube audio is never extracted, hidden, downloaded, or inserted into exported videos.
@@ -683,7 +823,33 @@ export default function SoundStudio({
                   Clear search
                 </button>
               </div>
-              {searchNotice && <p className="sound-notice">{searchNotice}</p>}
+              {searchNotice && (
+                <div className="universal-yt-fallback-box">
+                  <p className="sound-notice">{searchNotice}</p>
+                  <div className="universal-yt-fallback-actions">
+                    <a
+                      className="btn btn-dark compact"
+                      href={searchDirectUrl || buildYouTubeExternalLinks(undefined, discoverSearch || 'music').youtubeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Youtube size={14} /> Search directly on YouTube <ExternalLink size={12} />
+                    </a>
+                    <button
+                      type="button"
+                      className="btn btn-outline compact"
+                      onClick={() => {
+                        setShowYouTubePlayer(true);
+                        window.setTimeout(() => {
+                          youtubePlayerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }, 60);
+                      }}
+                    >
+                      Paste YouTube URL to preview
+                    </button>
+                  </div>
+                </div>
+              )}
               {searchResults.length > 0 && (
                 <div className="sound-track-list">
                   {searchResults.map(track => (
@@ -739,8 +905,36 @@ export default function SoundStudio({
                     <div className="sound-unavailable-box">
                       <AlertCircle size={18} />
                       <div>
-                        <strong>Live feed unavailable</strong>
-                        <p>{chart.unavailableReason || 'This chart source is currently unavailable. No fabricated chart rankings are shown.'}</p>
+                        <strong>{chart.providerId === 'youtube-data-v3' ? 'YouTube live chart optional' : 'Live feed unavailable'}</strong>
+                        <p>
+                          {chart.providerId === 'youtube-data-v3' && chart.unavailableReason?.includes('YOUTUBE_DATA_API_KEY')
+                            ? 'YouTube Data API v3 is not configured on this server. No fabricated chart rankings are shown. You can search directly on YouTube or paste any YouTube video URL to preview visibly.'
+                            : chart.unavailableReason || 'This chart source is currently unavailable. No fabricated chart rankings are shown.'}
+                        </p>
+                        {chart.providerId === 'youtube-data-v3' && (
+                          <div className="universal-yt-fallback-actions">
+                            <a
+                              className="btn btn-outline compact"
+                              href={buildYouTubeExternalLinks(undefined, `${chart.regionName} trending music`).youtubeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <Youtube size={13} /> Search directly on YouTube <ExternalLink size={12} />
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-outline compact"
+                              onClick={() => {
+                                setShowYouTubePlayer(true);
+                                window.setTimeout(() => {
+                                  youtubePlayerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                                }, 60);
+                              }}
+                            >
+                              Paste YouTube URL
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   ) : chart.tracks.length === 0 ? (
@@ -1486,6 +1680,15 @@ export default function SoundStudio({
                         <button
                           type="button"
                           className="btn btn-outline"
+                          disabled={convertingAssetId === asset.id}
+                          onClick={() => void handleConvertAssetForWrapped(asset)}
+                          title="Convert to stereo 44.1 kHz MP3 and normalize loudness (-16 LUFS)"
+                        >
+                          <Wand2 size={14} /> {convertingAssetId === asset.id ? 'Converting…' : 'Convert for Wrapped'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
                           onClick={() => openInAudioStudio(asset.id)}
                         >
                           <Sliders size={14} /> Edit
@@ -1494,7 +1697,7 @@ export default function SoundStudio({
                           type="button"
                           className="btn btn-dark"
                           disabled={!canApply}
-                          onClick={() => onApplySoundtrackToWrapped({ source: asset.source, id: asset.id })}
+                          onClick={() => handleApplyWithOnboarding({ source: asset.source, id: asset.id })}
                         >
                           <Sparkles size={14} /> Use in Wrapped
                         </button>

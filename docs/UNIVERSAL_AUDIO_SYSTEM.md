@@ -40,8 +40,27 @@ Rights are re-verified on both client and server at Wrapped export time (`/api/m
 - **Rate Limiting & Caching**: Per-IP sliding-window rate limiters guard search (30 req/min) and acquisition (10 req/min), backed by TTL response caching (10 minutes).
 - **Local-First Storage**: Acquired and user-imported audio stays in browser IndexedDB on the user's device unless explicitly backed up or synced with consent.
 
+## Provider Availability States
+
+Every provider adapter exposes one standardized state via `GET /api/audio/universal/status`, `GET /api/music/status`, and `GET /api/audio/providers/health`:
+
+| State | Meaning |
+| :--- | :--- |
+| `available` | Ready and serving live results |
+| `not_configured` | Optional server credentials (e.g., `YOUTUBE_DATA_API_KEY`) are not set |
+| `rate_limited` | Provider quota or HTTP 429 rate limit reached; cooling down automatically |
+| `temporarily_unavailable` | Timeout, network error, or upstream 5xx / busy response |
+| `disabled` | Intentionally disabled by configuration or disabled API service |
+| `requires_authorization` | Invalid credentials, IP/key restriction failure, or commercial API approval required |
+
+- **Openverse Pagination**: Supports `page` parameter (clamped `1..20`), returning `page`, `pageCount`, and `hasNextPage` with Previous/Next controls inside the Openverse bucket.
+- **Wikimedia Commons Uncertain Licences**: Items missing a parsed `LicenseShortName`, using `CUSTOM` licences, or lacking a licence URL for non-CC0/PD records are explicitly flagged as `manual-review-required` (`requiresManualReview: true`).
+- **YouTube Fallback**: When `YOUTUBE_DATA_API_KEY` is missing or unavailable, discovery never errors out. Users get a **Search directly on YouTube** link button (properly URL-encoded) and an inline **Paste YouTube video URL** form that validates the ID and opens the official visible YouTube IFrame Player. See `docs/YOUTUBE_API_SETUP.md` for optional server setup.
+- **Health Endpoint**: `GET /api/audio/providers/health` returns safe configuration status for every provider (`Cache-Control: no-store`) with zero secret values exposed.
+
 ## Cost & Free-Usage Policy
 
 - Core search (Openverse + Wikimedia Commons), built-in studio originals, Web Audio playback/editing, and IndexedDB storage require **$0 in paid music subscriptions**.
 - Optional quotas: YouTube Data API v3 uses Google's free quota tier; Openverse anonymous access is free with rate limits; Freesound requires a separate commercial agreement before enabling in commercial deployments.
 - Hosting bandwidth and optional cloud storage scale only with explicit user cloud uploads or server-hosted links.
+

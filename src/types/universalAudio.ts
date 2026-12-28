@@ -1,4 +1,6 @@
-import type { AudioLicence, AudioRights } from './soundStudio';
+import type { AudioLicence, AudioRights, ProviderAvailabilityState } from './soundStudio';
+
+export type { ProviderAvailabilityState };
 
 export type UniversalProviderId =
   | 'openverse'
@@ -151,6 +153,7 @@ export interface UniversalProviderStatus {
   name: string;
   enabled: boolean;
   configured: boolean;
+  availabilityState: ProviderAvailabilityState;
   commercialPermitted: boolean;
   directDownloadSupported: boolean;
   requiresAttributionByDefault: boolean;
@@ -162,9 +165,13 @@ export interface UniversalProviderSearchBucket {
   provider: UniversalProviderId;
   providerLabel: string;
   available: boolean;
+  availabilityState: ProviderAvailabilityState;
   cached: boolean;
   fetchedAt: string;
   totalEstimate?: number;
+  page?: number;
+  pageCount?: number;
+  hasNextPage?: boolean;
   error?: string;
   rankingNote: string;
   items: UniversalAudioCandidate[];
@@ -177,7 +184,9 @@ export interface UniversalSearchResponse {
   buckets: UniversalProviderSearchBucket[];
   youtubeDiscovery: {
     available: boolean;
+    availabilityState: ProviderAvailabilityState;
     unavailableReason?: string;
+    directSearchUrl?: string;
     entries: YouTubeDiscoveryEntry[];
   };
 }
@@ -231,6 +240,11 @@ export interface AcquisitionConfirmationPayload {
   confirmedShareAlikeReviewed?: boolean;
   confirmedNonCommercialOnly?: boolean;
   confirmedWrittenNdPermission?: boolean;
+  /** Automatically convert & normalize downloaded audio into a Wrapped-ready format */
+  transformForWrap?: boolean;
+  targetFormat?: 'mp3' | 'wav' | 'm4a';
+  normalizeLoudness?: boolean;
+  trimDurationSec?: number;
 }
 
 export interface AcquiredAssetServerHeaders {

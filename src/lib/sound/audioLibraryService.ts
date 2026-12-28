@@ -56,6 +56,7 @@ export function ensureSoundStudioState(existing?: SoundStudioState): SoundStudio
     recentPreviewVideoIds: Array.isArray(existing.recentPreviewVideoIds) ? existing.recentPreviewVideoIds : [],
     preferredRegion: existing.preferredRegion || 'NG',
     rightsAuditLog: Array.isArray(existing.rightsAuditLog) ? existing.rightsAuditLog.slice(0, 120) : [],
+    ...(existing.onboarding ? { onboarding: existing.onboarding } : {}),
   };
 }
 

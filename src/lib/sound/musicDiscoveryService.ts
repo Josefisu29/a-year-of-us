@@ -4,6 +4,7 @@ import type {
   DiscoveryProviderStatus,
   MusicChart,
   MusicTrack,
+  ProviderAvailabilityState,
   SupportedMusicRegion,
 } from '../../types/soundStudio';
 
@@ -26,6 +27,8 @@ export interface MusicSearchResponse {
   query: string;
   regionCode: string;
   available: boolean;
+  availabilityState?: ProviderAvailabilityState;
+  directSearchUrl?: string;
   cached: boolean;
   unavailableReason?: string;
   tracks: MusicTrack[];
@@ -35,6 +38,7 @@ export interface MusicSearchResponse {
 export interface MusicVideoResponse {
   videoId: string;
   available: boolean;
+  availabilityState?: ProviderAvailabilityState;
   cached: boolean;
   unavailableReason?: string;
   track: MusicTrack | null;

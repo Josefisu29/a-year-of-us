@@ -306,12 +306,21 @@ export interface AudioExportValidationResult {
   verifiedAssetIds: string[];
 }
 
+export type ProviderAvailabilityState =
+  | 'available'
+  | 'not_configured'
+  | 'rate_limited'
+  | 'temporarily_unavailable'
+  | 'disabled'
+  | 'requires_authorization';
+
 export interface DiscoveryProviderStatus {
   id: string;
   name: string;
   kind: 'youtube-data-v3' | 'public-rss-charts';
   configured: boolean;
   available: boolean;
+  availabilityState: ProviderAvailabilityState;
   attributionLabel: string;
   note: string;
   quotaLimited?: boolean;
@@ -340,6 +349,19 @@ export interface SoundStudioState {
     reason?: string;
     fileSha256?: string;
   }>;
+  onboarding?: SoundStudioOnboardingState;
+}
+
+export interface SoundStudioOnboardingState {
+  completed: boolean;
+  skipped: boolean;
+  bannerDismissed: boolean;
+  currentStep: number;
+  goal?: 'wrapped-music' | 'sound-effects' | 'my-audio';
+  hasSearched?: boolean;
+  hasPreviewed?: boolean;
+  hasAttachedToWrapped?: boolean;
+  completedAt?: string;
 }
 
 export interface SupportedMusicRegion {

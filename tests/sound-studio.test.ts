@@ -43,6 +43,12 @@ import { buildAudioExportRequest } from '../src/lib/sound/audioExportAdapter.ts'
 import { buildOfficialYouTubeEmbedUrl, extractYouTubeVideoId } from '../src/lib/sound/musicDiscoveryService.ts';
 import { createEmptyWorkspace, type WrappedProject, type WrappedScene } from '../src/data/seed.ts';
 import { migrateWorkspace } from '../src/lib/localStore.ts';
+import {
+  SOUND_STUDIO_ONBOARDING_STEPS,
+  TOTAL_SOUND_ONBOARDING_STEPS,
+  computeSoundStudioChecklist,
+  sanitizeSoundStudioOnboarding,
+} from '../src/lib/sound/soundStudioOnboarding.ts';
 
 async function withTestServer(
   musicService: MusicDiscoveryService,
@@ -379,4 +385,134 @@ test('Collections, soundtrack editor, export adapter, and workspace migration pr
   assert.ok(migrated);
   assert.equal(migrated.soundStudio?.preferredRegion, 'NG');
   assert.equal(migrated.soundStudio?.userAudioAssets.length, 1);
+});
+
+test('YouTube Data API v3 uses x-goog-api-key header, scrubs secrets, and classifies all availability states', async () => {
+  const secretKey = 'AIzaSyTEST_SECRET_NEVER_LEAK_999';
+  let capturedUrl = '';
+  let capturedHeader = '';
+
+  const okFetch = (async (input: string | URL, init?: RequestInit) => {
+    capturedUrl = String(input);
+    const headers = new Headers(init?.headers);
+    capturedHeader = headers.get('x-goog-api-key') || '';
+    return new Response(
+      JSON.stringify({
+        items: [{ id: { videoId: 'dQw4w9WgXcQ' }, snippet: { title: 'Test Video', channelTitle: 'Artist' } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  // Missing key -> not_configured + directSearchUrl
+  const unconf = new MusicDiscoveryService({ youtubeApiKey: '', fetchImpl: okFetch });
+  const unconfSearch = await unconf.searchYouTube({ query: 'lagos acoustic', region: 'NG' });
+  assert.equal(unconfSearch.available, false);
+  assert.equal(unconfSearch.availabilityState, 'not_configured');
+  assert.equal(unconfSearch.directSearchUrl, 'https://www.youtube.com/results?search_query=lagos%20acoustic');
+
+  // Configured key -> sent ONLY in x-goog-api-key header, never in URL
+  const okService = new MusicDiscoveryService({ youtubeApiKey: secretKey, fetchImpl: okFetch });
+  const okSearch = await okService.searchYouTube({ query: 'lagos acoustic', region: 'NG' });
+  assert.equal(capturedHeader, secretKey);
+  assert.equal(capturedUrl.includes(secretKey), false);
+  assert.equal(capturedUrl.includes('key='), false);
+  assert.equal(okSearch.directSearchUrl, 'https://www.youtube.com/results?search_query=lagos%20acoustic');
+
+  // Invalid credentials -> requires_authorization, secret scrubbed from message
+  const invalidFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          message: `API key not valid: ${secretKey}`,
+          errors: [{ reason: 'keyInvalid' }],
+        },
+      }),
+      { status: 400 }
+    )) as typeof fetch;
+  const invalidService = new MusicDiscoveryService({ youtubeApiKey: secretKey, fetchImpl: invalidFetch });
+  const invalidRes = await invalidService.searchYouTube({ query: 'test', region: 'NG' });
+  assert.equal(invalidRes.availabilityState, 'requires_authorization');
+  assert.equal((invalidRes.unavailableReason || '').includes(secretKey), false);
+
+  // Disabled API -> disabled
+  const disabledFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          message: 'YouTube Data API v3 has not been used in project before or it is disabled.',
+          errors: [{ reason: 'accessNotConfigured' }],
+        },
+      }),
+      { status: 403 }
+    )) as typeof fetch;
+  const disabledService = new MusicDiscoveryService({ youtubeApiKey: secretKey, fetchImpl: disabledFetch });
+  const disabledRes = await disabledService.searchYouTube({ query: 'test', region: 'NG' });
+  assert.equal(disabledRes.availabilityState, 'disabled');
+
+  // Quota exhausted -> rate_limited
+  const quotaFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          message: 'The request cannot be completed because you have exceeded your quota.',
+          errors: [{ reason: 'quotaExceeded' }],
+        },
+      }),
+      { status: 403 }
+    )) as typeof fetch;
+  const quotaService = new MusicDiscoveryService({ youtubeApiKey: secretKey, fetchImpl: quotaFetch });
+  const quotaRes = await quotaService.searchYouTube({ query: 'test', region: 'NG' });
+  assert.equal(quotaRes.availabilityState, 'rate_limited');
+  assert.equal(quotaService.youtubeProvider.getStatus().availabilityState, 'rate_limited');
+
+  // Network error -> temporarily_unavailable, secret scrubbed
+  const netFetch = (async () => {
+    throw new Error(`network failure contacting host with ${secretKey}`);
+  }) as typeof fetch;
+  const netService = new MusicDiscoveryService({ youtubeApiKey: secretKey, fetchImpl: netFetch });
+  const netRes = await netService.searchYouTube({ query: 'test', region: 'NG' });
+  assert.equal(netRes.availabilityState, 'temporarily_unavailable');
+  assert.equal((netRes.unavailableReason || '').includes(secretKey), false);
+});
+
+test('Sound Studio onboarding defines 5 steps, sanitizes safely, and computes checklist from real state', () => {
+  assert.equal(SOUND_STUDIO_ONBOARDING_STEPS.length, 5);
+  assert.equal(TOTAL_SOUND_ONBOARDING_STEPS, 5);
+
+  const sanitized = sanitizeSoundStudioOnboarding({
+    currentStep: 99,
+    goal: 'sound-effects',
+    hasSearched: true,
+  });
+  assert.equal(sanitized.currentStep, 4);
+  assert.equal(sanitized.goal, 'sound-effects');
+  assert.equal(sanitized.hasSearched, true);
+  assert.equal(sanitized.completed, false);
+
+  const invalidGoal = sanitizeSoundStudioOnboarding({
+    currentStep: -5,
+    goal: 'unknown' as 'wrapped-music',
+  });
+  assert.equal(invalidGoal.currentStep, 0);
+  assert.equal(invalidGoal.goal, 'wrapped-music');
+
+  const emptyState = createDefaultSoundStudioState();
+  const emptyChecklist = computeSoundStudioChecklist(emptyState, []);
+  assert.equal(emptyChecklist.completedCount, 0);
+  assert.equal(emptyChecklist.totalCount, 4);
+  assert.equal(emptyChecklist.percent, 0);
+
+  const progressedState = {
+    ...toggleFavouriteItem(emptyState, 'lic-midnight-confetti'),
+    onboarding: {
+      ...sanitized,
+      hasSearched: true,
+      hasPreviewed: true,
+      hasAttachedToWrapped: true,
+    },
+  };
+  const fullChecklist = computeSoundStudioChecklist(progressedState, []);
+  assert.equal(fullChecklist.completedCount, 4);
+  assert.equal(fullChecklist.percent, 100);
 });

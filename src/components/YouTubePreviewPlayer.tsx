@@ -64,11 +64,13 @@ export default function YouTubePreviewPlayer({
       } else {
         setResolvedTrack(null);
         onSelectVideoId(extracted, null);
-        if (res.unavailableReason) {
-          if (res.unavailableReason.includes('YOUTUBE_API_KEY')) {
-            setMetaNote('Playing via official YouTube embed. Extended title and channel metadata requires YOUTUBE_API_KEY on the server.');
+        if (res.availabilityState === 'not_configured') {
+          setMetaNote('Playing via official visible YouTube embed. Extended title and channel metadata is optional and unavailable while YOUTUBE_DATA_API_KEY is not configured on the server.');
+        } else if (res.unavailableReason) {
+          if (res.unavailableReason.includes('YOUTUBE_DATA_API_KEY')) {
+            setMetaNote('Playing via official visible YouTube embed. Extended title and channel metadata requires YOUTUBE_DATA_API_KEY on the server.');
           } else {
-            setLookupError(res.unavailableReason);
+            setMetaNote(res.unavailableReason);
           }
         }
       }
