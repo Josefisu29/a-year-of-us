@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { BookHeart, ChevronDown, ChevronUp, Download, Heart, Printer, Sparkles, Users } from 'lucide-react';
 import type { Celebration, Experience, JournalEntry, Letter, MediaAsset, Memory, Occasion, Person } from '../data/seed';
 import { expandRecurringEvent, type CalendarEvent } from '../lib/calendar';
-import { getMediaBlob, readFileAsDataUrl } from '../lib/mediaStore';
+import { embedMediaAssetsForHtml } from '../lib/mediaExport';
 import { printHtmlDocument } from '../lib/printHtml';
 import { isLetterSealed } from '../lib/workspaceAnalytics';
 import { MediaPreview } from './MediaPreview';
@@ -21,60 +21,7 @@ type Props = {
 
 type ChapterItem = { date: string; title: string; description: string; kind: string; memory?: Memory };
 const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const MAX_YEARBOOK_IMAGE_EDGE = 1200;
-const YEARBOOK_JPEG_QUALITY = 0.82;
-const MAX_RAW_VIDEO_EMBED_BYTES = 4 * 1024 * 1024;
-const MAX_TOTAL_EMBED_BYTES = 18 * 1024 * 1024;
 const safe = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
-const estimateDataUrlBytes = (dataUrl: string) => {
-  const comma = dataUrl.indexOf(',');
-  const base64Length = comma >= 0 ? dataUrl.length - comma - 1 : dataUrl.length;
-  return Math.floor((base64Length * 3) / 4);
-};
-
-async function downscaleImageForYearbook(blob: Blob, maxEdge = MAX_YEARBOOK_IMAGE_EDGE, quality = YEARBOOK_JPEG_QUALITY): Promise<string> {
-  if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return readFileAsDataUrl(blob);
-  }
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not decode image for yearbook.'));
-      el.src = objectUrl;
-    });
-    const sourceW = img.naturalWidth || img.width;
-    const sourceH = img.naturalHeight || img.height;
-    if (!sourceW || !sourceH) {
-      return readFileAsDataUrl(blob);
-    }
-    const longest = Math.max(sourceW, sourceH);
-    const scale = longest > maxEdge ? maxEdge / longest : 1;
-    const targetW = Math.max(1, Math.round(sourceW * scale));
-    const targetH = Math.max(1, Math.round(sourceH * scale));
-    // Skip re-encoding already-small images that don't need resizing
-    if (scale === 1 && blob.size <= 350 * 1024) {
-      return readFileAsDataUrl(blob);
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    try {
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return readFileAsDataUrl(blob);
-      ctx.fillStyle = '#fffefa';
-      ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      return canvas.toDataURL('image/jpeg', quality);
-    } finally {
-      canvas.width = 0;
-      canvas.height = 0;
-    }
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
 
 const download = (name: string, blob: Blob) => {
   const url = URL.createObjectURL(blob);
@@ -177,31 +124,7 @@ export default function YearReview({ memories, experiences, occasions, celebrati
   const buildYearbookHtml = async () => {
     const attachedIds = new Set(review.yearMemories.flatMap(memory => memory.mediaIds || []));
     const media = mediaAssets.filter(asset => attachedIds.has(asset.id));
-    const embedded = new Map<string, string>();
-    let embeddedBytes = 0;
-    let skipped = 0;
-    for (const asset of media) {
-      const blob = await getMediaBlob(asset.id);
-      if (!blob) { skipped++; continue; }
-      if (asset.kind === 'video' && blob.size > MAX_RAW_VIDEO_EMBED_BYTES) {
-        skipped++;
-        continue;
-      }
-      try {
-        const dataUrl = asset.kind === 'image'
-          ? await downscaleImageForYearbook(blob)
-          : await readFileAsDataUrl(blob);
-        const bytes = estimateDataUrlBytes(dataUrl);
-        if (embeddedBytes + bytes > MAX_TOTAL_EMBED_BYTES) {
-          skipped++;
-          continue;
-        }
-        embedded.set(asset.id, dataUrl);
-        embeddedBytes += bytes;
-      } catch {
-        skipped++;
-      }
-    }
+    const { embedded, skipped } = await embedMediaAssetsForHtml(media);
     const activeChapters = review.chapters.filter(chapter => chapter.entries.length > 0);
     const tocHtml = activeChapters.length > 1
       ? `<nav class="toc" aria-label="Table of contents"><span class="kicker">CHAPTERS</span><div class="toc-links">${activeChapters

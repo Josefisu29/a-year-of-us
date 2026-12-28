@@ -66,6 +66,8 @@ import {
 import YouTubePreviewPlayer from './YouTubePreviewPlayer';
 import AiMusicImportPanel from './AiMusicImportPanel';
 import AudioStudioPanel from './AudioStudioPanel';
+import UniversalAudioSearch from './UniversalAudioSearch';
+import type { YouTubeDiscoveryEntry } from '../types/universalAudio';
 
 type SoundTab = 'discover' | 'ai-music' | 'sound-library' | 'my-audio' | 'audio-studio';
 type LibrarySubTab = 'licensed' | 'original' | 'collections';
@@ -231,6 +233,46 @@ export default function SoundStudio({
     window.setTimeout(() => {
       youtubePlayerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
+  };
+
+  const openYouTubeDiscoveryEntry = (entry: YouTubeDiscoveryEntry) => {
+    const previewOnlyTrack: MusicTrack = {
+      id: entry.id,
+      title: entry.title,
+      artist: entry.channelTitle,
+      genre: 'Music Video',
+      moods: ['happy'],
+      durationSec: entry.durationSec,
+      format: 'YouTube Official Embed',
+      source: 'youtube-discovery',
+      artworkUrl: entry.artworkUrl,
+      externalUrl: entry.watchUrl,
+      youtubeMusicUrl: entry.youtubeMusicUrl,
+      youtubeVideoId: entry.youtubeVideoId,
+      embeddable: entry.embeddable,
+      publishedAt: entry.publishedAt,
+      viewCount: entry.viewCount,
+      licence: {
+        licenceId: `discovery-yt-${entry.youtubeVideoId}`,
+        provider: 'YouTube Data API v3',
+        reference: `YT-${entry.youtubeVideoId}`,
+        permittedTerritories: ['DISCOVERY_PREVIEW_ONLY'],
+        summary: entry.attributionNotice,
+        rights: {
+          websitePlayback: false,
+          audiovisualSync: false,
+          download: false,
+          socialSharing: false,
+          userGeneratedExport: false,
+          attributionRequired: true,
+          attributionText: entry.attributionNotice,
+          commercialRestrictions: 'Visible official YouTube IFrame Player preview only.',
+          explicitContent: false,
+          verificationStatus: 'unlicensed-discovery',
+        },
+      },
+    };
+    openYouTubePreview(previewOnlyTrack);
   };
 
   const filteredLicensed = useMemo(() => filterLicensedTracks({
@@ -508,9 +550,20 @@ export default function SoundStudio({
         </button>
       </nav>
 
-      {/* 1. DISCOVER (Charts + Search + Visible Official YouTube IFrame Preview) */}
+      {/* 1. DISCOVER (Universal Audio Search & Acquisition + Regional Charts + Visible Official YouTube IFrame Preview) */}
       {tab === 'discover' && (
         <div className="sound-section">
+          <UniversalAudioSearch
+            state={state}
+            regionCode={regionCode}
+            playerSnap={playerSnap}
+            onSoundStudioChange={onSoundStudioChange}
+            onApplySoundtrackToWrapped={onApplySoundtrackToWrapped}
+            onPreviewYouTubeEntry={openYouTubeDiscoveryEntry}
+            onNavigateMyAudio={() => setTab('my-audio')}
+            notify={notify}
+          />
+
           <div className="sound-discover-toolbar">
             <div className="sound-region-picker">
               <label htmlFor="sound-region-select"><Globe size={14} /> Territory</label>

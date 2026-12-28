@@ -126,6 +126,8 @@ export function checkAudioRights(
     disclaimer = 'User-confirmed local audio. Confirming permission in this app does not prove copyright ownership or guarantee third-party clearance.';
   } else if (source === 'ai-imported') {
     disclaimer = 'AI-generated track imported under provider terms. AI generation does not guarantee copyright ownership, exclusivity, or universal rights clearance.';
+  } else if (source === 'acquired-open-licence') {
+    disclaimer = 'Acquired under an open-licence record. Always retain attribution credits when required and verify commercial terms before commercial publication.';
   }
 
   return {
@@ -163,6 +165,12 @@ export function formatRightsSummaryLine(item: Pick<MusicTrack | SoundEffect | Au
   if (state === 'revoked') return 'Licence Revoked · Blocked';
   if (state === 'expired') return 'Licence Expired · Blocked';
   const r = item.licence.rights;
+  if (item.source === 'acquired-open-licence') {
+    const licName = item.licence.licenceName || item.licence.reference;
+    const attrNote = r.attributionRequired ? 'Attribution Required' : 'No Attribution Required';
+    const commNote = r.commercialUse ? 'Commercial OK' : 'Non-Commercial Only';
+    return `${licName} · ${commNote} · ${attrNote}`;
+  }
   if (item.source === 'ai-imported') {
     const model = item.licence.generationModel || 'AI Generator';
     return r.commercialUse

@@ -8,9 +8,25 @@ import type {
 import { getMediaBlob } from '../mediaStore';
 import { checkAudioRights } from './audioRightsService';
 import { getSynthesizedAudioBlob, hasSynthPreset } from './audioSynthEngine';
-import { getLicensedTrackById } from './licensedAudioService';
+import { LICENSED_MUSIC_CATALOGUE, getLicensedTrackById } from './licensedAudioService';
 import { verifyExportRightsOnServer } from './musicDiscoveryService';
 import { getSoundEffectById } from './originalSoundService';
+
+export function suggestEligibleExportAlternatives(mood?: string, limit = 3) {
+  const targetMood = (mood || '').toLowerCase();
+  const ranked = LICENSED_MUSIC_CATALOGUE.filter(t => checkAudioRights(t, 'userGeneratedExport').allowed).sort((a, b) => {
+    const aMatch = targetMood && a.moods.some(m => m === targetMood) ? 1 : 0;
+    const bMatch = targetMood && b.moods.some(m => m === targetMood) ? 1 : 0;
+    return bMatch - aMatch;
+  });
+  return ranked.slice(0, limit).map(t => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    genre: t.genre,
+    licenceName: t.licence.provider,
+  }));
+}
 
 export function buildAudioExportRequest(params: {
   project: WrappedProject;
@@ -71,7 +87,8 @@ export function buildAudioExportRequest(params: {
       st.source === 'user-local' ||
       st.source === 'ai-imported' ||
       st.source === 'extracted-local' ||
-      st.source === 'original-sound'
+      st.source === 'original-sound' ||
+      st.source === 'acquired-open-licence'
     ) {
       const asset = params.userAudioAssets.find(a => a.id === st.trackId);
       if (!asset) {
@@ -79,6 +96,9 @@ export function buildAudioExportRequest(params: {
       } else {
         const check = checkAudioRights(asset, 'userGeneratedExport', { regionCode });
         if (!check.allowed) reasons.push(check.reason || 'Rights confirmation required before export.');
+        if (asset.licence.rights.modificationPermitted === false) {
+          reasons.push(`"${asset.title}" carries a NoDerivatives restriction and cannot be modified or synced into an exported Wrapped video.`);
+        }
         if (check.disclaimer) warnings.push(check.disclaimer);
         if (check.attributionNotice) attributions.push(check.attributionNotice);
         mix.soundtrack = {
@@ -97,7 +117,7 @@ export function buildAudioExportRequest(params: {
           licenceExpiresAt: asset.licence.expiresAt,
           permittedTerritories: asset.licence.permittedTerritories,
         };
-        if (check.allowed) verifiedAssetIds.push(asset.id);
+        if (check.allowed && asset.licence.rights.modificationPermitted !== false) verifiedAssetIds.push(asset.id);
       }
     } else {
       reasons.push('Discovery-only tracks (including YouTube previews) are not licensed for video export.');
@@ -201,7 +221,8 @@ async function loadSoundtrackBlob(project: WrappedProject, userAudioAssets: Audi
       st.source === 'user-local' ||
       st.source === 'ai-imported' ||
       st.source === 'extracted-local' ||
-      st.source === 'original-sound'
+      st.source === 'original-sound' ||
+      st.source === 'acquired-open-licence'
     ) {
       const asset = userAudioAssets.find(a => a.id === st.trackId);
       const blobId = st.mediaBlobId || asset?.mediaBlobId;

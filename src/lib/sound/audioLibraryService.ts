@@ -35,6 +35,7 @@ export function createDefaultSoundStudioState(): SoundStudioState {
     userAudioAssets: [],
     recentPreviewVideoIds: [],
     preferredRegion: 'NG',
+    rightsAuditLog: [],
   };
 }
 
@@ -54,6 +55,7 @@ export function ensureSoundStudioState(existing?: SoundStudioState): SoundStudio
       : [],
     recentPreviewVideoIds: Array.isArray(existing.recentPreviewVideoIds) ? existing.recentPreviewVideoIds : [],
     preferredRegion: existing.preferredRegion || 'NG',
+    rightsAuditLog: Array.isArray(existing.rightsAuditLog) ? existing.rightsAuditLog.slice(0, 120) : [],
   };
 }
 
@@ -309,5 +311,28 @@ export async function removeUserAudioAsset(
       })),
       userAudioAssets: state.userAudioAssets.filter(a => a.id !== assetId),
     },
+  };
+}
+
+export function recordAcquiredAudioInState(
+  state: SoundStudioState,
+  asset: AudioAsset,
+  auditRecord: NonNullable<SoundStudioState['rightsAuditLog']>[number]
+): SoundStudioState {
+  const alreadyPresent = state.userAudioAssets.some(a => a.id === asset.id);
+  return {
+    ...state,
+    userAudioAssets: alreadyPresent ? state.userAudioAssets : [asset, ...state.userAudioAssets],
+    rightsAuditLog: [auditRecord, ...(state.rightsAuditLog || [])].slice(0, 120),
+  };
+}
+
+export function appendRightsAuditLog(
+  state: SoundStudioState,
+  auditRecord: NonNullable<SoundStudioState['rightsAuditLog']>[number]
+): SoundStudioState {
+  return {
+    ...state,
+    rightsAuditLog: [auditRecord, ...(state.rightsAuditLog || [])].slice(0, 120),
   };
 }

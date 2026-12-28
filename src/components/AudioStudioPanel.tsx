@@ -23,7 +23,7 @@ type Props = {
   onAssetCreated: (asset: AudioAsset) => void;
   onDeleteAsset: (asset: AudioAsset) => void;
   onApplyEditedToWrapped: (params: {
-    source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+    source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound' | 'acquired-open-licence';
     id: string;
     trimStartSec: number;
     trimEndSec: number;
@@ -39,7 +39,7 @@ interface EditableSourceOption {
   id: string;
   label: string;
   group: 'Licensed Studio Music' | 'My Local / AI / Extracted Audio';
-  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound' | 'acquired-open-licence';
   durationSec: number;
   synthPresetId?: string;
   mediaBlobId?: string;
@@ -64,15 +64,17 @@ export default function AudioStudioPanel({
       synthPresetId: t.synthPresetId,
       rightsConfirmed: true,
     }));
-    const local: EditableSourceOption[] = userAudioAssets.map(a => ({
-      id: a.id,
-      label: `${a.title} · ${a.originLabel || 'Local Audio'} (${formatDurationTime(a.durationSec)})`,
-      group: 'My Local / AI / Extracted Audio',
-      source: a.source,
-      durationSec: Math.max(0.5, a.durationSec || 5),
-      mediaBlobId: a.mediaBlobId,
-      rightsConfirmed: a.userRightsConfirmed || a.source === 'original-sound',
-    }));
+    const local: EditableSourceOption[] = userAudioAssets
+      .filter(a => a.licence?.rights?.modificationPermitted !== false && a.licenceCode !== 'CC-BY-ND')
+      .map(a => ({
+        id: a.id,
+        label: `${a.title} · ${a.originLabel || 'Local Audio'} (${formatDurationTime(a.durationSec)})`,
+        group: 'My Local / AI / Extracted Audio',
+        source: a.source,
+        durationSec: Math.max(0.5, a.durationSec || 5),
+        mediaBlobId: a.mediaBlobId,
+        rightsConfirmed: a.userRightsConfirmed || a.source === 'original-sound',
+      }));
     return [...local, ...licensed];
   }, [userAudioAssets]);
 

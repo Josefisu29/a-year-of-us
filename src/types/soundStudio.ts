@@ -32,6 +32,7 @@ export type AudioSourceKind =
   | 'public-chart-discovery'
   | 'licensed-catalogue'
   | 'original-sound'
+  | 'acquired-open-licence'
   | 'user-local'
   | 'ai-imported'
   | 'extracted-local';
@@ -163,7 +164,7 @@ export interface AudioAsset {
   sampleRate?: number;
   channels?: number;
   createdAt: string;
-  source: 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+  source: 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound' | 'acquired-open-licence';
   originLabel?: string;
   generationModel?: string;
   generationDate?: string;
@@ -174,6 +175,26 @@ export interface AudioAsset {
   userRightsConfirmed: boolean;
   userRightsConfirmedAt?: string;
   licence: AudioLicence;
+  licenceCode?: 'CC0' | 'PD' | 'CC-BY' | 'CC-BY-SA' | 'CC-BY-NC' | 'CC-BY-ND' | 'CUSTOM' | 'UNKNOWN';
+  fileSha256?: string;
+  provenance?: {
+    provider: 'openverse' | 'wikimedia' | 'freesound' | 'local-catalogue' | 'user-audio';
+    providerLabel: string;
+    providerItemId: string;
+    sourcePageUrl: string;
+    creator: string;
+    creatorUrl?: string;
+    licenceCode: 'CC0' | 'PD' | 'CC-BY' | 'CC-BY-SA' | 'CC-BY-NC' | 'CC-BY-ND' | 'CUSTOM' | 'UNKNOWN';
+    licenceName: string;
+    licenceUrl?: string;
+    attributionText?: string;
+    acquiredAt: string;
+    verifiedByUserAt: string;
+    fileSha256: string;
+    compositionAndRecordingConfirmed?: boolean;
+    manualShareAlikeReviewed?: boolean;
+    nonCommercialPersonalOnly?: boolean;
+  };
   notes?: string;
 }
 
@@ -210,7 +231,7 @@ export interface SceneSoundCue {
 
 export interface SoundtrackSelection {
   trackId: string;
-  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound' | 'acquired-open-licence';
   title: string;
   artist: string;
   mood?: StoryMood;
@@ -240,7 +261,7 @@ export interface AudioMixConfiguration {
   channels: 2;
   soundtrack?: {
     trackId: string;
-    source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+    source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound' | 'acquired-open-licence';
     title: string;
     trimStartSec: number;
     trimEndSec: number;
@@ -302,6 +323,23 @@ export interface SoundStudioState {
   userAudioAssets: AudioAsset[];
   recentPreviewVideoIds: string[];
   preferredRegion: string;
+  rightsAuditLog?: Array<{
+    id: string;
+    timestamp: string;
+    action: 'acquired' | 'blocked' | 'export-verified' | 'export-blocked' | 'manual-review-confirmed';
+    provider: 'openverse' | 'wikimedia' | 'freesound' | 'local-catalogue' | 'user-audio';
+    providerItemId: string;
+    title: string;
+    licenceCode: 'CC0' | 'PD' | 'CC-BY' | 'CC-BY-SA' | 'CC-BY-NC' | 'CC-BY-ND' | 'CUSTOM' | 'UNKNOWN';
+    licenceUrl?: string;
+    sourcePageUrl: string;
+    attributionText?: string;
+    commercialIntent: boolean;
+    confirmedByUser: boolean;
+    outcome: 'allowed' | 'blocked';
+    reason?: string;
+    fileSha256?: string;
+  }>;
 }
 
 export interface SupportedMusicRegion {
@@ -312,7 +350,7 @@ export interface SupportedMusicRegion {
 }
 
 export interface PendingSoundtrackApply {
-  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound';
+  source: 'licensed-catalogue' | 'user-local' | 'ai-imported' | 'extracted-local' | 'original-sound' | 'acquired-open-licence';
   id: string;
   trimStartSec?: number;
   trimEndSec?: number;

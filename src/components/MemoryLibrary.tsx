@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Eye, FolderPlus, ImagePlus, Pencil, Plus, Search, Star, Tag, Trash2, Upload, X
+  Archive, Eye, FolderPlus, ImagePlus, Pencil, Plus, Printer, Search, Star, Tag, Trash2, Upload, X
 } from 'lucide-react';
 import type { Album, AlbumFolder, AppreciationCampaign, Celebration, CreativeDesign, JournalEntry, Letter, MediaAsset, Memory, Person, WrappedProject } from '../data/seed';
 import { formatSyncStateLabel } from '../lib/storageProvider';
-import { saveMediaBlob, deleteMediaBlob, getMediaBlob, readFileAsDataUrl } from '../lib/mediaStore';
+import { saveMediaBlob, deleteMediaBlob } from '../lib/mediaStore';
+import { embedMediaAssetsForHtml } from '../lib/mediaExport';
+import { printHtmlDocument } from '../lib/printHtml';
 import { parseLocalDate } from '../lib/calendar';
 import { MediaPreview } from './MediaPreview';
 import MemoryLightbox from './MemoryLightbox';
@@ -305,39 +307,54 @@ export default function MemoryLibrary({
     }
   };
 
-  const exportAlbum = async (album?: Album) => {
+  const buildAlbumHtml = async (album?: Album) => {
     const items = album ? memories.filter(memory => album.memoryIds.includes(memory.id) || memory.albumId === album.id) : filteredMemories;
-    if (!items.length) return notify('There are no memories in this collection yet.');
+    if (!items.length) return null;
     const ids = new Set(items.flatMap(memory => memory.mediaIds || []));
     const media = mediaAssets.filter(asset => ids.has(asset.id));
-    const embedded: Array<{ asset: MediaAsset; src: string }> = [];
+    const { embedded, skipped } = await embedMediaAssetsForHtml(media);
+    const content = items
+      .map(memory => {
+        const attached =
+          (memory.photo ? `<img loading="lazy" src="${escapeText(memory.photo)}" alt="Saved photograph">` : '') +
+          (memory.mediaIds || [])
+            .map(id => {
+              const src = embedded.get(id);
+              const asset = media.find(item => item.id === id);
+              if (!src || !asset) return '';
+              return asset.kind === 'video'
+                ? `<video controls preload="metadata" src="${src}"></video>`
+                : `<img loading="lazy" src="${src}" alt="${escapeText(asset.caption || asset.name)}">`;
+            })
+            .join('');
+        return `<article><p class="date">${escapeText(memory.date)} · ${escapeText(memory.category)}</p><h2>${escapeText(memory.title)}</h2><p>${escapeText(memory.caption)}</p><p class="people">${escapeText(memory.people.join(' · '))}</p>${attached ? `<div class="media">${attached}</div>` : ''}</article>`;
+      })
+      .join('');
+    const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeText(album?.name || 'Memory collection')} · A Year of Us</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f3ec;color:#2f4235;font:16px/1.7 system-ui;padding:28px;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{max-width:900px;margin:auto}h1,h2{font-family:Georgia,serif;font-weight:500}article{background:#fffefa;border:1px solid #e6e2d7;padding:28px;margin:20px 0;border-radius:12px}.date,.people{color:#8b907f;font-size:12px}.media{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:18px}.media img,.media video{width:100%;max-height:420px;object-fit:cover;border-radius:8px}footer{margin-top:36px;text-align:center;color:#6c756d;font-size:12px}@media print{body{background:white;padding:0}article{break-inside:avoid}}</style><main><p class="date">A YEAR OF US · MEMORY COLLECTION</p><h1>${escapeText(album?.name || 'A collection of memories')}</h1><p class="date">Exported ${new Date().toLocaleDateString()} · ${items.length} ${items.length === 1 ? 'memory' : 'memories'}</p>${content}<footer>Every Moment. Every Person. Every Reason to Be Grateful.</footer></main></html>`;
+    return { html, skipped };
+  };
+
+  const exportAlbum = async (album?: Album) => {
     try {
-      for (const asset of media) {
-        const blob = await getMediaBlob(asset.id);
-        if (blob && blob.size <= 20 * 1024 * 1024) embedded.push({ asset, src: await readFileAsDataUrl(blob) });
-      }
-      const content = items
-        .map(memory => {
-          const attached =
-            (memory.photo ? `<img loading="lazy" src="${escapeText(memory.photo)}" alt="Saved photograph">` : '') +
-            embedded
-              .filter(item => (memory.mediaIds || []).includes(item.asset.id))
-              .map(item =>
-                item.asset.kind === 'video'
-                  ? `<video controls preload="metadata" src="${item.src}"></video>`
-                  : `<img loading="lazy" src="${item.src}" alt="${escapeText(item.asset.caption || item.asset.name)}">`
-              )
-              .join('');
-          return `<article><p class="date">${escapeText(memory.date)} · ${escapeText(memory.category)}</p><h2>${escapeText(memory.title)}</h2><p>${escapeText(memory.caption)}</p><p class="people">${escapeText(memory.people.join(' · '))}</p><div class="media">${attached}</div></article>`;
-        })
-        .join('');
-      const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeText(album?.name || 'Memory collection')} · A Year of Us</title><style>body{margin:0;background:#f5f3ec;color:#2f4235;font:16px/1.7 system-ui;padding:28px}main{max-width:900px;margin:auto}h1,h2{font-family:Georgia,serif;font-weight:500}article{background:#fffefa;border:1px solid #e6e2d7;padding:28px;margin:20px 0;border-radius:12px}.date,.people{color:#8b907f;font-size:12px}.media{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:18px}.media img,.media video{width:100%;max-height:420px;object-fit:cover;border-radius:8px}@media print{body{background:white;padding:0}article{break-inside:avoid}}</style><main><p>A YEAR OF US · MEMORY COLLECTION</p><h1>${escapeText(album?.name || 'A collection of memories')}</h1><p>Exported ${new Date().toLocaleDateString()}</p>${content}<footer>Every Moment. Every Person. Every Reason to Be Grateful.</footer></main></html>`;
-      downloadBlob(`${slug(album?.name || 'memory-collection')}.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
+      const result = await buildAlbumHtml(album);
+      if (!result) return notify('There are no memories in this collection yet.');
+      downloadBlob(`${slug(album?.name || 'memory-collection')}.html`, new Blob([result.html], { type: 'text/html;charset=utf-8' }));
       notify(
-        `Collection exported.${media.length - embedded.length ? ` ${media.length - embedded.length} large file(s) omitted.` : ''}`
+        `Collection exported.${result.skipped ? ` ${result.skipped} oversized media file(s) omitted to keep the file fast.` : ''}`
       );
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not export this collection.');
+    }
+  };
+
+  const printAlbum = async (album?: Album) => {
+    try {
+      const result = await buildAlbumHtml(album);
+      if (!result) return notify('There are no memories in this collection yet.');
+      const ok = printHtmlDocument(result.html);
+      notify(ok ? 'Print dialog opened for your memory collection. Choose Save as PDF.' : 'Could not open the print dialog in this browser.');
+    } catch {
+      notify('Could not prepare this collection for printing.');
     }
   };
 
@@ -396,6 +413,9 @@ export default function MemoryLibrary({
           <option value="oldest">Oldest first</option>
           <option value="title">Title A–Z</option>
         </select>
+        <button className="btn btn-outline" onClick={() => void printAlbum(albums.find(album => album.id === activeAlbum))}>
+          <Printer size={15} /> Print / PDF
+        </button>
         <button className="btn btn-outline" onClick={() => void exportAlbum(albums.find(album => album.id === activeAlbum))}>
           <Archive size={15} /> Export collection
         </button>

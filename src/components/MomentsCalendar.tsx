@@ -22,6 +22,7 @@ const formatKey = (date: Date) => toLocalDateKey(date);
 
 export default function MomentsCalendar({ occasions, people, celebrations, onOccasionsChange, notify, focusOccasionId }: Props) {
   const [view, setView] = useState<'month' | 'week' | 'agenda'>('month');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'birthday' | 'occasion' | 'celebration'>('all');
   const [cursor, setCursor] = useState(() => localToday());
   const [selectedDate, setSelectedDate] = useState(() => formatKey(localToday()));
   const [editingId, setEditingId] = useState('');
@@ -97,7 +98,12 @@ export default function MomentsCalendar({ occasions, people, celebrations, onOcc
     return all.flatMap(event => expandRecurringEvent(event, from, to)).sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title));
   }, [occasions, people, celebrations, cursor, view]);
 
-  const selectedEvents = events.filter(event => event.date === selectedDate);
+  const filteredEvents = useMemo(
+    () => (sourceFilter === 'all' ? events : events.filter(event => event.source === sourceFilter)),
+    [events, sourceFilter]
+  );
+
+  const selectedEvents = filteredEvents.filter(event => event.date === selectedDate);
   const move = (direction: number) => {
     const next = new Date(cursor);
     if (view === 'week') next.setDate(next.getDate() + 7 * direction);
@@ -299,8 +305,21 @@ export default function MomentsCalendar({ occasions, people, celebrations, onOcc
     return all.flatMap(event => expandRecurringEvent(event, from, to)).sort((a, b) => a.date.localeCompare(b.date));
   }, [occasions, people, celebrations, cursor, view]);
 
+  const activePool = view === 'agenda' ? agendaEvents : events;
+  const sourceCounts = useMemo(() => ({
+    all: activePool.length,
+    birthday: activePool.filter(e => e.source === 'birthday').length,
+    occasion: activePool.filter(e => e.source === 'occasion').length,
+    celebration: activePool.filter(e => e.source === 'celebration').length,
+  }), [activePool]);
+
+  const filteredAgenda = useMemo(
+    () => (sourceFilter === 'all' ? agendaEvents : agendaEvents.filter(event => event.source === sourceFilter)),
+    [agendaEvents, sourceFilter]
+  );
+
   const label = view === 'agenda' ? String(cursor.getFullYear()) : cursor.toLocaleDateString('en', { month: 'long', year: 'numeric' });
-  const visibleAgenda = view === 'agenda' ? agendaEvents : selectedEvents;
+  const visibleAgenda = view === 'agenda' ? filteredAgenda : selectedEvents;
 
   return (
     <section className="feature-module moments-calendar-module">
@@ -349,6 +368,25 @@ export default function MomentsCalendar({ occasions, people, celebrations, onOcc
             <Upload size={14} /> Import
           </button>
         </div>
+      </div>
+      <div className="calendar-source-filters" role="tablist" aria-label="Filter calendar moments by category">
+        {([
+          { id: 'all', label: 'All moments' },
+          { id: 'birthday', label: 'Birthdays' },
+          { id: 'occasion', label: 'Occasions' },
+          { id: 'celebration', label: 'Celebrations' },
+        ] as const).map(tab => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={sourceFilter === tab.id}
+            className={sourceFilter === tab.id ? 'selected' : ''}
+            onClick={() => setSourceFilter(tab.id)}
+          >
+            {tab.label} <span>{sourceCounts[tab.id]}</span>
+          </button>
+        ))}
       </div>
       {showEditor && (
         <div className="feature-editor">
@@ -415,7 +453,7 @@ export default function MomentsCalendar({ occasions, people, celebrations, onOcc
           </div>
           {days.map(day => {
             const key = formatKey(day);
-            const dayEvents = events.filter(event => event.date === key);
+            const dayEvents = filteredEvents.filter(event => event.date === key);
             const currentMonth = view === 'week' || day.getMonth() === cursor.getMonth();
             return (
               <button

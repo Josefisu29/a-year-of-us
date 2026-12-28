@@ -12,6 +12,7 @@ export interface PlayableAudioItem {
   subtitle?: string;
   synthPresetId?: string;
   mediaBlobId?: string;
+  previewUrl?: string;
   canUseInWrapped: boolean;
 }
 
@@ -63,9 +64,11 @@ export function userAudioToPlayable(asset: AudioAsset): PlayableAudioItem {
     ? 'ACE-Step AI Import'
     : asset.source === 'extracted-local'
       ? 'Extracted Video Audio'
-      : asset.source === 'original-sound'
-        ? 'Procedural Sound Effect'
-        : 'My Audio');
+      : asset.source === 'acquired-open-licence'
+        ? 'Acquired Open-Licence'
+        : asset.source === 'original-sound'
+          ? 'Procedural Sound Effect'
+          : 'My Audio');
   const canUse = asset.userRightsConfirmed || asset.source === 'original-sound';
   return {
     id: asset.id,
@@ -208,6 +211,8 @@ class AudioPlaybackService {
         }
         srcUrl = URL.createObjectURL(blob);
         this.activeObjectUrl = srcUrl;
+      } else if (item.previewUrl && /^https:\/\//i.test(item.previewUrl)) {
+        srcUrl = item.previewUrl;
       } else {
         throw new Error('No playable audio source is attached to this item.');
       }

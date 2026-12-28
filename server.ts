@@ -13,6 +13,8 @@ import {
   FfmpegAudioExtractor,
   type ExtractAudioFormat,
 } from './server/ffmpegAudioExtractor.ts';
+import { UniversalAudioService } from './server/universalAudioService.ts';
+import type { AcquisitionConfirmationPayload, UniversalSearchCategory } from './src/types/universalAudio.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,10 +29,12 @@ export function createApiApp(
   options?: {
     aiRateLimiter?: SlidingWindowRateLimiter;
     publishRateLimiter?: SlidingWindowRateLimiter;
+    universalAudioService?: UniversalAudioService;
   }
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
   const publishRateLimiter = options?.publishRateLimiter ?? new SlidingWindowRateLimiter(30, 15 * 60 * 1000);
+  const universalAudio = options?.universalAudioService ?? new UniversalAudioService({ musicDiscovery: musicService });
   const app = express();
   app.set('trust proxy', 1);
 
@@ -598,6 +602,170 @@ export function createApiApp(
   app.post('/api/music/validate-export', (req: Request, res: Response) => {
     const verdict = validateServerAudioExportRequest(req.body);
     res.status(verdict.allowed ? 200 : 403).json(verdict);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Universal Audio Search, Rights Validation & Authorised Acquisition
+  // (Openverse Primary, Wikimedia Commons Secondary, Freesound Optional/Disabled,
+  //  YouTube Discovery-Only. Zero SaveFrom automation. Strict host allowlist.)
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/audio/universal/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      providers: universalAudio.getProviderStatuses(),
+    });
+  });
+
+  app.get('/api/audio/universal/search', async (req: Request, res: Response) => {
+    const verdict = universalAudio.searchRateLimiter.check(getClientIp(req));
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({
+        error: `Universal audio search rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+      });
+      return;
+    }
+
+    try {
+      const query = typeof req.query.q === 'string' ? req.query.q : '';
+      const providers =
+        typeof req.query.providers === 'string' && req.query.providers.trim()
+          ? req.query.providers.split(',').map(p => p.trim()).filter(Boolean)
+          : undefined;
+      const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
+      const validCats: UniversalSearchCategory[] = [
+        'all',
+        'music',
+        'instrumentals',
+        'sound-effects',
+        'ambient',
+        'voice-narration',
+        'user-audio',
+        'public-domain',
+        'creative-commons',
+      ];
+      const category: UniversalSearchCategory = validCats.includes(rawCat as UniversalSearchCategory)
+        ? (rawCat as UniversalSearchCategory)
+        : 'all';
+      const licence = typeof req.query.licence === 'string' ? req.query.licence : 'all';
+      const creator = typeof req.query.creator === 'string' ? req.query.creator : '';
+      const region = typeof req.query.region === 'string' ? req.query.region : 'NG';
+      const limit = Math.max(1, Math.min(15, Number(req.query.limit || 10)));
+
+      const result = await universalAudio.searchUniversal({
+        query,
+        providers,
+        category,
+        licence,
+        creator,
+        region,
+        limit,
+      });
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'Universal audio search could not be completed right now.' });
+    }
+  });
+
+  app.get('/api/audio/universal/metadata', async (req: Request, res: Response) => {
+    const verdict = universalAudio.searchRateLimiter.check(getClientIp(req));
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({ error: `Rate limit reached. Retry in ${verdict.retryAfterSec} seconds.` });
+      return;
+    }
+
+    const provider = String(req.query.provider || '').trim().toLowerCase();
+    const id = String(req.query.id || '').trim();
+    if ((provider !== 'openverse' && provider !== 'wikimedia' && provider !== 'freesound') || !id) {
+      res.status(400).json({ error: 'Valid provider (openverse, wikimedia, or freesound) and item ID are required.' });
+      return;
+    }
+
+    try {
+      const item = await universalAudio.fetchAuthoritativeMetadata(provider, id);
+      if (!item) {
+        res.status(404).json({ error: 'Audio metadata could not be retrieved from the selected provider.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'private, max-age=120');
+      res.json({ item });
+    } catch {
+      res.status(502).json({ error: 'Could not retrieve provider metadata right now.' });
+    }
+  });
+
+  app.post('/api/audio/universal/acquire', async (req: Request, res: Response) => {
+    const verdict = universalAudio.acquireRateLimiter.check(getClientIp(req));
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({
+        error: `Audio acquisition rate limit reached. Please retry in ${verdict.retryAfterSec} seconds.`,
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const provider = String(body.provider || '').trim().toLowerCase();
+    const providerItemId = String(body.providerItemId || '').trim();
+
+    if ((provider !== 'openverse' && provider !== 'wikimedia' && provider !== 'freesound') || !providerItemId) {
+      res.status(400).json({
+        error: 'Authorised acquisition requires a valid provider (openverse, wikimedia, or freesound) and item ID. Arbitrary URLs are never accepted.',
+        code: 'INVALID_PROVIDER_REQUEST',
+      });
+      return;
+    }
+
+    const intendedRaw = String(body.intendedUse || 'personal-wrapped');
+    const intendedUse: AcquisitionConfirmationPayload['intendedUse'] =
+      intendedRaw === 'commercial-project' || intendedRaw === 'reference-only'
+        ? intendedRaw
+        : 'personal-wrapped';
+
+    try {
+      const acquired = await universalAudio.acquireAudio({
+        provider,
+        providerItemId,
+        intendedUse,
+        commercialIntent: Boolean(body.commercialIntent),
+        confirmedByUser: Boolean(body.confirmedByUser),
+        confirmedSourceVerified: Boolean(body.confirmedSourceVerified),
+        confirmedCompositionAndRecording: Boolean(body.confirmedCompositionAndRecording),
+        confirmedAttributionPreserved: Boolean(body.confirmedAttributionPreserved),
+        confirmedShareAlikeReviewed: Boolean(body.confirmedShareAlikeReviewed),
+        confirmedNonCommercialOnly: Boolean(body.confirmedNonCommercialOnly),
+        confirmedWrittenNdPermission: Boolean(body.confirmedWrittenNdPermission),
+      });
+
+      res.setHeader('Content-Type', acquired.mimeType);
+      res.setHeader('Content-Length', String(acquired.buffer.length));
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Audio-Filename', encodeURIComponent(acquired.fileName));
+      res.setHeader('X-Audio-Sha256', acquired.sha256);
+      res.setHeader('X-Audio-Licence-Code', acquired.licenceCode);
+      res.setHeader('X-Audio-Provider', acquired.candidate.provider);
+      res.setHeader('X-Audio-Provider-Label', encodeURIComponent(acquired.candidate.providerLabel));
+      res.setHeader('X-Audio-Title', encodeURIComponent(acquired.candidate.title));
+      res.setHeader('X-Audio-Creator', encodeURIComponent(acquired.candidate.creator));
+      res.setHeader('X-Audio-Source-Url', encodeURIComponent(acquired.candidate.sourcePageUrl));
+      res.setHeader('X-Audio-Licence-Url', encodeURIComponent(acquired.candidate.licenceUrl || ''));
+      res.setHeader('X-Audio-Attribution', encodeURIComponent(acquired.candidate.attributionText || ''));
+      res.send(acquired.buffer);
+    } catch (error) {
+      const e = error as { statusCode?: number; code?: string; sourcePageUrl?: string };
+      const status = typeof e?.statusCode === 'number' ? e.statusCode : 422;
+      res.status(status).json({
+        error: error instanceof Error ? error.message : 'Authorised audio acquisition could not be completed.',
+        code: e?.code || 'ACQUISITION_FAILED',
+        sourcePageUrl: e?.sourcePageUrl,
+      });
+    }
   });
 
   // ---------------------------------------------------------------------------

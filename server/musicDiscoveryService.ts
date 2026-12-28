@@ -600,13 +600,23 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
 
   if (soundtrack) {
     const src = String(soundtrack.source || '');
-    const allowedSources = ['licensed-catalogue', 'user-local', 'ai-imported', 'extracted-local', 'original-sound'];
+    const allowedSources = [
+      'licensed-catalogue',
+      'acquired-open-licence',
+      'user-local',
+      'ai-imported',
+      'extracted-local',
+      'original-sound',
+    ];
     if (!allowedSources.includes(src)) {
       reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" is a discovery-only source (${src}) and is not licensed for video export.`);
     }
     const lifecycle = soundtrack.rights?.lifecycleState;
     if (lifecycle === 'revoked' || lifecycle === 'expired' || lifecycle === 'restricted' || lifecycle === 'pending') {
       reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" has licence state "${lifecycle}" and cannot be exported.`);
+    }
+    if (soundtrack.rights?.modificationPermitted === false) {
+      reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" prohibits modification or derivative adaptation (e.g. NoDerivatives licence) and cannot be used in Wrapped exports.`);
     }
     if (!soundtrack.rights?.audiovisualSync) {
       reasons.push(`Track "${soundtrack.title || soundtrack.trackId}" does not grant audiovisual synchronisation rights.`);
@@ -634,6 +644,8 @@ export function validateServerAudioExportRequest(request: Partial<AudioExportReq
       warnings.push('User-imported or video-extracted audio relies on your personal rights confirmation and does not prove copyright ownership.');
     } else if (src === 'ai-imported') {
       warnings.push('Imported AI-generated audio follows provider terms and does not guarantee copyright ownership or exclusivity.');
+    } else if (src === 'acquired-open-licence') {
+      warnings.push('Acquired open-licence audio: retain required creator credits and respect non-commercial or share-alike terms where applicable.');
     }
     if (soundtrack.rights?.attributionRequired && soundtrack.rights.attributionText) {
       attributions.push(soundtrack.rights.attributionText);

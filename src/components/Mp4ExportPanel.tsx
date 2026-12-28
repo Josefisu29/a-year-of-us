@@ -9,7 +9,7 @@ import {
   type VideoExportCapabilities
 } from '../lib/mp4Renderer';
 import { totalScenesDuration } from '../lib/sceneHistory';
-import { buildAudioExportRequest } from '../lib/sound/audioExportAdapter';
+import { buildAudioExportRequest, suggestEligibleExportAlternatives } from '../lib/sound/audioExportAdapter';
 import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
@@ -243,13 +243,15 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
                 {project.soundtrack
                   ? `${project.soundtrack.source === 'licensed-catalogue'
                     ? 'Licensed Studio Original'
-                    : project.soundtrack.source === 'ai-imported'
-                      ? 'ACE-Step AI Import (User Confirmed)'
-                      : project.soundtrack.source === 'extracted-local'
-                        ? 'Local Video Extraction (User Confirmed)'
-                        : project.soundtrack.source === 'original-sound'
-                          ? 'First-Party Procedural Audio'
-                          : 'User Rights Confirmed'}${project.soundtrack.narrationTitle ? ` · Narration: ${project.soundtrack.narrationTitle}` : ''} · ${audioCheck.request.mix.sceneCues.length} scene cue(s)`
+                    : project.soundtrack.source === 'acquired-open-licence'
+                      ? 'Acquired Open-Licence Audio (Verified)'
+                      : project.soundtrack.source === 'ai-imported'
+                        ? 'ACE-Step AI Import (User Confirmed)'
+                        : project.soundtrack.source === 'extracted-local'
+                          ? 'Local Video Extraction (User Confirmed)'
+                          : project.soundtrack.source === 'original-sound'
+                            ? 'First-Party Procedural Audio'
+                            : 'User Rights Confirmed'}${project.soundtrack.narrationTitle ? ` · Narration: ${project.soundtrack.narrationTitle}` : ''} · ${audioCheck.request.mix.sceneCues.length} scene cue(s)`
                   : 'YouTube discovery tracks are never mixed into video exports.'}
                 {audioCheck.clientValidation.attributions && audioCheck.clientValidation.attributions.length > 0
                   ? ` · Attribution: ${audioCheck.clientValidation.attributions[0]}`
@@ -263,6 +265,12 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
             <div>
               <strong>Audio rights check blocked export</strong>
               <span>{audioCheck.clientValidation.reasons.join(' ')}</span>
+              <span className="mp4-alt-suggestions">
+                Eligible alternatives in Sound Studio:{' '}
+                {suggestEligibleExportAlternatives(project.soundtrack?.mood, 3)
+                  .map(alt => `${alt.title} (${alt.genre})`)
+                  .join(' · ')}
+              </span>
             </div>
           </>
         )}
