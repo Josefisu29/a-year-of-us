@@ -9,6 +9,16 @@ export type Experience = {
   date: string; status: string; theme: string; favorite: boolean; demo: boolean;
   photo?: string; signature?: string;
   soundEffectId?: string; soundEffectTitle?: string; soundEffectVolume?: number;
+  backgroundTrackId?: string;
+  backgroundTrackSource?: 'hardcoded' | 'user-audio' | 'online';
+  backgroundTrackTitle?: string;
+  backgroundTrackVolume?: number;
+  backgroundTrackFade?: boolean;
+  backgroundTrackAutoplay?: boolean;
+  backgroundTrackUrl?: string;
+  backgroundTrackProvider?: 'openverse' | 'wikimedia';
+  backgroundTrackAttribution?: string;
+  backgroundTrackLicenceName?: string;
 };
 export type Memory = {
   id: string; title: string; date: string; category: string; caption: string;

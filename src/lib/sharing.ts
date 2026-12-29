@@ -9,6 +9,18 @@ export type PublicExperiencePayload = {
   experienceType: string;
   theme: string;
   publishedAt: string;
+  backgroundTrackId?: string;
+  backgroundTrackSource?: 'hardcoded' | 'online';
+  backgroundTrackTitle?: string;
+  backgroundTrackUrl?: string;
+  backgroundTrackProvider?: 'openverse' | 'wikimedia';
+  backgroundTrackAttribution?: string;
+  backgroundTrackVolume?: number;
+  backgroundTrackFade?: boolean;
+  backgroundTrackAutoplay?: boolean;
+  soundEffectId?: string;
+  soundEffectTitle?: string;
+  soundEffectVolume?: number;
 };
 
 export type PublicWrappedPayload = {
@@ -78,15 +90,53 @@ export function readFragmentPayload<T>(key: 'share' | 'invite'): T | null {
   }
 }
 
+export function isSafePublicAudioUrl(url: unknown): boolean {
+  if (typeof url !== 'string' || !url.trim() || url.length > 1000) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isValidPublicExperience(value: unknown): value is PublicExperiencePayload {
   if (!value || typeof value !== 'object') return false;
   const item = value as Record<string, unknown>;
-  return item.kind === 'public-experience' && item.version === 1
+  const baseValid = item.kind === 'public-experience' && item.version === 1
     && typeof item.title === 'string' && item.title.length <= 180
     && typeof item.recipient === 'string' && item.recipient.length <= 120
     && typeof item.message === 'string' && item.message.length <= 6000
     && typeof item.experienceType === 'string' && item.experienceType.length <= 60
-    && typeof item.theme === 'string' && ['evergreen', 'champagne', 'cranberry', 'midnight', 'linen', 'terracotta'].includes(item.theme)
+    && typeof item.theme === 'string' && ['evergreen', 'champagne', 'cranberry', 'midnight', 'linen', 'terracotta'].includes(item.theme);
+  if (!baseValid) return false;
+
+  if (item.backgroundTrackId !== undefined && (typeof item.backgroundTrackId !== 'string' || item.backgroundTrackId.length > 160)) return false;
+  if (item.backgroundTrackSource !== undefined && item.backgroundTrackSource !== 'hardcoded' && item.backgroundTrackSource !== 'online') return false;
+  if (item.backgroundTrackTitle !== undefined && (typeof item.backgroundTrackTitle !== 'string' || item.backgroundTrackTitle.length > 160)) return false;
+  if (item.backgroundTrackUrl !== undefined && !isSafePublicAudioUrl(item.backgroundTrackUrl)) return false;
+  if (item.backgroundTrackProvider !== undefined && item.backgroundTrackProvider !== 'openverse' && item.backgroundTrackProvider !== 'wikimedia') return false;
+  if (item.backgroundTrackAttribution !== undefined && (typeof item.backgroundTrackAttribution !== 'string' || item.backgroundTrackAttribution.length > 320)) return false;
+  if (item.backgroundTrackVolume !== undefined && (typeof item.backgroundTrackVolume !== 'number' || !Number.isFinite(item.backgroundTrackVolume) || item.backgroundTrackVolume < 0.05 || item.backgroundTrackVolume > 1)) return false;
+  if (item.backgroundTrackFade !== undefined && typeof item.backgroundTrackFade !== 'boolean') return false;
+  if (item.backgroundTrackAutoplay !== undefined && typeof item.backgroundTrackAutoplay !== 'boolean') return false;
+  if (item.soundEffectId !== undefined && (typeof item.soundEffectId !== 'string' || item.soundEffectId.length > 120)) return false;
+  if (item.soundEffectTitle !== undefined && (typeof item.soundEffectTitle !== 'string' || item.soundEffectTitle.length > 140)) return false;
+  if (item.soundEffectVolume !== undefined && (typeof item.soundEffectVolume !== 'number' || !Number.isFinite(item.soundEffectVolume) || item.soundEffectVolume < 0.05 || item.soundEffectVolume > 1)) return false;
+  return true;
 }
 
 export function isValidPublicWrapped(value: unknown): value is PublicWrappedPayload {

@@ -3,7 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Activity, AlertTriangle, ArrowRight, Bell, BellRing, BookHeart, BriefcaseBusiness, CalendarDays,
   CalendarHeart, Check, CheckCircle2, ChevronRight, Clock3, Cloud,
-  CloudOff, Compass, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, FolderKanban, Gift,
+  CloudOff, Compass, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, FolderKanban, Gift, Globe,
   HardDrive, Heart, ImagePlus, Inbox, Info, LayoutDashboard, Link2, LockKeyhole, Mail,
   Menu, MessageSquare, Music2, Palette, Pause, Pencil, Play, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
   Smartphone, Sparkles, Sprout, Star, Trash2, Upload, UserPlus, Users, UsersRound, Volume2, X,
@@ -16,7 +16,7 @@ import {
 } from './data/seed';
 import { loadWorkspace, saveWorkspace, eraseWorkspace, requestPersistentStorage, migrateWorkspace } from './lib/localStore';
 import {
-  buildFragmentLink, readFragmentPayload, isValidPublicExperience, isValidCircleInvite,
+  buildFragmentLink, readFragmentPayload, isValidPublicExperience, isValidCircleInvite, isSafePublicAudioUrl,
   makeContributionPack, makeSpaceSnapshotPack, isValidPublicWrapped, type PublicExperiencePayload, type PublicWrappedPayload, type CircleInvitePayload
 } from './lib/sharing';
 import { requestLocalNotificationPermission, showLocalNotification } from './lib/localNotifications';
@@ -45,8 +45,23 @@ import IntroSplash from './components/IntroSplash';
 import PersonDetailModal from './components/PersonDetailModal';
 import QrCodeModal from './components/QrCodeModal';
 import SoundEffectsPickerModal, { resolvePreviewUrlForHardcodedSound } from './components/SoundEffectsPickerModal';
+import ExperienceOnlineAudioModal from './components/ExperienceOnlineAudioModal';
 import SoundPlayerBar from './components/SoundPlayerBar';
 import { findHardcodedSoundById } from './lib/sound/hardcodedSoundLibrary';
+import {
+  applyExperienceBgTrack,
+  applyExperienceOnlineBgTrack,
+  buildExperienceBgTrackValue,
+  clampAudioVolume,
+  getExperienceBgTrackOptions,
+  rampAudioElementVolume,
+  updateExperienceBgAudioSettings,
+} from './lib/sound/experienceBackgroundAudio';
+import {
+  blobToDataUrl,
+  buildStandaloneExperienceHtml,
+  type StandaloneHtmlAudioBundle,
+} from './lib/sound/experienceHtmlExport';
 import { OnboardingChecklistCard, SystemOnboardingModal } from './components/SystemOnboarding';
 import {
   INTRO_SESSION_KEY,
@@ -190,7 +205,6 @@ const typeLabel = (type: string) => ({
 const formatDate = (value: string) =>
   new Date(value + (value.length === 10 ? 'T12:00:00' : '')).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
 const uid = (prefix: string) => prefix + '-' + Math.random().toString(36).slice(2, 9);
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 const coverClass = (theme: string) => 'cover cover-' + (theme || 'linen');
 
 function readSimpleHashParam(key: string): string {
@@ -257,6 +271,139 @@ function App() {
 
 function PublicSharePage({ share }: { share: PublicExperiencePayload }) {
   const [copied, setCopied] = useState(false);
+  const [bgPlaying, setBgPlaying] = useState(false);
+  const [sfxPlaying, setSfxPlaying] = useState(false);
+  const [bgVol, setBgVol] = useState(() => clampAudioVolume(share.backgroundTrackVolume, 0.48));
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgUrlRef = useRef<string | null>(null);
+  const bgRampCancelRef = useRef<(() => void) | null>(null);
+  const sfxAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sfxUrlRef = useRef<string | null>(null);
+
+  const hasSharedBg = Boolean(
+    (share.backgroundTrackSource === 'online' && isSafePublicAudioUrl(share.backgroundTrackUrl)) ||
+    (share.backgroundTrackId && findHardcodedSoundById(share.backgroundTrackId))
+  );
+  const hasSharedSfx = Boolean(share.soundEffectId && findHardcodedSoundById(share.soundEffectId));
+  const useFade = share.backgroundTrackFade !== false;
+
+  const stopSharedBg = useCallback((immediate = false) => {
+    if (bgRampCancelRef.current) {
+      bgRampCancelRef.current();
+      bgRampCancelRef.current = null;
+    }
+    const audio = bgAudioRef.current;
+    if (!audio) {
+      setBgPlaying(false);
+      return;
+    }
+    const finalize = () => {
+      audio.pause();
+      audio.src = '';
+      if (bgUrlRef.current) {
+        try { URL.revokeObjectURL(bgUrlRef.current); } catch { /* ignore */ }
+        bgUrlRef.current = null;
+      }
+      setBgPlaying(false);
+    };
+    if (!immediate && useFade && !audio.paused && audio.volume > 0.02) {
+      bgRampCancelRef.current = rampAudioElementVolume(audio, audio.volume, 0, 380, finalize);
+    } else {
+      finalize();
+    }
+  }, [useFade]);
+
+  const startSharedBg = useCallback(() => {
+    if (!hasSharedBg) return;
+    if (bgRampCancelRef.current) {
+      bgRampCancelRef.current();
+      bgRampCancelRef.current = null;
+    }
+    let playableUrl = '';
+    let shouldRevoke = false;
+    if (share.backgroundTrackSource === 'online' && isSafePublicAudioUrl(share.backgroundTrackUrl)) {
+      playableUrl = share.backgroundTrackUrl!;
+    } else if (share.backgroundTrackId) {
+      const entry = findHardcodedSoundById(share.backgroundTrackId);
+      const resolved = entry ? resolvePreviewUrlForHardcodedSound(entry) : null;
+      if (resolved) {
+        playableUrl = resolved.url;
+        shouldRevoke = resolved.revokeAfter;
+      }
+    }
+    if (!playableUrl) return;
+    if (bgUrlRef.current) {
+      try { URL.revokeObjectURL(bgUrlRef.current); } catch { /* ignore */ }
+      bgUrlRef.current = null;
+    }
+    if (shouldRevoke) bgUrlRef.current = playableUrl;
+    const audio = bgAudioRef.current || new Audio();
+    bgAudioRef.current = audio;
+    audio.src = playableUrl;
+    audio.loop = true;
+    audio.volume = useFade ? 0.02 : bgVol;
+    audio.onerror = () => stopSharedBg(true);
+    setAutoplayBlocked(false);
+    void audio.play().then(() => {
+      setBgPlaying(true);
+      if (useFade) {
+        bgRampCancelRef.current = rampAudioElementVolume(audio, 0.02, bgVol, 650);
+      }
+    }).catch(() => {
+      setBgPlaying(false);
+      setAutoplayBlocked(true);
+    });
+  }, [bgVol, hasSharedBg, share.backgroundTrackId, share.backgroundTrackSource, share.backgroundTrackUrl, stopSharedBg, useFade]);
+
+  const toggleSharedBg = () => {
+    if (bgPlaying) stopSharedBg(false);
+    else startSharedBg();
+  };
+
+  const playSharedSfx = () => {
+    if (!share.soundEffectId) return;
+    const entry = findHardcodedSoundById(share.soundEffectId);
+    const resolved = entry ? resolvePreviewUrlForHardcodedSound(entry) : null;
+    if (!resolved) return;
+    if (sfxUrlRef.current) {
+      try { URL.revokeObjectURL(sfxUrlRef.current); } catch { /* ignore */ }
+      sfxUrlRef.current = null;
+    }
+    if (resolved.revokeAfter) sfxUrlRef.current = resolved.url;
+    const audio = sfxAudioRef.current || new Audio();
+    sfxAudioRef.current = audio;
+    audio.src = resolved.url;
+    audio.volume = clampAudioVolume(share.soundEffectVolume, 0.72);
+    audio.onended = () => setSfxPlaying(false);
+    audio.onerror = () => setSfxPlaying(false);
+    setSfxPlaying(true);
+    void audio.play().catch(() => setSfxPlaying(false));
+  };
+
+  useEffect(() => {
+    if (bgAudioRef.current && bgPlaying) {
+      bgAudioRef.current.volume = bgVol;
+    }
+  }, [bgPlaying, bgVol]);
+
+  useEffect(() => {
+    if (share.backgroundTrackAutoplay && hasSharedBg) {
+      startSharedBg();
+    }
+    return () => {
+      stopSharedBg(true);
+      if (sfxAudioRef.current) {
+        sfxAudioRef.current.pause();
+        sfxAudioRef.current.src = '';
+      }
+      if (sfxUrlRef.current) {
+        try { URL.revokeObjectURL(sfxUrlRef.current); } catch { /* ignore */ }
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const copyCurrentLink = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -282,7 +429,46 @@ function PublicSharePage({ share }: { share: PublicExperiencePayload }) {
         <p>{share.message}</p>
         <span className="cover-foot">SHARED WITH APPRECIATION</span>
       </article>
-      <p className="public-share-note">A personal keepsake shared through A Year of Us. This page contains the words in the link; it does not expose the sender’s private workspace.</p>
+      {(hasSharedBg || hasSharedSfx) && (
+        <section className="public-share-audio" aria-label="Shared keepsake audio">
+          <div className="public-share-audio-row">
+            {hasSharedBg && (
+              <>
+                <button type="button" className={bgPlaying ? 'btn btn-gold' : 'btn btn-dark'} onClick={toggleSharedBg}>
+                  {bgPlaying ? <><Pause size={15} /> Pause music</> : <><Play size={15} /> Play music</>}
+                </button>
+                <span className="public-share-audio-title">
+                  <Music2 size={14} aria-hidden="true" /> {share.backgroundTrackTitle || 'Background music'}
+                </span>
+                <label className="public-share-vol">
+                  <span>Vol</span>
+                  <input
+                    type="range"
+                    min={10}
+                    max={100}
+                    value={Math.round(bgVol * 100)}
+                    onChange={e => setBgVol(clampAudioVolume(Number(e.target.value) / 100, 0.48))}
+                    aria-label="Keepsake music volume"
+                  />
+                  <span>{Math.round(bgVol * 100)}%</span>
+                </label>
+              </>
+            )}
+            {hasSharedSfx && (
+              <button type="button" className="btn btn-outline" onClick={playSharedSfx}>
+                <Volume2 size={15} /> {sfxPlaying ? 'Playing effect…' : (share.soundEffectTitle || 'Play sound effect')}
+              </button>
+            )}
+          </div>
+          {autoplayBlocked && (
+            <p className="public-share-audio-meta">Tap “Play music” above to listen to the keepsake soundtrack.</p>
+          )}
+          {share.backgroundTrackAttribution && (
+            <p className="public-share-audio-meta">{share.backgroundTrackAttribution}</p>
+          )}
+        </section>
+      )}
+      <p className="public-share-note">A personal keepsake shared through A Year of Us. This page contains only what is in the link; it does not expose the sender’s private workspace.</p>
       <div className="public-share-actions">
         <button className="btn btn-dark" onClick={copyCurrentLink}><Copy size={15} />{copied ? 'Link copied' : 'Copy this link'}</button>
         <a className="btn btn-outline" href={window.location.pathname}>Explore A Year of Us <ArrowRight size={15} /></a>
@@ -429,7 +615,40 @@ function WorkspaceApp({
     }
   }, [playingExpSfxId, stopExperienceSfx]);
 
-  useEffect(() => () => stopExperienceSfx(), [stopExperienceSfx]);
+  const [onlinePickerExp, setOnlinePickerExp] = useState<Experience | null>(null);
+  const [playingExpBgId, setPlayingExpBgId] = useState('');
+  const expBgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const expBgTempUrlRef = useRef<string | null>(null);
+  const expBgRampCancelRef = useRef<(() => void) | null>(null);
+
+  const stopExperienceBgTrack = useCallback((fadeOut = false) => {
+    if (expBgRampCancelRef.current) {
+      expBgRampCancelRef.current();
+      expBgRampCancelRef.current = null;
+    }
+    const audio = expBgAudioRef.current;
+    const finalize = () => {
+      if (audio) {
+        audio.pause();
+        audio.src = '';
+      }
+      if (expBgTempUrlRef.current) {
+        try { URL.revokeObjectURL(expBgTempUrlRef.current); } catch { /* ignore */ }
+        expBgTempUrlRef.current = null;
+      }
+      setPlayingExpBgId('');
+    };
+    if (fadeOut && audio && !audio.paused && audio.volume > 0.02) {
+      expBgRampCancelRef.current = rampAudioElementVolume(audio, audio.volume, 0, 380, finalize);
+    } else {
+      finalize();
+    }
+  }, []);
+
+  useEffect(() => () => {
+    stopExperienceSfx();
+    stopExperienceBgTrack(false);
+  }, [stopExperienceSfx, stopExperienceBgTrack]);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('All');
   const [toast, setToast] = useState('');
@@ -685,6 +904,121 @@ function WorkspaceApp({
     setData(current => (current ? { ...current, ...patch } : current));
   }, []);
 
+  const toggleExperienceBgTrack = useCallback(async (item: Experience) => {
+    if (!item.backgroundTrackId) return;
+    const useFade = item.backgroundTrackFade !== false;
+    if (playingExpBgId === item.id) {
+      stopExperienceBgTrack(useFade);
+      return;
+    }
+    stopExperienceBgTrack(false);
+    try {
+      let playableUrl = '';
+      let shouldRevoke = false;
+      if (item.backgroundTrackSource === 'online') {
+        if (!isSafePublicAudioUrl(item.backgroundTrackUrl)) {
+          notify('This online track URL is unavailable. Pick another track.');
+          return;
+        }
+        playableUrl = item.backgroundTrackUrl!;
+      } else if (item.backgroundTrackSource === 'user-audio') {
+        const userAsset = data?.soundStudio?.userAudioAssets.find(a => a.id === item.backgroundTrackId);
+        if (!userAsset) {
+          notify('This local audio track is not stored on this device. Pick another track or restore a backup.');
+          return;
+        }
+        const blob = await getMediaBlob(userAsset.mediaBlobId);
+        if (!blob) {
+          notify('Audio file missing from device storage. Re-import it in Sound Studio → My Audio.');
+          return;
+        }
+        playableUrl = URL.createObjectURL(blob);
+        shouldRevoke = true;
+      } else {
+        const entry = findHardcodedSoundById(item.backgroundTrackId);
+        if (!entry) return;
+        const resolved = resolvePreviewUrlForHardcodedSound(entry);
+        if (!resolved) return;
+        playableUrl = resolved.url;
+        shouldRevoke = resolved.revokeAfter;
+      }
+      if (shouldRevoke) expBgTempUrlRef.current = playableUrl;
+      const targetVol = clampAudioVolume(item.backgroundTrackVolume, 0.48);
+      const audio = expBgAudioRef.current || new Audio();
+      expBgAudioRef.current = audio;
+      audio.src = playableUrl;
+      audio.loop = true;
+      audio.volume = useFade ? 0.02 : targetVol;
+      audio.onerror = () => stopExperienceBgTrack(false);
+      setPlayingExpBgId(item.id);
+      void audio.play().then(() => {
+        if (useFade) {
+          expBgRampCancelRef.current = rampAudioElementVolume(audio, 0.02, targetVol, 650);
+        }
+      }).catch(() => stopExperienceBgTrack(false));
+    } catch {
+      stopExperienceBgTrack(false);
+    }
+  }, [data, notify, playingExpBgId, stopExperienceBgTrack]);
+
+  const handleSelectExperienceBgTrack = useCallback((item: Experience, rawValue: string) => {
+    if (!data) return;
+    if (playingExpBgId === item.id) {
+      stopExperienceBgTrack(false);
+    }
+    const updated = applyExperienceBgTrack(
+      item,
+      rawValue,
+      data.soundStudio?.userAudioAssets || []
+    );
+    updateData({
+      experiences: data.experiences.map(e => (e.id === updated.id ? updated : e)),
+    });
+    if (active?.id === updated.id) setActive(updated);
+    notify(
+      updated.backgroundTrackTitle
+        ? `Background track set to “${updated.backgroundTrackTitle}” for “${updated.title}”.`
+        : `Cleared background track for “${updated.title}”.`
+    );
+  }, [active, data, notify, playingExpBgId, stopExperienceBgTrack, updateData]);
+
+  const handleUpdateExperienceBgSettings = useCallback((
+    item: Experience,
+    patch: { volume?: number; fade?: boolean; autoplay?: boolean }
+  ) => {
+    if (!data) return;
+    const updated = updateExperienceBgAudioSettings(item, patch);
+    updateData({
+      experiences: data.experiences.map(e => (e.id === updated.id ? updated : e)),
+    });
+    if (active?.id === updated.id) setActive(updated);
+    if (patch.volume !== undefined && playingExpBgId === item.id && expBgAudioRef.current) {
+      if (expBgRampCancelRef.current) {
+        expBgRampCancelRef.current();
+        expBgRampCancelRef.current = null;
+      }
+      expBgAudioRef.current.volume = clampAudioVolume(patch.volume, 0.48);
+    }
+  }, [active, data, playingExpBgId, updateData]);
+
+  // Play background music automatically when opening an experience preview if autoplay is enabled
+  const previewAutoplayedIdRef = useRef<string>('');
+  useEffect(() => {
+    if (modal === 'preview' && active?.backgroundTrackId && active.backgroundTrackAutoplay) {
+      if (previewAutoplayedIdRef.current !== active.id) {
+        previewAutoplayedIdRef.current = active.id;
+        if (playingExpBgId !== active.id) {
+          void toggleExperienceBgTrack(active);
+        }
+      }
+    } else if (modal !== 'preview' && previewAutoplayedIdRef.current) {
+      if (playingExpBgId === previewAutoplayedIdRef.current) {
+        stopExperienceBgTrack(true);
+      }
+      previewAutoplayedIdRef.current = '';
+    }
+  }, [active, modal, playingExpBgId, stopExperienceBgTrack, toggleExperienceBgTrack]);
+
   const openCreate = (kind: Modal = 'experience', type = 'appreciation', preset: Partial<FormState> = {}) => {
     setActivePersonId('');
     setEditingExperienceId('');
@@ -860,6 +1194,16 @@ function WorkspaceApp({
       soundEffectId: existing?.soundEffectId,
       soundEffectTitle: existing?.soundEffectTitle,
       soundEffectVolume: existing?.soundEffectVolume,
+      backgroundTrackId: existing?.backgroundTrackId,
+      backgroundTrackSource: existing?.backgroundTrackSource,
+      backgroundTrackTitle: existing?.backgroundTrackTitle,
+      backgroundTrackVolume: existing?.backgroundTrackVolume,
+      backgroundTrackFade: existing?.backgroundTrackFade,
+      backgroundTrackAutoplay: existing?.backgroundTrackAutoplay,
+      backgroundTrackUrl: existing?.backgroundTrackUrl,
+      backgroundTrackProvider: existing?.backgroundTrackProvider,
+      backgroundTrackAttribution: existing?.backgroundTrackAttribution,
+      backgroundTrackLicenceName: existing?.backgroundTrackLicenceName,
     };
     const nextList = existing
       ? data.experiences.map(e => (e.id === existing.id ? item : e))
@@ -1105,46 +1449,136 @@ function WorkspaceApp({
     } catch { /* Dismissed */ }
   };
 
-  const sharePublicExperience = async (item: { title: string; recipient: string; message: string; type?: string; theme: string }) => {
+  const buildPublicExperiencePayload = (
+    item: Pick<
+      Experience,
+      | 'title'
+      | 'recipient'
+      | 'message'
+      | 'theme'
+      | 'backgroundTrackId'
+      | 'backgroundTrackSource'
+      | 'backgroundTrackTitle'
+      | 'backgroundTrackUrl'
+      | 'backgroundTrackProvider'
+      | 'backgroundTrackAttribution'
+      | 'backgroundTrackVolume'
+      | 'backgroundTrackFade'
+      | 'backgroundTrackAutoplay'
+      | 'soundEffectId'
+      | 'soundEffectTitle'
+      | 'soundEffectVolume'
+    > & { type?: string },
+    maxMessageLen = 6000
+  ): { payload: PublicExperiencePayload; omittedPrivateLocalAudio: boolean } => {
+    const payload: PublicExperiencePayload = {
+      kind: 'public-experience',
+      version: 1,
+      title: item.title.slice(0, 140),
+      recipient: item.recipient.slice(0, 100),
+      message: item.message.slice(0, maxMessageLen),
+      experienceType: typeLabel(item.type || 'appreciation'),
+      theme: themesList.some(theme => theme.id === item.theme) ? item.theme : 'linen',
+      publishedAt: new Date().toISOString(),
+    };
+    let omittedPrivateLocalAudio = false;
+    if (item.backgroundTrackId) {
+      if (item.backgroundTrackSource === 'online' && isSafePublicAudioUrl(item.backgroundTrackUrl)) {
+        payload.backgroundTrackId = item.backgroundTrackId.slice(0, 140);
+        payload.backgroundTrackSource = 'online';
+        payload.backgroundTrackTitle = item.backgroundTrackTitle?.slice(0, 140);
+        payload.backgroundTrackUrl = item.backgroundTrackUrl;
+        payload.backgroundTrackProvider = item.backgroundTrackProvider;
+        payload.backgroundTrackAttribution = item.backgroundTrackAttribution?.slice(0, 280);
+        payload.backgroundTrackVolume = clampAudioVolume(item.backgroundTrackVolume, 0.48);
+        payload.backgroundTrackFade = item.backgroundTrackFade !== false;
+        payload.backgroundTrackAutoplay = Boolean(item.backgroundTrackAutoplay);
+      } else if (item.backgroundTrackSource === 'user-audio') {
+        omittedPrivateLocalAudio = true;
+      } else if (findHardcodedSoundById(item.backgroundTrackId)) {
+        payload.backgroundTrackId = item.backgroundTrackId;
+        payload.backgroundTrackSource = 'hardcoded';
+        payload.backgroundTrackTitle = item.backgroundTrackTitle?.slice(0, 140);
+        payload.backgroundTrackVolume = clampAudioVolume(item.backgroundTrackVolume, 0.48);
+        payload.backgroundTrackFade = item.backgroundTrackFade !== false;
+        payload.backgroundTrackAutoplay = Boolean(item.backgroundTrackAutoplay);
+      }
+    }
+    if (item.soundEffectId && findHardcodedSoundById(item.soundEffectId)) {
+      payload.soundEffectId = item.soundEffectId;
+      payload.soundEffectTitle = item.soundEffectTitle?.slice(0, 120);
+      payload.soundEffectVolume = clampAudioVolume(item.soundEffectVolume, 0.72);
+    }
+    return { payload, omittedPrivateLocalAudio };
+  };
+
+  const sharePublicExperience = async (
+    item: Pick<
+      Experience,
+      | 'title'
+      | 'recipient'
+      | 'message'
+      | 'theme'
+      | 'backgroundTrackId'
+      | 'backgroundTrackSource'
+      | 'backgroundTrackTitle'
+      | 'backgroundTrackUrl'
+      | 'backgroundTrackProvider'
+      | 'backgroundTrackAttribution'
+      | 'backgroundTrackVolume'
+      | 'backgroundTrackFade'
+      | 'backgroundTrackAutoplay'
+      | 'soundEffectId'
+      | 'soundEffectTitle'
+      | 'soundEffectVolume'
+    > & { type?: string }
+  ) => {
     try {
-      const payload: PublicExperiencePayload = {
-        kind: 'public-experience',
-        version: 1,
-        title: item.title,
-        recipient: item.recipient,
-        message: item.message,
-        experienceType: typeLabel(item.type || 'appreciation'),
-        theme: themesList.some(theme => theme.id === item.theme) ? item.theme : 'linen',
-        publishedAt: new Date().toISOString(),
-      };
+      const { payload, omittedPrivateLocalAudio } = buildPublicExperiencePayload(item, 6000);
       const link = buildFragmentLink('share', payload as unknown as Record<string, unknown>);
+      const localNote = omittedPrivateLocalAudio
+        ? ' (Private device audio stayed local—use Download HTML to bundle it.)'
+        : payload.backgroundTrackId || payload.soundEffectId
+          ? ' Included audio will play for the recipient.'
+          : '';
       if (navigator.share) {
         await navigator.share({ title: item.title, text: 'A keepsake from A Year of Us', url: link });
-        notify('Public keepsake link shared.');
+        notify('Public keepsake link shared.' + localNote);
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(link);
-        notify('Public keepsake link copied. Anyone with the link can open it.');
+        notify('Public keepsake link copied.' + localNote);
       } else {
         downloadFile('a-year-of-us-public-link.txt', link, 'text/plain');
-        notify('Public keepsake link saved as a text file.');
+        notify('Public keepsake link saved as a text file.' + localNote);
       }
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not create the public link.');
     }
   };
 
-  const openExperienceQr = (item: Pick<Experience, 'title' | 'recipient' | 'message' | 'theme'> & { type?: Experience['type'] }) => {
+  const openExperienceQr = (
+    item: Pick<
+      Experience,
+      | 'title'
+      | 'recipient'
+      | 'message'
+      | 'theme'
+      | 'backgroundTrackId'
+      | 'backgroundTrackSource'
+      | 'backgroundTrackTitle'
+      | 'backgroundTrackUrl'
+      | 'backgroundTrackProvider'
+      | 'backgroundTrackAttribution'
+      | 'backgroundTrackVolume'
+      | 'backgroundTrackFade'
+      | 'backgroundTrackAutoplay'
+      | 'soundEffectId'
+      | 'soundEffectTitle'
+      | 'soundEffectVolume'
+    > & { type?: Experience['type'] }
+  ) => {
     try {
-      const payload = {
-        kind: 'public-experience' as const,
-        version: 1 as const,
-        title: item.title.slice(0, 140),
-        recipient: item.recipient.slice(0, 100),
-        message: item.message.slice(0, 1800),
-        experienceType: typeLabel(item.type || 'appreciation'),
-        theme: themesList.some(theme => theme.id === item.theme) ? item.theme : 'linen',
-        publishedAt: new Date().toISOString(),
-      };
+      const { payload } = buildPublicExperiencePayload(item, 1800);
       const link = buildFragmentLink('share', payload as unknown as Record<string, unknown>);
       setExperienceQr({ title: item.title, recipient: item.recipient, url: link });
     } catch (error) {
@@ -1152,11 +1586,78 @@ function WorkspaceApp({
     }
   };
 
-  const downloadExperience = (item: Experience) => {
-    const photoHtml = item.photo ? `<img class="photo" src="${escapeHtml(item.photo)}" alt="Saved keepsake photograph">` : '';
-    const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(item.title)}</title><style>body{margin:0;background:#f6f2e9;color:#29352e;font-family:Georgia,serif;display:grid;place-items:center;min-height:100vh;padding:24px;box-sizing:border-box}.card{max-width:640px;width:100%;background:#fffdf8;padding:clamp(28px,7vw,68px);box-shadow:0 24px 80px #263d2918;border:1px solid #e6ddcb}.eyebrow{font:11px Arial;letter-spacing:.22em;text-transform:uppercase;color:#9a8057}.title{font-size:clamp(30px,6vw,54px);line-height:1.12;margin:24px 0}.photo{max-width:100%;max-height:360px;object-fit:cover;border-radius:10px;display:block;margin:18px 0}.message{font:17px/1.8 Arial;color:#5e655f;white-space:pre-wrap}.recipient{font:12px Arial;letter-spacing:.12em;text-transform:uppercase;color:#879186}.footer{margin-top:48px;color:#9a8057;font:12px Arial;letter-spacing:.15em}</style><main class="card"><div class="eyebrow">A Year of Us · ${escapeHtml(typeLabel(item.type))}</div><div class="recipient">For ${escapeHtml(item.recipient)}</div><h1 class="title">${escapeHtml(item.title)}</h1>${photoHtml}<p class="message">${escapeHtml(item.message)}</p><div class="footer">EVERY MOMENT. EVERY PERSON.</div></main></html>`;
+  const downloadExperience = async (item: Experience) => {
+    const MAX_EMBED_AUDIO_BYTES = 12 * 1024 * 1024;
+    const bundle: StandaloneHtmlAudioBundle = {
+      bgAudioTitle: item.backgroundTrackTitle,
+      bgAudioAttribution: item.backgroundTrackAttribution,
+      bgAudioVolume: clampAudioVolume(item.backgroundTrackVolume, 0.48),
+      bgAudioFade: item.backgroundTrackFade !== false,
+      bgAudioAutoplay: Boolean(item.backgroundTrackAutoplay),
+      sfxAudioTitle: item.soundEffectTitle,
+      sfxAudioVolume: clampAudioVolume(item.soundEffectVolume, 0.72),
+    };
+    let embeddedAudioCount = 0;
+
+    try {
+      if (item.backgroundTrackId) {
+        if (item.backgroundTrackSource === 'online' && isSafePublicAudioUrl(item.backgroundTrackUrl)) {
+          bundle.bgAudioSrc = item.backgroundTrackUrl;
+          embeddedAudioCount += 1;
+        } else if (item.backgroundTrackSource === 'user-audio') {
+          const userAsset = data?.soundStudio?.userAudioAssets.find(a => a.id === item.backgroundTrackId);
+          if (userAsset) {
+            const blob = await getMediaBlob(userAsset.mediaBlobId);
+            if (blob && blob.size <= MAX_EMBED_AUDIO_BYTES) {
+              bundle.bgAudioSrc = await blobToDataUrl(blob);
+              embeddedAudioCount += 1;
+            }
+          }
+        } else {
+          const entry = findHardcodedSoundById(item.backgroundTrackId);
+          const resolved = entry ? resolvePreviewUrlForHardcodedSound(entry) : null;
+          if (resolved) {
+            try {
+              const resp = await fetch(resolved.url);
+              const blob = await resp.blob();
+              bundle.bgAudioSrc = await blobToDataUrl(blob);
+              embeddedAudioCount += 1;
+            } finally {
+              if (resolved.revokeAfter) {
+                try { URL.revokeObjectURL(resolved.url); } catch { /* ignore */ }
+              }
+            }
+          }
+        }
+      }
+
+      if (item.soundEffectId) {
+        const sfxEntry = findHardcodedSoundById(item.soundEffectId);
+        const resolved = sfxEntry ? resolvePreviewUrlForHardcodedSound(sfxEntry) : null;
+        if (resolved) {
+          try {
+            const resp = await fetch(resolved.url);
+            const blob = await resp.blob();
+            bundle.sfxAudioSrc = await blobToDataUrl(blob);
+            embeddedAudioCount += 1;
+          } finally {
+            if (resolved.revokeAfter) {
+              try { URL.revokeObjectURL(resolved.url); } catch { /* ignore */ }
+            }
+          }
+        }
+      }
+    } catch {
+      // Export still succeeds gracefully if an optional audio asset cannot be serialized
+    }
+
+    const html = buildStandaloneExperienceHtml(item, typeLabel(item.type), bundle);
     downloadFile('a-year-of-us-' + item.id + '.html', html, 'text/html');
-    notify('A standalone keepsake page has been downloaded.');
+    notify(
+      embeddedAudioCount > 0
+        ? 'Standalone keepsake HTML downloaded with interactive audio bundled.'
+        : 'A standalone keepsake page has been downloaded.'
+    );
   };
 
   const downloadExperienceImage = async (item: Experience) => {
@@ -1562,6 +2063,109 @@ function WorkspaceApp({
         </div>
         <h3>{item.title}</h3>
         <p>For {item.recipient}</p>
+        {(() => {
+          const bgOptions = getExperienceBgTrackOptions(data?.soundStudio?.userAudioAssets || []);
+          const currentBgValue = buildExperienceBgTrackValue(item.backgroundTrackSource, item.backgroundTrackId);
+          const bgPlaying = playingExpBgId === item.id;
+          const volPct = Math.round(clampAudioVolume(item.backgroundTrackVolume, 0.48) * 100);
+          const fadeEnabled = item.backgroundTrackFade !== false;
+          const autoplayEnabled = Boolean(item.backgroundTrackAutoplay);
+          return (
+            <div className={`experience-bg-audio-wrap ${item.backgroundTrackId ? 'is-assigned' : ''}`}>
+              <div className={`experience-bg-audio-bar ${item.backgroundTrackId ? 'is-assigned' : ''}`}>
+                <Music2 size={13} className="experience-bg-audio-icon" aria-hidden="true" />
+                <select
+                  className="experience-bg-audio-select"
+                  value={currentBgValue}
+                  onChange={e => handleSelectExperienceBgTrack(item, e.target.value)}
+                  aria-label={`Background audio track for ${item.title}`}
+                  title={item.backgroundTrackTitle ? `Background track: ${item.backgroundTrackTitle}` : 'Choose background audio track'}
+                >
+                  <option value="">Background audio: None</option>
+                  {item.backgroundTrackSource === 'online' && item.backgroundTrackId && (
+                    <optgroup label="Online Discovery (Selected)">
+                      <option value={currentBgValue}>
+                        {item.backgroundTrackTitle || 'Online track'} ({item.backgroundTrackProvider === 'wikimedia' ? 'Wikimedia' : 'Openverse'})
+                      </option>
+                    </optgroup>
+                  )}
+                  <optgroup label="TechSpace Studio Music">
+                    {bgOptions.music.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.title}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Ambient Soundscapes">
+                    {bgOptions.ambient.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.title}</option>
+                    ))}
+                  </optgroup>
+                  {bgOptions.user.length > 0 && (
+                    <optgroup label="My Audio (This Device)">
+                      {bgOptions.user.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.title}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className="experience-bg-audio-online"
+                  onClick={() => setOnlinePickerExp(item)}
+                  aria-label={`Browse online audio for ${item.title}`}
+                  title="Search Openverse & Wikimedia Commons directly"
+                >
+                  <Globe size={12} />
+                </button>
+                <button
+                  type="button"
+                  className={`experience-bg-audio-play ${bgPlaying ? 'is-playing' : ''}`}
+                  disabled={!item.backgroundTrackId}
+                  onClick={() => void toggleExperienceBgTrack(item)}
+                  aria-label={bgPlaying ? `Pause background track for ${item.title}` : `Preview background track for ${item.title}`}
+                  title={item.backgroundTrackTitle ? (bgPlaying ? 'Pause background track' : `Play ${item.backgroundTrackTitle}`) : 'Select a background track first'}
+                >
+                  {bgPlaying ? <Pause size={12} /> : <Play size={12} />}
+                </button>
+              </div>
+              {item.backgroundTrackId && (
+                <div className="experience-bg-controls-row" aria-label={`Audio playback settings for ${item.title}`}>
+                  <label className="experience-bg-vol-control">
+                    <span>Vol</span>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      value={volPct}
+                      onChange={e => handleUpdateExperienceBgSettings(item, { volume: Number(e.target.value) / 100 })}
+                      aria-label={`Background volume for ${item.title}`}
+                    />
+                    <span className="experience-bg-vol-num">{volPct}%</span>
+                  </label>
+                  <div className="experience-bg-toggles">
+                    <button
+                      type="button"
+                      className={`experience-bg-toggle-btn ${fadeEnabled ? 'active' : ''}`}
+                      aria-pressed={fadeEnabled}
+                      onClick={() => handleUpdateExperienceBgSettings(item, { fade: !fadeEnabled })}
+                      title="Smoothly fade music in and out"
+                    >
+                      Fade
+                    </button>
+                    <button
+                      type="button"
+                      className={`experience-bg-toggle-btn ${autoplayEnabled ? 'active' : ''}`}
+                      aria-pressed={autoplayEnabled}
+                      onClick={() => handleUpdateExperienceBgSettings(item, { autoplay: !autoplayEnabled })}
+                      title="Play background music automatically when opening this experience"
+                    >
+                      Auto-open
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <div className="row-between experience-card-footer">
           <span className="muted tiny-text">{formatDate(item.date)}</span>
           <div className="experience-card-actions">
@@ -3136,15 +3740,60 @@ function WorkspaceApp({
                       {playingExpSfxId === active.id ? <><Pause size={15} /> Stop sound</> : <><Play size={15} /> Play sound</>}
                     </button>
                   )}
+                  {active.backgroundTrackId && (
+                    <button type="button" className={playingExpBgId === active.id ? 'btn btn-gold' : 'btn btn-outline'} onClick={() => void toggleExperienceBgTrack(active)}>
+                      {playingExpBgId === active.id ? <><Pause size={15} /> Pause music</> : <><Music2 size={15} /> Play: {active.backgroundTrackTitle || 'Background music'}</>}
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-outline" onClick={() => setOnlinePickerExp(active)}>
+                    <Globe size={15} /> {active.backgroundTrackSource === 'online' ? 'Change online track' : 'Browse online music'}
+                  </button>
                   <button className="btn btn-dark" onClick={() => void downloadExperienceImage(active)}><Download size={15} /> Download PNG</button>
-                  <button className="btn btn-outline" onClick={() => downloadExperience(active)}><FileHeart size={15} /> Download HTML</button>
+                  <button className="btn btn-outline" onClick={() => void downloadExperience(active)}><FileHeart size={15} /> Download HTML</button>
                   <button className="btn btn-outline" onClick={() => shareExperience(active)}><Share2 size={15} /> Share message</button>
                   <button className="btn btn-gold" onClick={() => void sharePublicExperience(active)}><Link2 size={15} /> Copy public link</button>
                   <button className="btn btn-outline" onClick={() => editExperience(active)}><Pencil size={15} /> Edit</button>
                   <button className="btn btn-danger" onClick={() => deleteExperience(active)}><Trash2 size={15} /> Delete</button>
                 </div>
+                {active.backgroundTrackId && (
+                  <div className="preview-audio-settings" aria-label="Experience background audio settings">
+                    <label className="experience-bg-vol-control">
+                      <span>Music volume</span>
+                      <input
+                        type="range"
+                        min={10}
+                        max={100}
+                        value={Math.round(clampAudioVolume(active.backgroundTrackVolume, 0.48) * 100)}
+                        onChange={e => handleUpdateExperienceBgSettings(active, { volume: Number(e.target.value) / 100 })}
+                        aria-label="Preview music volume"
+                      />
+                      <span className="experience-bg-vol-num">{Math.round(clampAudioVolume(active.backgroundTrackVolume, 0.48) * 100)}%</span>
+                    </label>
+                    <label className="preview-audio-check">
+                      <input
+                        type="checkbox"
+                        checked={active.backgroundTrackFade !== false}
+                        onChange={e => handleUpdateExperienceBgSettings(active, { fade: e.target.checked })}
+                      />
+                      <span>Fade in / out</span>
+                    </label>
+                    <label className="preview-audio-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(active.backgroundTrackAutoplay)}
+                        onChange={e => handleUpdateExperienceBgSettings(active, { autoplay: e.target.checked })}
+                      />
+                      <span>Play music on open</span>
+                    </label>
+                  </div>
+                )}
+                {active.backgroundTrackAttribution && (
+                  <p className="helper-line">
+                    <Music2 size={14} /> {active.backgroundTrackAttribution}
+                  </p>
+                )}
                 <p className="helper-line">
-                  <Info size={14} /> The public link contains only this experience’s text in its URL fragment—never your private workspace.
+                  <Info size={14} /> Public links include built-in &amp; open-licence audio settings; downloaded HTML files bundle audio directly for offline playback.
                 </p>
               </>
             ) : (
@@ -3416,6 +4065,27 @@ function WorkspaceApp({
           notify(entry ? `Included “${entry.title}” in “${updated.title}”.` : `Removed sound effect from “${updated.title}”.`);
         }}
         onClose={() => setSfxPickerExp(null)}
+      />
+
+      <ExperienceOnlineAudioModal
+        open={Boolean(onlinePickerExp)}
+        experienceTitle={onlinePickerExp?.title || 'this experience'}
+        selectedOnlineUrl={onlinePickerExp?.backgroundTrackUrl}
+        onSelect={result => {
+          if (!onlinePickerExp || !data) return;
+          if (playingExpBgId === onlinePickerExp.id) stopExperienceBgTrack(false);
+          try {
+            const updated = applyExperienceOnlineBgTrack(onlinePickerExp, result);
+            updateData({
+              experiences: data.experiences.map(e => (e.id === updated.id ? updated : e)),
+            });
+            if (active?.id === updated.id) setActive(updated);
+            notify(`Attached “${result.title}” (${result.providerLabel}) to “${updated.title}”.`);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Could not attach that online track.');
+          }
+        }}
+        onClose={() => setOnlinePickerExp(null)}
       />
 
       {toast && <div className="toast-message" role="status"><CheckCircle2 size={17} />{toast}</div>}
