@@ -1,9 +1,13 @@
 import type { AudioAsset, AudioCollection, SoundStudioState } from '../../types/soundStudio';
 import type { WrappedProject } from '../../data/seed';
+import type { AudioCategory } from '../../audio/contracts/audio.types';
 import { deleteMediaBlob, saveMediaBlob } from '../mediaStore';
 import { buildUserAudioLicence, createUserAudioAssetRecord, extractAudioMetadata, validateAudioUpload } from './audioMetadataService';
 import { createAiImportedAudioAsset } from './aiMusicProvider';
 import { createExtractedAudioAsset } from './localVideoAudioExtractor';
+import { importLocalAudioAsset } from '../../audio/services/audio-import.service';
+import { normalizeAudioTags } from '../../audio/services/audio-metadata.service';
+import { deleteStoredAudioAssetRecord } from '../../audio/services/audio-storage.service';
 import {
   buildAmbientSoundscapeBlob,
   buildProceduralSfxBlob,
@@ -139,36 +143,61 @@ export function updateUserAudioRights(state: SoundStudioState, assetId: string, 
   };
 }
 
+export function updateUserAudioMetadata(
+  state: SoundStudioState,
+  assetId: string,
+  updates: {
+    title?: string;
+    artist?: string;
+    category?: AudioCategory | string;
+    tags?: string[] | string;
+    notes?: string;
+  }
+): SoundStudioState {
+  return {
+    ...state,
+    userAudioAssets: state.userAudioAssets.map(asset => {
+      if (asset.id !== assetId) return asset;
+      const nextTitle = updates.title !== undefined ? updates.title.trim().slice(0, 120) || asset.title : asset.title;
+      const nextArtist = updates.artist !== undefined ? updates.artist.trim().slice(0, 100) || asset.artist : asset.artist;
+      const nextCategory = updates.category !== undefined ? String(updates.category).trim().slice(0, 48) || asset.category : asset.category;
+      const nextTags = updates.tags !== undefined ? normalizeAudioTags(updates.tags) : asset.tags;
+      const nextNotes = updates.notes !== undefined ? updates.notes.trim().slice(0, 300) : asset.notes;
+      return {
+        ...asset,
+        title: nextTitle,
+        artist: nextArtist,
+        category: nextCategory,
+        tags: nextTags,
+        notes: nextNotes,
+      };
+    }),
+  };
+}
+
 export async function importUserAudioFile(params: {
   file: File;
   title?: string;
   artist?: string;
+  category?: AudioCategory;
+  tags?: string[] | string;
   userRightsConfirmed: boolean;
   notes?: string;
+  existingAssets?: AudioAsset[];
+  allowDuplicate?: boolean;
 }): Promise<AudioAsset> {
-  const check = await validateAudioUpload(params.file);
-  if (!check.valid) {
-    throw new Error(check.error || 'Could not validate this audio file.');
-  }
-  const meta = await extractAudioMetadata(params.file);
-  const id = `uaudio-${crypto.randomUUID().slice(0, 10)}`;
-  const mediaBlobId = `soundblob-${id}`;
-  await saveMediaBlob(mediaBlobId, params.file);
-
-  return createUserAudioAssetRecord({
-    id,
-    mediaBlobId,
-    fileName: params.file.name,
+  const result = await importLocalAudioAsset({
+    file: params.file,
     title: params.title,
     artist: params.artist,
-    mimeType: check.mimeType,
-    sizeBytes: params.file.size,
-    durationSec: meta.durationSec,
-    sampleRate: meta.sampleRate,
-    channels: meta.channels,
+    category: params.category,
+    tags: params.tags,
     userRightsConfirmed: params.userRightsConfirmed,
     notes: params.notes,
+    existingAssets: params.existingAssets,
+    allowDuplicate: params.allowDuplicate,
   });
+  return result.asset;
 }
 
 export async function importAiGeneratedAudioFile(params: {
@@ -334,6 +363,7 @@ export async function removeUserAudioAsset(
   if (asset?.mediaBlobId) {
     await deleteMediaBlob(asset.mediaBlobId).catch(() => {});
   }
+  await deleteStoredAudioAssetRecord(assetId).catch(() => {});
   return {
     nextState: {
       ...state,

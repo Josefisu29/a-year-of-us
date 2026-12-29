@@ -28,6 +28,11 @@ import { signPayload, verifySignedPayload } from './lib/cryptoIdentity';
 import { decryptPackage, encryptPackage, isEncryptedPackage } from './lib/backupCrypto';
 import { clearAllMedia, deleteMediaBlob, getMediaBlob, readFileAsDataUrl, restoreMediaBlob, saveMediaBlob } from './lib/mediaStore';
 import {
+  MAX_TOTAL_BACKUP_BYTES,
+  validateAudioBackupPayloads,
+  type AudioBackupPayloadEntry,
+} from './audio/services/audio-backup.service';
+import {
   countWorkspaceRecords, getDueReminders, getUpcomingMoments, type SearchResult
 } from './lib/workspaceAnalytics';
 import { auth } from './lib/firebase';
@@ -1248,17 +1253,42 @@ function WorkspaceApp({
   const buildWorkspaceBackup = async () => {
     if (!data) throw new Error('The workspace is not ready.');
     const mediaPayloads: Array<{ id: string; dataUrl: string }> = [];
+    const audioPayloads: AudioBackupPayloadEntry[] = [];
     let totalBytes = 0;
     for (const asset of data.mediaAssets) {
       const blob = await getMediaBlob(asset.id);
       if (!blob) continue;
       totalBytes += blob.size;
-      if (totalBytes > 300 * 1024 * 1024) {
-        throw new Error('This workspace contains more than 300 MB of media. Export selected collections separately before creating a full backup.');
+      if (totalBytes > MAX_TOTAL_BACKUP_BYTES) {
+        throw new Error('This workspace contains more than 350 MB of media and audio. Export selected collections separately before creating a full backup.');
       }
       mediaPayloads.push({ id: asset.id, dataUrl: await readFileAsDataUrl(blob) });
     }
-    return { format: 'a-year-of-us-backup', version: 3, exportedAt: new Date().toISOString(), workspace: data, mediaPayloads };
+    // Include ONLY user-local audio blobs stored in IndexedDB (never remote provider URLs)
+    for (const audioAsset of data.soundStudio?.userAudioAssets || []) {
+      if (!audioAsset.mediaBlobId) continue;
+      const blob = await getMediaBlob(audioAsset.mediaBlobId);
+      if (!blob) continue;
+      totalBytes += blob.size;
+      if (totalBytes > MAX_TOTAL_BACKUP_BYTES) {
+        throw new Error('This workspace contains more than 350 MB of media and audio. Export selected collections separately before creating a full backup.');
+      }
+      audioPayloads.push({
+        assetId: audioAsset.id,
+        mediaBlobId: audioAsset.mediaBlobId,
+        fileName: audioAsset.fileName,
+        mimeType: audioAsset.mimeType,
+        dataUrl: await readFileAsDataUrl(blob),
+      });
+    }
+    return {
+      format: 'a-year-of-us-backup',
+      version: 4,
+      exportedAt: new Date().toISOString(),
+      workspace: data,
+      mediaPayloads,
+      audioPayloads,
+    };
   };
 
   const recordBackupSuccess = () => {
@@ -1278,7 +1308,7 @@ function WorkspaceApp({
         const encrypted = await encryptPackage(JSON.stringify(backup), passphrase);
         downloadFile(`a-year-of-us-encrypted-backup-${todayIso()}.ayou`, JSON.stringify(encrypted), 'application/json');
         recordBackupSuccess();
-        notify(`Encrypted backup exported with ${backup.mediaPayloads.length} media file(s).`);
+        notify(`Encrypted backup exported with ${backup.mediaPayloads.length} media and ${backup.audioPayloads.length} audio file(s).`);
       },
     });
   };
@@ -1289,7 +1319,7 @@ function WorkspaceApp({
       const backup = await buildWorkspaceBackup();
       downloadFile(`a-year-of-us-backup-${todayIso()}.json`, JSON.stringify(backup), 'application/json');
       recordBackupSuccess();
-      notify(`Unencrypted JSON backup exported with ${backup.mediaPayloads.length} media file(s). Keep the file private.`);
+      notify(`Unencrypted JSON backup exported with ${backup.mediaPayloads.length} media and ${backup.audioPayloads.length} audio file(s). Keep the file private.`);
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not export the workspace backup.');
     }
@@ -1393,17 +1423,31 @@ function WorkspaceApp({
     const restoreIds: string[] = [];
     const previousMedia = new Map<string, Blob | null>();
     let restoredBytes = 0;
+    let restoredAudioCount = 0;
     try {
       for (const item of mediaPayloads) {
         if (!item || typeof item.id !== 'string' || !knownAssetIds.has(item.id) || typeof item.dataUrl !== 'string') continue;
         const dataMatch = /^data:(image\/(?:jpeg|png|webp|gif|avif)|video\/(?:mp4|webm|quicktime)|application\/pdf|text\/(?:plain|markdown));base64,([A-Za-z0-9+/]+=*)$/.exec(item.dataUrl);
         if (!dataMatch || item.dataUrl.length > 140 * 1024 * 1024) throw new Error('A media record in this backup has an unsupported format.');
         restoredBytes += Math.floor(dataMatch[2].length * 0.75);
-        if (restoredBytes > 300 * 1024 * 1024) throw new Error('The restored media exceeds the 300 MB safety limit.');
+        if (restoredBytes > MAX_TOTAL_BACKUP_BYTES) throw new Error('The restored media exceeds the 350 MB safety limit.');
         if (previousMedia.has(item.id)) throw new Error('This backup contains duplicate media identifiers.');
         previousMedia.set(item.id, await getMediaBlob(item.id));
         await restoreMediaBlob(item.id, item.dataUrl);
         restoreIds.push(item.id);
+      }
+
+      // Restore v4 user-local audio payloads (backward compatible with v1–v3 backups without audioPayloads)
+      const validatedAudio = await validateAudioBackupPayloads(
+        parsed.audioPayloads,
+        migrated.soundStudio?.userAudioAssets || [],
+        restoredBytes
+      );
+      for (const entry of validatedAudio.entries) {
+        previousMedia.set(entry.mediaBlobId, await getMediaBlob(entry.mediaBlobId));
+        await saveMediaBlob(entry.mediaBlobId, entry.blob);
+        restoreIds.push(entry.mediaBlobId);
+        restoredAudioCount += 1;
       }
     } catch (restoreError) {
       await Promise.allSettled(
@@ -1416,7 +1460,8 @@ function WorkspaceApp({
       throw restoreError;
     }
     setData(migrated);
-    notify(`Backup restored. ${restoreIds.length} media file(s) recovered.`);
+    const restoredMediaCount = restoreIds.length - restoredAudioCount;
+    notify(`Backup restored. ${restoredMediaCount} media and ${restoredAudioCount} audio file(s) recovered.`);
   };
 
   const importWorkspace = (file?: File) => {

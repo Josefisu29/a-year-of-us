@@ -1,10 +1,42 @@
 const DB_NAME = 'ayou-media';
 const STORE = 'assets';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const objectUrls = new Map<string, { url: string; references: number }>();
 const pendingObjectUrls = new Map<string, Promise<string | null>>();
 
 let sharedDbPromise: Promise<IDBDatabase> | null = null;
+
+function applyInlineAudioLibraryMigration(db: IDBDatabase): void {
+  if (!db.objectStoreNames.contains('assets')) {
+    db.createObjectStore('assets', { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains('audioAssets')) {
+    const store = db.createObjectStore('audioAssets', { keyPath: 'id' });
+    store.createIndex('provider', 'providerId', { unique: false });
+    store.createIndex('category', 'category', { unique: false });
+    store.createIndex('rightsStatus', 'rightsStatus', { unique: false });
+    store.createIndex('checksum', 'checksumSha256', { unique: false });
+    store.createIndex('mediaBlobId', 'mediaBlobId', { unique: false });
+  }
+  if (!db.objectStoreNames.contains('audioCollections')) {
+    db.createObjectStore('audioCollections', { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains('audioFavourites')) {
+    db.createObjectStore('audioFavourites', { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains('audioProjectReferences')) {
+    const refStore = db.createObjectStore('audioProjectReferences', { keyPath: 'id' });
+    refStore.createIndex('projectId', 'projectId', { unique: false });
+    refStore.createIndex('assetId', 'audioAssetId', { unique: false });
+  }
+  if (!db.objectStoreNames.contains('audioAttributions')) {
+    db.createObjectStore('audioAttributions', { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains('audioImportJobs')) {
+    const jobStore = db.createObjectStore('audioImportJobs', { keyPath: 'id' });
+    jobStore.createIndex('status', 'status', { unique: false });
+  }
+}
 
 function openMediaDatabase(): Promise<IDBDatabase> {
   if (sharedDbPromise) return sharedDbPromise;
@@ -15,8 +47,7 @@ function openMediaDatabase(): Promise<IDBDatabase> {
     }
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
+      applyInlineAudioLibraryMigration(request.result);
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -246,8 +277,8 @@ export async function hasExpectedAudioSignature(blob: Blob, mimeType: string): P
   if (normalized === 'audio/wav' || normalized === 'audio/wave' || normalized === 'audio/x-wav') {
     return ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE';
   }
-  if (normalized === 'audio/ogg' || normalized === 'application/ogg') {
-    return ascii(0, 4) === 'OggS';
+  if (normalized === 'audio/ogg' || normalized === 'application/ogg' || normalized === 'audio/opus') {
+    return ascii(0, 4) === 'OggS' || ascii(0, 4) === '\x1aE\xdf\xa3';
   }
   if (normalized === 'audio/mp4' || normalized === 'audio/x-m4a' || normalized === 'audio/m4a') {
     return ascii(4, 4) === 'ftyp';
@@ -266,3 +297,48 @@ export async function hasExpectedAudioSignature(blob: Blob, mimeType: string): P
   }
   return false;
 }
+
+export function checkBrowserAudioPlaybackSupport(
+  mimeType: string,
+  fileName?: string
+): { playable: boolean; confidence: 'probably' | 'maybe' | 'none'; note?: string } {
+  const normalized = (mimeType || '').toLowerCase().split(';', 1)[0].trim();
+  const ext = (fileName || '').toLowerCase().split('.').pop() || '';
+  if (normalized === 'audio/midi' || normalized === 'audio/x-midi' || ext === 'mid' || ext === 'midi') {
+    return {
+      playable: false,
+      confidence: 'none',
+      note: 'MIDI files are musical instructions rather than recorded audio and cannot play in standard browser audio elements.',
+    };
+  }
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return { playable: true, confidence: 'maybe' };
+  }
+  const probe = document.createElement('audio');
+  if (!probe || typeof probe.canPlayType !== 'function') {
+    return { playable: true, confidence: 'maybe' };
+  }
+  const candidates = new Set<string>([normalized]);
+  if (normalized === 'audio/mp3') candidates.add('audio/mpeg');
+  if (normalized === 'audio/x-m4a' || normalized === 'audio/m4a') candidates.add('audio/mp4');
+  if (normalized === 'audio/x-wav' || normalized === 'audio/wave') candidates.add('audio/wav');
+  if (normalized === 'audio/x-flac') candidates.add('audio/flac');
+  if (normalized === 'audio/opus') {
+    candidates.add('audio/ogg; codecs="opus"');
+    candidates.add('audio/webm; codecs="opus"');
+  }
+  let best: 'probably' | 'maybe' | 'none' = 'none';
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const res = probe.canPlayType(candidate);
+    if (res === 'probably') return { playable: true, confidence: 'probably' };
+    if (res === 'maybe') best = 'maybe';
+  }
+  if (best === 'maybe') return { playable: true, confidence: 'maybe' };
+  return {
+    playable: false,
+    confidence: 'none',
+    note: `Your current browser reports that it cannot natively decode ${normalized || ext || 'this audio format'}. Convert to MP3, WAV, or M4A for reliable playback.`,
+  };
+}
+

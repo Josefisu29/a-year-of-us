@@ -14,6 +14,7 @@ import {
   type ExtractAudioFormat,
 } from './server/ffmpegAudioExtractor.ts';
 import { UniversalAudioService } from './server/universalAudioService.ts';
+import { registerAudioDiscoveryRoutes, type AudioRoutesDependencies } from './server/routes/audio.routes.ts';
 import type { AcquisitionConfirmationPayload, UniversalSearchCategory } from './src/types/universalAudio.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -30,6 +31,7 @@ export function createApiApp(
     aiRateLimiter?: SlidingWindowRateLimiter;
     publishRateLimiter?: SlidingWindowRateLimiter;
     universalAudioService?: UniversalAudioService;
+    audioDiscovery?: Omit<AudioRoutesDependencies, 'getClientIp'>;
   }
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
@@ -611,6 +613,16 @@ export function createApiApp(
   // (Openverse Primary, Wikimedia Commons Secondary, Freesound Optional/Disabled,
   //  YouTube Discovery-Only. Zero SaveFrom automation. Strict host allowlist.)
   // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // Sound Studio v5 Unified Audio Discovery Routes
+  // (/api/audio/providers, /api/audio/search, /api/audio/providers/:id/status,
+  //  /api/audio/openverse/:id, /api/audio/wikimedia/:id)
+  // ---------------------------------------------------------------------------
+  registerAudioDiscoveryRoutes(app, {
+    ...options?.audioDiscovery,
+    getClientIp,
+  });
 
   app.get('/api/audio/universal/status', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');

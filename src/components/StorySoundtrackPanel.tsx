@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2, Mic, Music2, Pause, Play, ShieldCheck, Sliders, Sparkles, Trash2, Volume2
+  AlertTriangle, CheckCircle2, Mic, Music2, Pause, Play, ShieldCheck, Sliders, Sparkles, Trash2, Volume2
 } from 'lucide-react';
 import type { WrappedProject, WrappedScene } from '../data/seed';
 import type { AudioAsset, SoundtrackSelection, StoryMood } from '../types/soundStudio';
+import { getMediaBlob } from '../lib/mediaStore';
 import { formatDurationTime } from '../lib/sound/audioMetadataService';
+import { generateProjectAttributionReport } from '../audio/services/audio-attribution.service';
+import { syncProjectAudioReferences } from '../audio/services/audio-storage.service';
+import type { AudioProjectReferenceRecord } from '../audio/contracts/audio-project.types';
+import AttributionPanel from './sound-studio/AttributionPanel';
 import {
   audioPlaybackService,
   sfxToPlayable,
@@ -85,6 +90,89 @@ export default function StorySoundtrackPanel({
   );
 
   const st = project.soundtrack;
+  const [missingAudioReasons, setMissingAudioReasons] = useState<string[]>([]);
+
+  const attributionReport = useMemo(
+    () => generateProjectAttributionReport(project, userAudioAssets),
+    [project, userAudioAssets]
+  );
+
+  // Detect missing local audio files in IndexedDB (never silently swapping audio)
+  useEffect(() => {
+    let cancelled = false;
+    const verifyLocalRefs = async () => {
+      const missing: string[] = [];
+      if (st && st.source !== 'licensed-catalogue') {
+        const asset = userAudioAssets.find(a => a.id === st.trackId);
+        const blobId = asset?.mediaBlobId || st.mediaBlobId;
+        if (!blobId) {
+          missing.push(`Soundtrack "${st.title}" is no longer in My Audio on this device.`);
+        } else {
+          const blob = await getMediaBlob(blobId).catch(() => null);
+          if (!blob) {
+            missing.push(`Local audio file for soundtrack "${st.title}" is missing from browser storage.`);
+          }
+        }
+      }
+      if (st?.narrationAssetId) {
+        const narrAsset = userAudioAssets.find(a => a.id === st.narrationAssetId);
+        if (!narrAsset?.mediaBlobId) {
+          missing.push(`Narration "${st.narrationTitle || st.narrationAssetId}" is no longer in My Audio.`);
+        } else {
+          const blob = await getMediaBlob(narrAsset.mediaBlobId).catch(() => null);
+          if (!blob) {
+            missing.push(`Local narration file "${narrAsset.title}" is missing from browser storage.`);
+          }
+        }
+      }
+      if (!cancelled) setMissingAudioReasons(missing);
+    };
+    void verifyLocalRefs();
+    return () => {
+      cancelled = true;
+    };
+  }, [st, userAudioAssets]);
+
+  // Keep IndexedDB audioProjectReferences index synchronized
+  useEffect(() => {
+    const refs: AudioProjectReferenceRecord[] = [];
+    const now = new Date().toISOString();
+    if (st) {
+      refs.push({
+        id: `${project.id}:soundtrack:${st.trackId}`,
+        projectId: project.id,
+        projectTitle: project.title || 'Untitled Wrapped',
+        audioAssetId: st.trackId,
+        providerId: st.source === 'licensed-catalogue' ? 'techspace' : 'local',
+        role: 'background-music',
+        updatedAt: now,
+      });
+      if (st.narrationAssetId) {
+        refs.push({
+          id: `${project.id}:narration:${st.narrationAssetId}`,
+          projectId: project.id,
+          projectTitle: project.title || 'Untitled Wrapped',
+          audioAssetId: st.narrationAssetId,
+          providerId: 'local',
+          role: 'narration',
+          updatedAt: now,
+        });
+      }
+      for (const cue of st.sceneCues || []) {
+        refs.push({
+          id: `${project.id}:sfx:${cue.sceneId}:${cue.soundEffectId}`,
+          projectId: project.id,
+          projectTitle: project.title || 'Untitled Wrapped',
+          audioAssetId: cue.soundEffectId,
+          providerId: 'techspace',
+          role: 'sound-effect',
+          sceneId: cue.sceneId,
+          updatedAt: now,
+        });
+      }
+    }
+    syncProjectAudioReferences(project.id, refs).catch(() => {});
+  }, [project.id, project.title, st]);
 
   const updateSoundtrack = (patch: Partial<SoundtrackSelection>) => {
     if (!st) return;
@@ -163,6 +251,37 @@ export default function StorySoundtrackPanel({
           </button>
         )}
       </div>
+
+      {missingAudioReasons.length > 0 && (
+        <div
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2 text-xs"
+          role="alert"
+        >
+          <div className="flex items-center gap-2 font-semibold text-amber-800 dark:text-amber-300">
+            <AlertTriangle size={15} /> Missing local audio file — recoverable
+          </div>
+          {missingAudioReasons.map((reason, idx) => (
+            <p key={idx} className="opacity-90 leading-relaxed">{reason}</p>
+          ))}
+          <p className="opacity-80">
+            A Year of Us never replaces your soundtrack automatically. Restore a workspace backup, re-import the audio in Sound Studio, or select a replacement track below.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {onOpenSoundStudio && (
+              <button type="button" className="wrapped-outline compact" onClick={onOpenSoundStudio}>
+                Open Sound Studio to re-import
+              </button>
+            )}
+            <button
+              type="button"
+              className="wrapped-outline compact"
+              onClick={() => onProjectPatch({ soundtrack: undefined })}
+            >
+              Remove missing soundtrack reference
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mood & Transparent Recommendations */}
       <div className="story-soundtrack-block">
@@ -600,6 +719,8 @@ export default function StorySoundtrackPanel({
           );
         })()}
       </div>
+
+      <AttributionPanel report={attributionReport} compact />
     </section>
   );
 }

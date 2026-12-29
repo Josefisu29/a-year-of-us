@@ -27,10 +27,11 @@ import {
   saveExtractedVideoAudio,
   toggleFavouriteItem,
   toggleItemInCollection,
+  updateUserAudioMetadata,
   updateUserAudioRights,
 } from '../lib/sound/audioLibraryService';
 import { trackSoundPlayback, trackUsageEvent } from '../lib/usageTracker';
-import { formatDurationTime } from '../lib/sound/audioMetadataService';
+import { formatDurationTime, MAX_USER_AUDIO_BYTES } from '../lib/sound/audioMetadataService';
 import {
   audioPlaybackService,
   sfxToPlayable,
@@ -77,6 +78,10 @@ import { transformLocalAudioForWrap } from '../lib/sound/universalAudioClient';
 import { getMediaBlob, saveMediaBlob } from '../lib/mediaStore';
 import type { SoundStudioOnboardingState } from '../types/soundStudio';
 import type { YouTubeDiscoveryEntry } from '../types/universalAudio';
+import type { AudioCategory, AudioSearchResult } from '../audio/contracts/audio.types';
+import { mapUserAssetToSearchResult } from '../audio/providers/local-library.provider';
+import AudioStorageManager from './sound-studio/AudioStorageManager';
+import AudioDetailsPanel from './sound-studio/AudioDetailsPanel';
 
 type SoundTab = 'discover' | 'ai-music' | 'sound-library' | 'my-audio' | 'audio-studio';
 type LibrarySubTab = 'catalogue' | 'licensed' | 'original' | 'collections';
@@ -162,12 +167,21 @@ export default function SoundStudio({
   const [sfxCategory, setSfxCategory] = useState<SoundEffectCategory | 'all'>('all');
   const [sfxQuery, setSfxQuery] = useState('');
 
-  // My Audio import state
+  // My Audio import & management state
   const [importTitle, setImportTitle] = useState('');
   const [importArtist, setImportArtist] = useState('');
+  const [importCategory, setImportCategory] = useState<AudioCategory>('my-audio');
+  const [importTags, setImportTags] = useState('');
   const [importRightsChecked, setImportRightsChecked] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState('');
+  const [myAudioQuery, setMyAudioQuery] = useState('');
+  const [editingAssetId, setEditingAssetId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editCategory, setEditCategory] = useState<string>('my-audio');
+  const [editTags, setEditTags] = useState('');
+  const [detailsItem, setDetailsItem] = useState<AudioSearchResult | null>(null);
   const audioFileInput = useRef<HTMLInputElement>(null);
 
   // Local Video-to-Audio Extractor state
@@ -462,12 +476,16 @@ export default function SoundStudio({
         file,
         title: importTitle.trim() || undefined,
         artist: importArtist.trim() || undefined,
+        category: importCategory,
+        tags: importTags,
         userRightsConfirmed: importRightsChecked,
+        existingAssets: state.userAudioAssets,
       });
       handleAddAssetToState(asset);
       trackUsageEvent('localAudioImported');
       setImportTitle('');
       setImportArtist('');
+      setImportTags('');
       setImportRightsChecked(false);
       if (audioFileInput.current) audioFileInput.current.value = '';
       notify(`Imported "${asset.title}" privately to this browser (${formatDurationTime(asset.durationSec)}).`);
@@ -1504,8 +1522,8 @@ export default function SoundStudio({
                 <span className="eyebrow-small">PRIVATE LOCAL STORAGE · INDEXEDDB</span>
                 <h2>Import Personal Audio</h2>
                 <p>
-                  Import voice notes, personal recordings, or licensed audio files (MP3, WAV, M4A, OGG, WebM, AAC, FLAC up to 30 MB).
-                  Files remain private on this device.
+                  Import voice notes, personal recordings, or licensed audio files (MP3, WAV, M4A, AAC, OGG, OPUS, FLAC, WebM up to {Math.round(MAX_USER_AUDIO_BYTES / (1024 * 1024))} MB).
+                  Files remain private on this device and are never uploaded automatically.
                 </p>
               </div>
 
@@ -1528,6 +1546,32 @@ export default function SoundStudio({
                     value={importArtist}
                     onChange={e => setImportArtist(e.target.value)}
                     placeholder="e.g. My Voice Note"
+                  />
+                </label>
+                <label>
+                  Category
+                  <select
+                    value={importCategory}
+                    onChange={e => setImportCategory(e.target.value as AudioCategory)}
+                  >
+                    <option value="my-audio">Personal Audio</option>
+                    <option value="music">Music</option>
+                    <option value="instrumental">Instrumental</option>
+                    <option value="narration">Voice / Narration</option>
+                    <option value="sound-effect">Sound Effect</option>
+                    <option value="ambient">Ambient</option>
+                    <option value="celebration">Celebration</option>
+                    <option value="family">Family</option>
+                  </select>
+                </label>
+                <label>
+                  Tags (comma-separated)
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={importTags}
+                    onChange={e => setImportTags(e.target.value)}
+                    placeholder="e.g. voiceover, birthday, lagos"
                   />
                 </label>
               </div>
@@ -1562,11 +1606,11 @@ export default function SoundStudio({
                 <input
                   ref={audioFileInput}
                   type="file"
-                  accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/x-m4a,audio/webm,audio/flac,audio/aac,.mp3,.wav,.m4a,.ogg,.webm,.flac,.aac"
+                  accept="audio/mpeg,audio/wav,audio/ogg,audio/opus,audio/mp4,audio/x-m4a,audio/webm,audio/flac,audio/aac,.mp3,.wav,.m4a,.ogg,.opus,.webm,.flac,.aac"
                   hidden
                   onChange={e => void handleImportAudioFile(e.target.files?.[0])}
                 />
-                <span className="sound-meta-line">Magic-byte signature verified locally</span>
+                <span className="sound-meta-line">Magic-byte signature &amp; SHA-256 duplicate check locally</span>
               </div>
             </div>
 
@@ -1651,12 +1695,24 @@ export default function SoundStudio({
             </div>
           </div>
 
+          <AudioStorageManager userAudioAssets={state.userAudioAssets} />
+
           <div className="sound-card-block">
             <div className="sound-block-head">
               <div>
                 <span className="eyebrow-small">YOUR LOCAL AUDIO FILES (PERSONAL, AI IMPORTS, EXTRACTIONS &amp; PROCEDURAL)</span>
                 <h2>My Audio Library ({state.userAudioAssets.length})</h2>
               </div>
+              {state.userAudioAssets.length > 0 && (
+                <input
+                  type="search"
+                  value={myAudioQuery}
+                  onChange={e => setMyAudioQuery(e.target.value)}
+                  placeholder="Search My Audio by title, artist, or tag…"
+                  aria-label="Search My Audio library"
+                  className="universal-creator-input ss-my-audio-search"
+                />
+              )}
             </div>
 
             {state.userAudioAssets.length === 0 ? (
@@ -1669,89 +1725,188 @@ export default function SoundStudio({
               </div>
             ) : (
               <div className="sound-track-list">
-                {state.userAudioAssets.map(asset => {
-                  const playing = isTrackPlaying(asset.id);
-                  const isProcedural = asset.source === 'original-sound';
-                  const canApply = asset.userRightsConfirmed || isProcedural;
-                  return (
-                    <article key={asset.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
-                      <button
-                        type="button"
-                        className="sound-play-circle"
-                        onClick={() => handlePlayUserAudio(asset)}
-                        aria-label={playing ? `Pause ${asset.title}` : `Play ${asset.title}`}
-                      >
-                        {playing ? <Pause size={16} /> : <Play size={16} />}
-                      </button>
+                {state.userAudioAssets
+                  .filter(asset => {
+                    const q = myAudioQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    const hay = `${asset.title} ${asset.artist} ${asset.fileName} ${asset.category || ''} ${(asset.tags || []).join(' ')}`.toLowerCase();
+                    return hay.includes(q);
+                  })
+                  .map(asset => {
+                    const playing = isTrackPlaying(asset.id);
+                    const isProcedural = asset.source === 'original-sound';
+                    const canApply = asset.userRightsConfirmed || isProcedural;
+                    const isEditing = editingAssetId === asset.id;
+                    return (
+                      <article key={asset.id} className={`sound-track-row ${playing ? 'is-playing' : ''}`}>
+                        <button
+                          type="button"
+                          className="sound-play-circle"
+                          onClick={() => handlePlayUserAudio(asset)}
+                          aria-label={playing ? `Pause ${asset.title}` : `Play ${asset.title}`}
+                        >
+                          {playing ? <Pause size={16} /> : <Play size={16} />}
+                        </button>
 
-                      <div className="sound-track-info">
-                        <strong>{asset.title}</strong>
-                        <p className="sound-meta-line">
-                          {asset.originLabel || 'My Audio'} · {asset.fileName} · <span className="sound-time-num">{formatDurationTime(asset.durationSec)}</span> · {(asset.sizeBytes / 1024 / 1024).toFixed(2)} MB · Private Local
-                        </p>
-                        {isProcedural ? (
-                          <p className="sound-rights-line">
-                            <ShieldCheck size={13} /> First-party procedural effect — verified for Wrapped scenes &amp; export
-                          </p>
-                        ) : (
-                          <label className="sound-inline-confirm">
-                            <input
-                              type="checkbox"
-                              checked={asset.userRightsConfirmed}
-                              onChange={e => {
-                                onSoundStudioChange(updateUserAudioRights(state, asset.id, e.target.checked));
-                                notify(e.target.checked
-                                  ? `Rights confirmed for "${asset.title}". Ready for Wrapped stories.`
-                                  : `Rights confirmation removed for "${asset.title}".`);
-                              }}
-                            />
-                            <span>
-                              {asset.userRightsConfirmed
-                                ? 'User rights confirmed — eligible for Wrapped soundtrack & narration'
-                                : 'Confirm rights before attaching to Wrapped stories or video exports'}
-                            </span>
-                          </label>
-                        )}
-                      </div>
+                        <div className="sound-track-info">
+                          {isEditing ? (
+                            <div className="ss-meta-editor">
+                              <div className="ss-meta-editor-grid">
+                                <input
+                                  type="text"
+                                  value={editTitle}
+                                  onChange={e => setEditTitle(e.target.value)}
+                                  placeholder="Track title"
+                                  aria-label="Edit track title"
+                                />
+                                <input
+                                  type="text"
+                                  value={editArtist}
+                                  onChange={e => setEditArtist(e.target.value)}
+                                  placeholder="Creator / artist"
+                                  aria-label="Edit creator"
+                                />
+                                <select
+                                  value={editCategory}
+                                  onChange={e => setEditCategory(e.target.value)}
+                                  aria-label="Edit category"
+                                >
+                                  <option value="my-audio">Personal Audio</option>
+                                  <option value="music">Music</option>
+                                  <option value="instrumental">Instrumental</option>
+                                  <option value="narration">Voice / Narration</option>
+                                  <option value="sound-effect">Sound Effect</option>
+                                  <option value="ambient">Ambient</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  value={editTags}
+                                  onChange={e => setEditTags(e.target.value)}
+                                  placeholder="Tags (comma-separated)"
+                                  aria-label="Edit tags"
+                                />
+                              </div>
+                              <div className="ss-meta-editor-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-dark text-xs"
+                                  onClick={() => {
+                                    onSoundStudioChange(
+                                      updateUserAudioMetadata(state, asset.id, {
+                                        title: editTitle,
+                                        artist: editArtist,
+                                        category: editCategory,
+                                        tags: editTags,
+                                      })
+                                    );
+                                    setEditingAssetId(null);
+                                    notify(`Updated metadata for "${editTitle.trim() || asset.title}".`);
+                                  }}
+                                >
+                                  Save details
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline text-xs"
+                                  onClick={() => setEditingAssetId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <strong>{asset.title}</strong>
+                              <p className="sound-meta-line">
+                                {asset.originLabel || 'My Audio'} · {asset.fileName} · <span className="sound-time-num">{formatDurationTime(asset.durationSec)}</span> · {(asset.sizeBytes / 1024 / 1024).toFixed(2)} MB · Private Local
+                                {asset.tags && asset.tags.length > 0 ? ` · ${asset.tags.slice(0, 4).join(', ')}` : ''}
+                              </p>
+                            </>
+                          )}
+                          {isProcedural ? (
+                            <p className="sound-rights-line">
+                              <ShieldCheck size={13} /> First-party procedural effect — verified for Wrapped scenes &amp; export
+                            </p>
+                          ) : (
+                            <label className="sound-inline-confirm">
+                              <input
+                                type="checkbox"
+                                checked={asset.userRightsConfirmed}
+                                onChange={e => {
+                                  onSoundStudioChange(updateUserAudioRights(state, asset.id, e.target.checked));
+                                  notify(e.target.checked
+                                    ? `Rights confirmed for "${asset.title}". Ready for Wrapped stories.`
+                                    : `Rights confirmation removed for "${asset.title}".`);
+                                }}
+                              />
+                              <span>
+                                {asset.userRightsConfirmed
+                                  ? 'User rights confirmed — eligible for Wrapped soundtrack & narration'
+                                  : 'Confirm rights before attaching to Wrapped stories or video exports'}
+                              </span>
+                            </label>
+                          )}
+                        </div>
 
-                      <div className="sound-track-actions">
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          disabled={convertingAssetId === asset.id}
-                          onClick={() => void handleConvertAssetForWrapped(asset)}
-                          title="Convert to stereo 44.1 kHz MP3 and normalize loudness (-16 LUFS)"
-                        >
-                          <Wand2 size={14} /> {convertingAssetId === asset.id ? 'Converting…' : 'Convert for Wrapped'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          onClick={() => openInAudioStudio(asset.id)}
-                        >
-                          <Sliders size={14} /> Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-dark"
-                          disabled={!canApply}
-                          onClick={() => handleApplyWithOnboarding({ source: asset.source, id: asset.id })}
-                        >
-                          <Sparkles size={14} /> Use in Wrapped
-                        </button>
-                        <button
-                          type="button"
-                          className="sound-icon-btn"
-                          onClick={() => void handleDeleteUserAudio(asset)}
-                          aria-label={`Delete ${asset.title}`}
-                          title="Delete local audio"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
+                        <div className="sound-track-actions">
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => {
+                              setEditingAssetId(asset.id);
+                              setEditTitle(asset.title);
+                              setEditArtist(asset.artist || '');
+                              setEditCategory(asset.category || 'my-audio');
+                              setEditTags((asset.tags || []).join(', '));
+                            }}
+                          >
+                            Rename / Tag
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => setDetailsItem(mapUserAssetToSearchResult(asset))}
+                            aria-label={`Inspect rights and details for ${asset.title}`}
+                          >
+                            <Info size={14} /> Details
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            disabled={convertingAssetId === asset.id}
+                            onClick={() => void handleConvertAssetForWrapped(asset)}
+                            title="Convert to stereo 44.1 kHz MP3 and normalize loudness (-16 LUFS)"
+                          >
+                            <Wand2 size={14} /> {convertingAssetId === asset.id ? 'Converting…' : 'Convert for Wrapped'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => openInAudioStudio(asset.id)}
+                          >
+                            <Sliders size={14} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-dark"
+                            disabled={!canApply}
+                            onClick={() => handleApplyWithOnboarding({ source: asset.source, id: asset.id })}
+                          >
+                            <Sparkles size={14} /> Use in Wrapped
+                          </button>
+                          <button
+                            type="button"
+                            className="sound-icon-btn"
+                            onClick={() => void handleDeleteUserAudio(asset)}
+                            aria-label={`Delete ${asset.title}`}
+                            title="Delete local audio"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
               </div>
             )}
           </div>
@@ -1767,6 +1922,29 @@ export default function SoundStudio({
           onDeleteAsset={asset => void handleDeleteUserAudio(asset)}
           onApplyEditedToWrapped={params => onApplySoundtrackToWrapped(params)}
           notify={notify}
+        />
+      )}
+
+      {detailsItem && (
+        <AudioDetailsPanel
+          item={detailsItem}
+          isPlaying={isTrackPlaying(detailsItem.id)}
+          onPlayToggle={() => {
+            const match = state.userAudioAssets.find(a => a.id === detailsItem.id);
+            if (match) handlePlayUserAudio(match);
+          }}
+          onUseInWrapped={
+            detailsItem.exportEligible
+              ? () => {
+                  const match = state.userAudioAssets.find(a => a.id === detailsItem.id);
+                  if (match) {
+                    handleApplyWithOnboarding({ source: match.source, id: match.id });
+                    setDetailsItem(null);
+                  }
+                }
+              : undefined
+          }
+          onClose={() => setDetailsItem(null)}
         />
       )}
 

@@ -195,6 +195,8 @@ export interface AudioAsset {
     manualShareAlikeReviewed?: boolean;
     nonCommercialPersonalOnly?: boolean;
   };
+  category?: string;
+  tags?: string[];
   notes?: string;
 }
 

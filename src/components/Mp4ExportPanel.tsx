@@ -10,6 +10,8 @@ import {
 } from '../lib/mp4Renderer';
 import { totalScenesDuration } from '../lib/sceneHistory';
 import { buildAudioExportRequest, suggestEligibleExportAlternatives } from '../lib/sound/audioExportAdapter';
+import { generateProjectAttributionReport } from '../audio/services/audio-attribution.service';
+import AttributionPanel from './sound-studio/AttributionPanel';
 import { assessHardwareExportProfile, readStorageQuota, type StorageQuotaSnapshot } from '../lib/mediaPipeline';
 import { trackUsageEvent } from '../lib/usageTracker';
 
@@ -98,6 +100,10 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
         outputFormat: format,
       }),
     [project, scenes, userAudioAssets, regionCode, format]
+  );
+  const attributionReport = useMemo(
+    () => generateProjectAttributionReport(project, userAudioAssets),
+    [project, userAudioAssets]
   );
 
   const startRender = async () => {
@@ -285,6 +291,8 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
           </>
         )}
       </div>
+
+      <AttributionPanel report={attributionReport} compact />
 
       <div className="mp4-actions">
         {!rendering ? (

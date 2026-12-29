@@ -905,6 +905,10 @@ export default function UniversalAudioSearch({
         </div>
       </div>
 
+      <p className="text-xs opacity-75 px-1" role="note" aria-label="Openverse attribution notice">
+        Audio discovery powered in part by Openverse. A Year of Us is not endorsed or certified by Openverse.
+      </p>
+
       {/* Duration, Sort & Wrapped-Ready Controls */}
       <div className="universal-extra-filters">
         <select
