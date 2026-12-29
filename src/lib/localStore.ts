@@ -1,4 +1,5 @@
 import type { Workspace } from '../data/seed';
+import { sanitizeCustomTemplates } from './wrapped/customTemplates';
 
 const DB_NAME = 'ayou-workspace';
 const STORE = 'documents';
@@ -134,6 +135,8 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     people: strings(item.people),
     mediaIds: strings(item.mediaIds),
     status: item.status === 'published' ? 'published' : 'draft',
+    archived: Boolean(item.archived),
+    editorMode: ['guided', 'advanced', 'pro-timeline'].includes(text(item.editorMode)) ? item.editorMode : undefined,
     createdAt: text(item.createdAt, new Date().toISOString()),
     updatedAt: text(item.updatedAt, new Date().toISOString()),
   }));
@@ -213,6 +216,7 @@ export function migrateWorkspace(value: unknown): Workspace | null {
   const rawSound = incoming.soundStudio && typeof incoming.soundStudio === 'object' && !Array.isArray(incoming.soundStudio)
     ? (incoming.soundStudio as unknown as PlainRecord)
     : null;
+  const validAudioSources = ['licensed-catalogue', 'original-sound', 'user-local', 'youtube-discovery', 'public-chart-discovery', 'ai-imported', 'extracted-local', 'acquired-open-licence'];
   const soundStudio = rawSound
     ? {
         favouriteIds: strings(rawSound.favouriteIds),
@@ -236,7 +240,7 @@ export function migrateWorkspace(value: unknown): Workspace | null {
           sizeBytes: typeof asset.sizeBytes === 'number' && Number.isFinite(asset.sizeBytes) ? asset.sizeBytes : 0,
           durationSec: typeof asset.durationSec === 'number' && Number.isFinite(asset.durationSec) ? asset.durationSec : 0,
           createdAt: text(asset.createdAt, new Date().toISOString()),
-          source: 'user-local' as const,
+          source: (validAudioSources.includes(text(asset.source)) ? text(asset.source) : 'user-local') as 'user-local',
           privateLocalOnly: asset.privateLocalOnly !== false,
           userRightsConfirmed: Boolean(asset.userRightsConfirmed),
         })) as Workspace['soundStudio'] extends infer S ? (S extends { userAudioAssets: infer U } ? U : never) : never,
@@ -244,8 +248,14 @@ export function migrateWorkspace(value: unknown): Workspace | null {
         preferredRegion: typeof rawSound.preferredRegion === 'string' && /^[A-Z]{2}$/.test(rawSound.preferredRegion)
           ? rawSound.preferredRegion
           : 'NG',
+        ...(Array.isArray(rawSound.rightsAuditLog) ? { rightsAuditLog: rawSound.rightsAuditLog.slice(0, 120) as NonNullable<Workspace['soundStudio']>['rightsAuditLog'] } : {}),
+        ...(rawSound.onboarding && typeof rawSound.onboarding === 'object' && !Array.isArray(rawSound.onboarding)
+          ? { onboarding: rawSound.onboarding as NonNullable<Workspace['soundStudio']>['onboarding'] }
+          : {}),
       }
     : undefined;
+
+  const customWrappedTemplates = sanitizeCustomTemplates(incoming.customWrappedTemplates);
 
   return {
     ...(incoming as Workspace),
@@ -266,6 +276,7 @@ export function migrateWorkspace(value: unknown): Workspace | null {
     journalEntries: journalEntries as Workspace['journalEntries'],
     designs: designs as Workspace['designs'],
     wrappedProjects: wrappedProjects as Workspace['wrappedProjects'],
+    customWrappedTemplates,
     appreciationCampaigns: appreciationCampaigns as Workspace['appreciationCampaigns'],
     hostedLinks: hostedLinks as Workspace['hostedLinks'],
     syncConflicts: syncConflicts as Workspace['syncConflicts'],

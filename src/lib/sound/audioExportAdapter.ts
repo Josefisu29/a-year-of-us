@@ -11,6 +11,46 @@ import { getSynthesizedAudioBlob, hasSynthPreset } from './audioSynthEngine';
 import { LICENSED_MUSIC_CATALOGUE, getLicensedTrackById } from './licensedAudioService';
 import { verifyExportRightsOnServer } from './musicDiscoveryService';
 import { getSoundEffectById } from './originalSoundService';
+import {
+  AMBIENT_SOUNDSCAPE_TEMPLATES,
+  PROCEDURAL_SFX_TEMPLATES,
+  buildAmbientSoundscapeBlob,
+  buildProceduralSfxBlob,
+} from './proceduralSfxGenerator';
+
+function resolveBuiltInSfxBlob(id: string): Blob | null {
+  const orig = getSoundEffectById(id);
+  if (orig && hasSynthPreset(orig.synthPresetId)) {
+    return getSynthesizedAudioBlob(orig.synthPresetId);
+  }
+  const proc = PROCEDURAL_SFX_TEMPLATES.find(p => p.id === id);
+  if (proc) {
+    return buildProceduralSfxBlob({
+      kind: proc.id,
+      durationSec: Math.min(8, proc.defaultDurationSec),
+      intensity: proc.defaultIntensity,
+      volume: proc.defaultVolume,
+    }).blob;
+  }
+  const amb = AMBIENT_SOUNDSCAPE_TEMPLATES.find(a => a.id === id);
+  if (amb) {
+    return buildAmbientSoundscapeBlob({
+      kind: amb.id,
+      durationSec: Math.min(45, amb.defaultDurationSec),
+      intensity: amb.defaultIntensity,
+      volume: 0.7,
+    }).blob;
+  }
+  return null;
+}
+
+function isFirstPartyBuiltInSound(id: string): boolean {
+  return Boolean(
+    getSoundEffectById(id) ||
+    PROCEDURAL_SFX_TEMPLATES.some(p => p.id === id) ||
+    AMBIENT_SOUNDSCAPE_TEMPLATES.some(a => a.id === id)
+  );
+}
 
 export function suggestEligibleExportAlternatives(mood?: string, limit = 3) {
   const targetMood = (mood || '').toLowerCase();
@@ -148,9 +188,8 @@ export function buildAudioExportRequest(params: {
     const sfxId = scene.soundEffectId || cueFromSt?.soundEffectId;
     if (sfxId) {
       const sfx = getSoundEffectById(sfxId);
-      if (!sfx) {
-        reasons.push(`Sound effect "${sfxId}" on scene "${scene.title}" is unavailable.`);
-      } else {
+      const userSfx = !sfx ? params.userAudioAssets.find(a => a.id === sfxId) : undefined;
+      if (sfx) {
         const check = checkAudioRights(sfx, 'userGeneratedExport', { regionCode });
         if (!check.allowed) reasons.push(check.reason || 'Sound effect is not licensed for export.');
         mix.sceneCues.push({
@@ -161,6 +200,41 @@ export function buildAudioExportRequest(params: {
           rights: sfx.licence.rights,
         });
         if (check.allowed) verifiedAssetIds.push(sfx.id);
+      } else if (isFirstPartyBuiltInSound(sfxId)) {
+        mix.sceneCues.push({
+          sceneId: scene.id,
+          soundEffectId: sfxId,
+          startAtSec: cursorSec + (cueFromSt?.offsetSec || 0),
+          volume: scene.soundEffectVolume ?? cueFromSt?.volume ?? 0.72,
+          rights: {
+            websitePlayback: true,
+            audiovisualSync: true,
+            download: true,
+            socialSharing: true,
+            userGeneratedExport: true,
+            commercialUse: true,
+            modificationPermitted: true,
+            attributionRequired: false,
+            commercialRestrictions: 'First-party procedurally generated audio owned locally in this workspace.',
+            explicitContent: false,
+            verificationStatus: 'verified',
+            lifecycleState: 'approved',
+          },
+        });
+        verifiedAssetIds.push(sfxId);
+      } else if (userSfx) {
+        const check = checkAudioRights(userSfx, 'userGeneratedExport', { regionCode });
+        if (!check.allowed) reasons.push(check.reason || 'Custom sound effect requires rights confirmation.');
+        mix.sceneCues.push({
+          sceneId: scene.id,
+          soundEffectId: userSfx.id,
+          startAtSec: cursorSec + (cueFromSt?.offsetSec || 0),
+          volume: scene.soundEffectVolume ?? cueFromSt?.volume ?? 0.72,
+          rights: userSfx.licence.rights,
+        });
+        if (check.allowed) verifiedAssetIds.push(userSfx.id);
+      } else {
+        reasons.push(`Sound effect "${sfxId}" on scene "${scene.title}" is unavailable.`);
       }
     }
     cursorSec += Math.max(1, scene.durationSec || 4);
@@ -255,11 +329,16 @@ export async function renderVerifiedAudioMixBuffer(params: {
     throw new Error(validation.reasons[0] || 'Audio rights verification blocked this export.');
   }
 
+  const extraLayers = params.project.audioLayers || [];
+  const trackStates = params.project.timelineTracks || [];
+  const isTrackMuted = (id: string) => trackStates.some(t => t.id === id && t.muted);
+
   const hasAnySound =
-    Boolean(request.mix.soundtrack) ||
-    Boolean(request.mix.narration) ||
-    request.mix.sceneCues.length > 0 ||
-    Boolean(params.project.audioTrack?.soundtrackMediaId && params.project.audioTrack.mode !== 'muted');
+    (!isTrackMuted('music') && Boolean(request.mix.soundtrack)) ||
+    (!isTrackMuted('narration') && Boolean(request.mix.narration)) ||
+    (!isTrackMuted('sfx') && request.mix.sceneCues.length > 0) ||
+    extraLayers.length > 0 ||
+    (!isTrackMuted('music') && Boolean(params.project.audioTrack?.soundtrackMediaId && params.project.audioTrack.mode !== 'muted'));
   if (!hasAnySound) return null;
 
   const sampleRate = 48000;
@@ -268,9 +347,10 @@ export async function renderVerifiedAudioMixBuffer(params: {
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
 
   let scheduledAnything = false;
+  const hasNarration = !isTrackMuted('narration') && (Boolean(request.mix.narration) || extraLayers.some(l => l.kind === 'narration'));
 
   // 1. Background Soundtrack (with start/end trim, loop, volume, fade-in/out, narration ducking)
-  const stBlob = await loadSoundtrackBlob(params.project, params.userAudioAssets);
+  const stBlob = isTrackMuted('music') ? null : await loadSoundtrackBlob(params.project, params.userAudioAssets);
   if (stBlob) {
     try {
       const decoded = await offline.decodeAudioData(await stBlob.arrayBuffer());
@@ -281,7 +361,7 @@ export async function renderVerifiedAudioMixBuffer(params: {
       const clipDuration = Math.max(0.25, rawEnd - rawStart);
       const shouldLoop = st ? st.loop !== false : true;
       const baseVol = st
-        ? (st.narrationAssetId ? Math.min(st.volume, st.musicDuckingVolume) : st.volume)
+        ? (hasNarration ? Math.min(st.volume, st.musicDuckingVolume) : st.volume)
         : (legacy?.soundtrackVolume ?? 0.65);
       const fadeIn = Math.max(0, Math.min(totalDurationSec / 2, st?.fadeInSec ?? legacy?.fadeInSec ?? 0));
       const fadeOut = Math.max(0, Math.min(totalDurationSec / 2, st?.fadeOutSec ?? legacy?.fadeOutSec ?? 0));
@@ -322,7 +402,7 @@ export async function renderVerifiedAudioMixBuffer(params: {
   }
 
   // 2. Narration track (if attached & verified)
-  if (request.mix.narration) {
+  if (!isTrackMuted('narration') && request.mix.narration) {
     const narrAsset = params.userAudioAssets.find(a => a.id === request.mix.narration?.assetId);
     if (narrAsset?.mediaBlobId) {
       const narrBlob = await getMediaBlob(narrAsset.mediaBlobId);
@@ -344,28 +424,95 @@ export async function renderVerifiedAudioMixBuffer(params: {
     }
   }
 
-  // 3. Scene-specific original sound effects (cached per preset ID to reduce RAM & decode time)
+  // 3. Scene-specific sound effects (built-in original, procedural, ambient, or user-saved SFX)
   const decodedSfxCache = new Map<string, AudioBuffer>();
-  for (const cue of request.mix.sceneCues) {
-    const sfx = getSoundEffectById(cue.soundEffectId);
-    if (!sfx || !hasSynthPreset(sfx.synthPresetId)) continue;
-    try {
-      let decoded = decodedSfxCache.get(sfx.synthPresetId);
-      if (!decoded) {
-        const blob = getSynthesizedAudioBlob(sfx.synthPresetId);
-        decoded = await offline.decodeAudioData(await blob.arrayBuffer());
-        decodedSfxCache.set(sfx.synthPresetId, decoded);
+  if (!isTrackMuted('sfx')) {
+    for (const cue of request.mix.sceneCues) {
+      try {
+        let decoded = decodedSfxCache.get(cue.soundEffectId);
+        if (!decoded) {
+          let blob = resolveBuiltInSfxBlob(cue.soundEffectId);
+          if (!blob) {
+            const userSfx = params.userAudioAssets.find(a => a.id === cue.soundEffectId);
+            if (userSfx?.mediaBlobId) blob = await getMediaBlob(userSfx.mediaBlobId);
+          }
+          if (!blob) continue;
+          decoded = await offline.decodeAudioData(await blob.arrayBuffer());
+          decodedSfxCache.set(cue.soundEffectId, decoded);
+        }
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        const gain = offline.createGain();
+        gain.gain.setValueAtTime(Math.max(0, Math.min(1, cue.volume)), 0);
+        src.connect(gain);
+        gain.connect(offline.destination);
+        src.start(Math.max(0, cue.startAtSec), 0, Math.min(decoded.duration, Math.max(0.1, totalDurationSec - cue.startAtSec)));
+        scheduledAnything = true;
+      } catch {
+        // continue
       }
-      const src = offline.createBufferSource();
-      src.buffer = decoded;
+    }
+  }
+
+  // 4. Multitrack Audio Layers (ambient soundbeds, extra SFX, extra narration/voice-over)
+  for (const layer of extraLayers) {
+    if (layer.kind === 'music' && isTrackMuted('music')) continue;
+    if ((layer.kind === 'sfx' || layer.kind === 'ambient') && isTrackMuted('sfx')) continue;
+    if (layer.kind === 'narration' && isTrackMuted('narration')) continue;
+
+    let blob: Blob | null = null;
+    if (hasSynthPreset(layer.assetId)) {
+      blob = getSynthesizedAudioBlob(layer.assetId);
+    } else {
+      blob = resolveBuiltInSfxBlob(layer.assetId);
+      if (!blob) {
+        const userAsset = params.userAudioAssets.find(a => a.id === layer.assetId);
+        if (userAsset?.mediaBlobId) {
+          blob = await getMediaBlob(userAsset.mediaBlobId);
+        } else {
+          blob = await getMediaBlob(layer.assetId);
+        }
+      }
+    }
+    if (!blob) continue;
+
+    try {
+      const decoded = await offline.decodeAudioData(await blob.arrayBuffer());
+      const layerStart = Math.max(0, Math.min(totalDurationSec - 0.1, layer.startAtSec || 0));
+      const clipDur = Math.max(0.2, Math.min(decoded.duration, layer.durationSec || decoded.duration));
+      const shouldLoop = layer.kind === 'ambient' || layer.kind === 'music';
       const gain = offline.createGain();
-      gain.gain.setValueAtTime(Math.max(0, Math.min(1, cue.volume)), 0);
-      src.connect(gain);
+      const targetVol = Math.max(0.001, Math.min(1, layer.volume));
+      const fadeIn = Math.max(0, Math.min(clipDur / 2, layer.fadeInSec || 0));
+      const fadeOut = Math.max(0, Math.min(clipDur / 2, layer.fadeOutSec || 0));
+      if (fadeIn > 0) {
+        gain.gain.setValueAtTime(0.0001, layerStart);
+        gain.gain.linearRampToValueAtTime(targetVol, Math.min(totalDurationSec, layerStart + fadeIn));
+      } else {
+        gain.gain.setValueAtTime(targetVol, layerStart);
+      }
+      if (fadeOut > 0) {
+        const endAt = shouldLoop ? totalDurationSec : Math.min(totalDurationSec, layerStart + clipDur);
+        const fadeStart = Math.max(layerStart + fadeIn, endAt - fadeOut);
+        gain.gain.setValueAtTime(targetVol, fadeStart);
+        gain.gain.linearRampToValueAtTime(0.0001, endAt);
+      }
       gain.connect(offline.destination);
-      src.start(Math.max(0, cue.startAtSec), 0, Math.min(decoded.duration, Math.max(0.1, totalDurationSec - cue.startAtSec)));
+
+      let cursor = layerStart;
+      let loops = 0;
+      while (cursor < totalDurationSec && loops < 120) {
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(gain);
+        src.start(cursor, 0, Math.min(clipDur, totalDurationSec - cursor));
+        cursor += clipDur;
+        loops += 1;
+        if (!shouldLoop) break;
+      }
       scheduledAnything = true;
     } catch {
-      // continue
+      // continue cleanly
     }
   }
 

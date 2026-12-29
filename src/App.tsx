@@ -2,17 +2,17 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Activity, AlertTriangle, ArrowRight, Bell, BellRing, BookHeart, BriefcaseBusiness, CalendarDays,
-  CalendarHeart, Check, CheckCircle2, ChevronRight, CircleUserRound, Clock3, Cloud,
-  CloudOff, Compass, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, Gift,
+  CalendarHeart, Check, CheckCircle2, ChevronRight, Clock3, Cloud,
+  CloudOff, Compass, Copy, Crown, Database, Download, Eye, FileDown, FileHeart, FileUp, FolderKanban, Gift,
   HardDrive, Heart, ImagePlus, Inbox, Info, LayoutDashboard, Link2, LockKeyhole, Mail,
-  Menu, MessageSquare, Music2, Palette, Pencil, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
-  Smartphone, Sparkles, Sprout, Star, Trash2, Upload, UserPlus, Users, UsersRound, X,
+  Menu, MessageSquare, Music2, Palette, Pause, Pencil, Play, Plus, QrCode, Search, Send, Settings, Share2, ShieldCheck,
+  Smartphone, Sparkles, Sprout, Star, Trash2, Upload, UserPlus, Users, UsersRound, Volume2, X,
   type LucideIcon
 } from 'lucide-react';
 import {
   createEmptyWorkspace,
   type Workspace, type Person, type Experience, type Memory, type Occasion,
-  type SharedSpace, type CircleContribution
+  type SharedSpace, type CircleContribution, type WrappedEditorMode
 } from './data/seed';
 import { loadWorkspace, saveWorkspace, eraseWorkspace, requestPersistentStorage, migrateWorkspace } from './lib/localStore';
 import {
@@ -39,7 +39,9 @@ import CommandPalette from './components/CommandPalette';
 import IntroSplash from './components/IntroSplash';
 import PersonDetailModal from './components/PersonDetailModal';
 import QrCodeModal from './components/QrCodeModal';
+import SoundEffectsPickerModal, { resolvePreviewUrlForHardcodedSound } from './components/SoundEffectsPickerModal';
 import SoundPlayerBar from './components/SoundPlayerBar';
+import { findHardcodedSoundById } from './lib/sound/hardcodedSoundLibrary';
 import { OnboardingChecklistCard, SystemOnboardingModal } from './components/SystemOnboarding';
 import {
   INTRO_SESSION_KEY,
@@ -51,6 +53,7 @@ import {
   type OnboardingTargetPage,
 } from './lib/onboarding';
 import { getLicensedTrackById } from './lib/sound/licensedAudioService';
+import { ensureSoundStudioState } from './lib/sound/audioLibraryService';
 import type { PendingSoundtrackApply } from './types/soundStudio';
 import { trackAppVisit, trackPageView, trackUsageEvent, trackVerifiedUserSignIn } from './lib/usageTracker';
 
@@ -72,6 +75,7 @@ const CloudMediaSyncPanel = lazy(() => import('./components/CloudMediaSyncPanel'
 const HostedLinksManager = lazy(() => import('./components/HostedLinksManager'));
 const SoundStudio = lazy(() => import('./components/SoundStudio'));
 const PublicUsageTracker = lazy(() => import('./components/PublicUsageTracker'));
+const MyProjectsHub = lazy(() => import('./components/MyProjectsHub'));
 
 const ViewFallback = () => (
   <div className="loading-state" role="status" aria-live="polite">
@@ -80,7 +84,7 @@ const ViewFallback = () => (
   </div>
 );
 
-type Page = 'home' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'usage' | 'celebrations' | 'yearbook';
+type Page = 'home' | 'projects' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'usage' | 'celebrations' | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
 type FormState = {
   type: string; title: string; recipient: string; message: string; theme: string; date: string;
@@ -97,17 +101,58 @@ type PassphraseDialog = {
 };
 
 const navGroups: { label: string; items: { id: Page; label: string; icon: LucideIcon }[] }[] = [
-  { label: 'YOUR SPACE', items: [{ id: 'home', label: 'Overview', icon: LayoutDashboard }, { id: 'wrapped', label: '2026 Wrapped Studio', icon: Sparkles }, { id: 'sound-studio', label: 'Sound Studio', icon: Music2 }, { id: 'create', label: 'Create something', icon: Plus }] },
-  { label: 'CREATE & CELEBRATE', items: [{ id: 'appreciation', label: 'Appreciation', icon: Heart }, { id: 'appreciation-campaigns', label: 'Appreciation campaigns', icon: Send }, { id: 'greetings', label: 'Greetings', icon: Gift }, { id: 'celebrations', label: 'Celebration engine', icon: CalendarHeart }, { id: 'design', label: 'Creative studio', icon: Palette }] },
-  { label: 'PEOPLE & MEMORIES', items: [{ id: 'people', label: 'My people', icon: Users }, { id: 'calendar', label: 'Moments calendar', icon: CalendarDays }, { id: 'memories', label: 'Memory library', icon: BookHeart }, { id: 'yearbook', label: 'Year in review', icon: FileHeart }, { id: 'circles', label: 'Our Circle', icon: UsersRound }, { id: 'letters', label: 'Letters & journal', icon: Mail }] },
-  { label: 'STAY CONNECTED', items: [{ id: 'inbox', label: 'Inbox', icon: Inbox }] },
-  { label: 'WORK & SETTINGS', items: [{ id: 'business', label: 'Business suite', icon: BriefcaseBusiness }, { id: 'usage', label: 'Public usage', icon: Activity }, { id: 'space', label: 'My space & settings', icon: Settings }, { id: 'admin', label: 'Workspace overview', icon: ShieldCheck }] }
+  {
+    label: 'HOME',
+    items: [
+      { id: 'home', label: 'Overview', icon: LayoutDashboard },
+      { id: 'inbox', label: 'Inbox', icon: Inbox },
+      { id: 'usage', label: 'Public usage', icon: Activity },
+    ],
+  },
+  {
+    label: 'CREATE',
+    items: [
+      { id: 'create', label: 'Create hub', icon: Plus },
+      { id: 'wrapped', label: '2026 Wrapped Studio', icon: Sparkles },
+      { id: 'sound-studio', label: 'Sound Studio', icon: Music2 },
+      { id: 'appreciation', label: 'Appreciation', icon: Heart },
+      { id: 'appreciation-campaigns', label: 'Appreciation campaigns', icon: Send },
+      { id: 'greetings', label: 'Greetings', icon: Gift },
+      { id: 'celebrations', label: 'Celebration engine', icon: CalendarHeart },
+      { id: 'design', label: 'Creative studio', icon: Palette },
+      { id: 'business', label: 'Business suite', icon: BriefcaseBusiness },
+    ],
+  },
+  {
+    label: 'MEMORIES',
+    items: [
+      { id: 'memories', label: 'Memory library', icon: BookHeart },
+      { id: 'calendar', label: 'Moments calendar', icon: CalendarDays },
+      { id: 'yearbook', label: 'Year in review', icon: FileHeart },
+      { id: 'letters', label: 'Letters & journal', icon: Mail },
+    ],
+  },
+  {
+    label: 'MY PROJECTS',
+    items: [
+      { id: 'projects', label: 'All projects', icon: FolderKanban },
+    ],
+  },
+  {
+    label: 'MY CIRCLE',
+    items: [
+      { id: 'circles', label: 'Our Circle', icon: UsersRound },
+      { id: 'people', label: 'My people', icon: Users },
+      { id: 'space', label: 'My space & settings', icon: Settings },
+      { id: 'admin', label: 'Workspace overview', icon: ShieldCheck },
+    ],
+  },
 ];
 
 const pageTitles: Record<Page, string> = {
-  home: 'Your space', wrapped: '2026 Wrapped Studio', 'sound-studio': 'Sound Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
+  home: 'Home', projects: 'My projects', wrapped: '2026 Wrapped Studio', 'sound-studio': 'Sound Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
   greetings: 'Greeting studio', design: 'Design studio', people: 'The people who matter',
-  calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'Better, together',
+  calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'My Circle',
   letters: 'Letters to tomorrow', inbox: 'A little something for you', business: 'Business appreciation',
   space: 'Your space, your way', admin: 'Workspace overview', usage: 'Public usage tracker', celebrations: 'Plan a celebration', yearbook: 'Your year in review'
 };
@@ -336,6 +381,50 @@ function WorkspaceApp({
   const [page, setPage] = useState<Page>(initialLiveCircleId ? 'circles' : 'home');
   const [modal, setModal] = useState<Modal>(null);
   const [active, setActive] = useState<Experience | null>(null);
+  const [sfxPickerExp, setSfxPickerExp] = useState<Experience | null>(null);
+  const [playingExpSfxId, setPlayingExpSfxId] = useState('');
+  const expSfxAudioRef = useRef<HTMLAudioElement | null>(null);
+  const expSfxTempUrlRef = useRef<string | null>(null);
+
+  const stopExperienceSfx = useCallback(() => {
+    if (expSfxAudioRef.current) {
+      expSfxAudioRef.current.pause();
+      expSfxAudioRef.current.src = '';
+    }
+    if (expSfxTempUrlRef.current) {
+      try { URL.revokeObjectURL(expSfxTempUrlRef.current); } catch { /* ignore */ }
+      expSfxTempUrlRef.current = null;
+    }
+    setPlayingExpSfxId('');
+  }, []);
+
+  const toggleExperienceSfx = useCallback((item: Experience) => {
+    if (!item.soundEffectId) return;
+    if (playingExpSfxId === item.id) {
+      stopExperienceSfx();
+      return;
+    }
+    stopExperienceSfx();
+    const entry = findHardcodedSoundById(item.soundEffectId);
+    if (!entry) return;
+    try {
+      const resolved = resolvePreviewUrlForHardcodedSound(entry);
+      if (!resolved) return;
+      if (resolved.revokeAfter) expSfxTempUrlRef.current = resolved.url;
+      const audio = expSfxAudioRef.current || new Audio();
+      expSfxAudioRef.current = audio;
+      audio.src = resolved.url;
+      audio.volume = Math.max(0.1, Math.min(1, item.soundEffectVolume ?? 0.72));
+      audio.onended = () => setPlayingExpSfxId('');
+      audio.onerror = () => stopExperienceSfx();
+      setPlayingExpSfxId(item.id);
+      void audio.play().catch(() => stopExperienceSfx());
+    } catch {
+      stopExperienceSfx();
+    }
+  }, [playingExpSfxId, stopExperienceSfx]);
+
+  useEffect(() => () => stopExperienceSfx(), [stopExperienceSfx]);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('All');
   const [toast, setToast] = useState('');
@@ -359,6 +448,7 @@ function WorkspaceApp({
   const [focusDesignId, setFocusDesignId] = useState('');
   const [focusOccasionId, setFocusOccasionId] = useState('');
   const [focusCampaignId, setFocusCampaignId] = useState('');
+  const [focusWrappedProject, setFocusWrappedProject] = useState<{ id: string; mode?: WrappedEditorMode } | null>(null);
   const [lettersInitialTab, setLettersInitialTab] = useState<'letters' | 'journal'>('letters');
   const [prefillMemoryPerson, setPrefillMemoryPerson] = useState('');
   const [prefillLetterRecipient, setPrefillLetterRecipient] = useState('');
@@ -762,6 +852,9 @@ function WorkspaceApp({
       demo: false,
       photo: photo || existing?.photo,
       signature: existing?.signature || 'With appreciation',
+      soundEffectId: existing?.soundEffectId,
+      soundEffectTitle: existing?.soundEffectTitle,
+      soundEffectVolume: existing?.soundEffectVolume,
     };
     const nextList = existing
       ? data.experiences.map(e => (e.id === existing.id ? item : e))
@@ -1404,7 +1497,7 @@ function WorkspaceApp({
   };
 
   const experienceCard = (item: Experience) => (
-    <article className="experience-card" key={item.id}>
+    <article className="experience-card card-fade-mount" key={item.id}>
       <button className={coverClass(item.theme) + ' mini-cover'} onClick={() => openPreview(item)} aria-label={'Preview ' + item.title}>
         <span className="cover-ornament">✳</span>
         <span className="cover-label">A YEAR OF US</span>
@@ -1454,6 +1547,15 @@ function WorkspaceApp({
               title="Download shareable PNG card"
             >
               <Download size={13} />
+            </button>
+            <button
+              type="button"
+              className={`icon-button tiny experience-quick-export ${item.soundEffectId ? 'has-sfx' : ''}`}
+              onClick={() => setSfxPickerExp(item)}
+              aria-label={item.soundEffectId ? `Change sound effect for ${item.title}` : `Include audio sound effects in ${item.title}`}
+              title={item.soundEffectTitle ? `Sound effect: ${item.soundEffectTitle}` : 'Include audio sound effects'}
+            >
+              <Volume2 size={13} />
             </button>
             <button type="button" className="text-button" onClick={() => openPreview(item)}>
               Open <ArrowRight size={13} />
@@ -2389,11 +2491,52 @@ function WorkspaceApp({
       onMediaChange={items => updateData({ mediaAssets: items })}
       onHostedLinksChange={links => updateData({ hostedLinks: links })}
       soundStudio={data!.soundStudio}
+      customWrappedTemplates={data!.customWrappedTemplates || []}
+      onCustomTemplatesChange={next => updateData({ customWrappedTemplates: next })}
+      onVoiceOverSaved={asset => {
+        const current = ensureSoundStudioState(data!.soundStudio);
+        updateData({
+          soundStudio: {
+            ...current,
+            userAudioAssets: [asset, ...current.userAudioAssets.filter(a => a.id !== asset.id)],
+          },
+        });
+      }}
       pendingSoundtrack={pendingSoundtrack}
       onConsumePendingSoundtrack={() => setPendingSoundtrack(null)}
       onOpenSoundStudio={() => setNav('sound-studio')}
       onConflictsChange={conflicts => updateData({ syncConflicts: conflicts })}
       onEnsureCloudSecret={secret => updateData({ cloudMediaSecret: secret })}
+      initialProjectId={focusWrappedProject?.id}
+      initialEditorMode={focusWrappedProject?.mode}
+      onConsumeInitialProject={() => setFocusWrappedProject(null)}
+      notify={notify}
+    />
+  );
+
+  const renderProjects = () => (
+    <MyProjectsHub
+      wrappedProjects={data!.wrappedProjects || []}
+      designs={data!.designs || []}
+      appreciationCampaigns={data!.appreciationCampaigns || []}
+      onOpenWrappedProject={(projectId, mode) => {
+        setFocusWrappedProject({ id: projectId, mode });
+        setNav('wrapped');
+      }}
+      onCreateNewWrapped={() => {
+        setFocusWrappedProject(null);
+        setNav('wrapped');
+      }}
+      onUpdateWrappedProjects={items => updateData({ wrappedProjects: items })}
+      onOpenDesign={designId => {
+        setFocusDesignId(designId);
+        setNav('design');
+      }}
+      onOpenCampaign={campaignId => {
+        setFocusCampaignId(campaignId);
+        setNav('appreciation-campaigns');
+      }}
+      onOpenCreateHub={() => setNav('create')}
       notify={notify}
     />
   );
@@ -2640,6 +2783,7 @@ function WorkspaceApp({
     if (!data) return <div className="loading-state"><div className="loader-orbit" /><p>Preparing your space...</p></div>;
     switch (page) {
       case 'home': return renderHome();
+      case 'projects': return renderProjects();
       case 'wrapped': return renderWrapped();
       case 'sound-studio': return renderSoundStudio();
       case 'appreciation-campaigns': return renderAppreciationCampaigns();
@@ -2799,17 +2943,21 @@ function WorkspaceApp({
         </main>
       </div>
 
-      <nav className="mobile-nav">
+      <nav className="mobile-nav" aria-label="Primary destinations">
         {[
           { id: 'home' as Page, icon: LayoutDashboard, label: 'Home' },
-          { id: 'wrapped' as Page, icon: Sparkles, label: 'Wrapped' },
-          { id: 'create' as Page, icon: Plus, label: 'Create' },
+          { id: 'wrapped' as Page, icon: Sparkles, label: 'Create' },
           { id: 'memories' as Page, icon: BookHeart, label: 'Memories' },
-          { id: 'space' as Page, icon: CircleUserRound, label: 'My space' },
+          { id: 'projects' as Page, icon: FolderKanban, label: 'Projects' },
+          { id: 'circles' as Page, icon: UsersRound, label: 'Circle' },
         ].map(x => {
           const I = x.icon;
+          const isActive =
+            page === x.id ||
+            (x.id === 'wrapped' && ['create', 'sound-studio', 'design', 'appreciation', 'appreciation-campaigns', 'greetings', 'celebrations'].includes(page)) ||
+            (x.id === 'circles' && ['people', 'space', 'admin'].includes(page));
           return (
-            <button key={x.id} className={page === x.id ? 'active' : ''} onClick={() => setNav(x.id)}>
+            <button key={x.id} className={isActive ? 'active' : ''} onClick={() => setNav(x.id)}>
               <I size={19} />
               <span>{x.label}</span>
             </button>
@@ -2935,6 +3083,14 @@ function WorkspaceApp({
                   <span className="cover-foot">WITH APPRECIATION</span>
                 </div>
                 <div className="preview-actions">
+                  <button type="button" className={active.soundEffectId ? 'btn btn-gold' : 'btn btn-outline'} onClick={() => setSfxPickerExp(active)}>
+                    <Volume2 size={15} /> {active.soundEffectId ? `SFX: ${active.soundEffectTitle || 'Included'}` : 'Include sound effects'}
+                  </button>
+                  {active.soundEffectId && (
+                    <button type="button" className="btn btn-outline" onClick={() => toggleExperienceSfx(active)}>
+                      {playingExpSfxId === active.id ? <><Pause size={15} /> Stop sound</> : <><Play size={15} /> Play sound</>}
+                    </button>
+                  )}
                   <button className="btn btn-dark" onClick={() => void downloadExperienceImage(active)}><Download size={15} /> Download PNG</button>
                   <button className="btn btn-outline" onClick={() => downloadExperience(active)}><FileHeart size={15} /> Download HTML</button>
                   <button className="btn btn-outline" onClick={() => shareExperience(active)}><Share2 size={15} /> Share message</button>
@@ -3191,6 +3347,30 @@ function WorkspaceApp({
         url={experienceQr?.url || ''}
         onClose={() => setExperienceQr(null)}
         notify={notify}
+      />
+
+      <SoundEffectsPickerModal
+        open={Boolean(sfxPickerExp)}
+        experienceTitle={sfxPickerExp?.title || 'this experience'}
+        experienceType={sfxPickerExp?.type}
+        selectedSoundEffectId={sfxPickerExp?.soundEffectId}
+        selectedVolume={sfxPickerExp?.soundEffectVolume ?? 0.72}
+        onSelect={(entry, volume) => {
+          if (!sfxPickerExp || !data) return;
+          stopExperienceSfx();
+          const updated: Experience = {
+            ...sfxPickerExp,
+            soundEffectId: entry?.id,
+            soundEffectTitle: entry?.title,
+            soundEffectVolume: entry ? volume : undefined,
+          };
+          updateData({
+            experiences: data.experiences.map(e => (e.id === updated.id ? updated : e)),
+          });
+          if (active?.id === updated.id) setActive(updated);
+          notify(entry ? `Included “${entry.title}” in “${updated.title}”.` : `Removed sound effect from “${updated.title}”.`);
+        }}
+        onClose={() => setSfxPickerExp(null)}
       />
 
       {toast && <div className="toast-message" role="status"><CheckCircle2 size={17} />{toast}</div>}

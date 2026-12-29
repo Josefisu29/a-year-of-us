@@ -10,6 +10,7 @@ import {
 } from '../lib/mp4Renderer';
 import { totalScenesDuration } from '../lib/sceneHistory';
 import { buildAudioExportRequest, suggestEligibleExportAlternatives } from '../lib/sound/audioExportAdapter';
+import { assessHardwareExportProfile, readStorageQuota, type StorageQuotaSnapshot } from '../lib/mediaPipeline';
 import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
@@ -22,12 +23,14 @@ type Props = {
 };
 
 export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudioAssets = [], regionCode = 'NG', notify }: Props) {
+  const hwProfile = useMemo(() => assessHardwareExportProfile(), []);
   const [caps, setCaps] = useState<VideoExportCapabilities | null>(null);
+  const [storageInfo, setStorageInfo] = useState<StorageQuotaSnapshot | null>(null);
   const [aspectRatio, setAspectRatio] = useState<ExportAspectRatio>(
     project.outputFormat === 'cinematic' ? '16:9' : project.outputFormat === 'square' ? '1:1' : '9:16'
   );
-  const [quality, setQuality] = useState<ExportQuality>('720p');
-  const [fps, setFps] = useState<ExportFps>(24);
+  const [quality, setQuality] = useState<ExportQuality>(hwProfile.recommendedQuality);
+  const [fps, setFps] = useState<ExportFps>(hwProfile.recommendedFps);
   const [format, setFormat] = useState<ExportFormatPreference>('mp4');
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState<RenderProgress | null>(null);
@@ -68,6 +71,7 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
 
   useEffect(() => {
     let active = true;
+    readStorageQuota().then(q => { if (active && mountedRef.current) setStorageInfo(q); }).catch(() => {});
     detectVideoExportCapabilities({ width: dims.width, height: dims.height, fps })
       .then(res => {
         if (!active || !mountedRef.current) return;
@@ -224,7 +228,13 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
         <span><Film size={14} /> {dims.width} × {dims.height} · {fps} fps</span>
         <span>{scenes.filter(s => !s.hidden).length} visible scenes · {durationSec.toFixed(1)}s runtime</span>
         <span>Est. ~{estMb} MB</span>
+        {storageInfo && storageInfo.quotaBytes > 0 && (
+          <span>
+            Device space: {Math.round(storageInfo.usedBytes / (1024 * 1024))} / {Math.round(storageInfo.quotaBytes / (1024 * 1024))} MB ({storageInfo.percentUsed}%)
+          </span>
+        )}
       </div>
+      {hwProfile.advisory && <p className="mp4-cap-note">{hwProfile.advisory}</p>}
 
       <div className={`mp4-audio-rights-bar ${audioCheck.clientValidation.allowed ? 'verified' : 'blocked'}`}>
         {audioCheck.clientValidation.allowed ? (
@@ -312,7 +322,10 @@ export default function Mp4ExportPanel({ project, scenes, mediaAssets, userAudio
           <div className="mp4-output-head">
             <div>
               <strong><CheckCircle2 size={15} /> Render Complete · {output.codecLabel}</strong>
-              <small>{output.width}×{output.height} · {output.durationSec.toFixed(1)}s · {(output.blob.size / 1024 / 1024).toFixed(2)} MB · {output.audioIncluded ? 'Audio mixed' : 'Visual track'}</small>
+              <small>
+                {output.width}×{output.height} · {output.durationSec.toFixed(1)}s · {(output.blob.size / 1024 / 1024).toFixed(2)} MB · {output.audioIncluded ? 'Audio mixed' : 'Visual track'}
+                {output.validation?.valid ? ` · Container verified (${output.validation.majorBrand || 'mp4'}: ftyp/moov/mdat)` : ''}
+              </small>
             </div>
             <button type="button" className="wrapped-primary compact" onClick={downloadOutput}>
               <Download size={14} /> Download .{output.extension}

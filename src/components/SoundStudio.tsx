@@ -68,7 +68,9 @@ import {
 import YouTubePreviewPlayer from './YouTubePreviewPlayer';
 import AiMusicImportPanel from './AiMusicImportPanel';
 import AudioStudioPanel from './AudioStudioPanel';
+import HardcodedSoundBrowser from './HardcodedSoundBrowser';
 import UniversalAudioSearch from './UniversalAudioSearch';
+import { getHardcodedSoundSummary } from '../lib/sound/hardcodedSoundLibrary';
 import { SoundStudioOnboardingBanner, SoundStudioOnboardingModal } from './SoundStudioOnboarding';
 import { sanitizeSoundStudioOnboarding } from '../lib/sound/soundStudioOnboarding';
 import { transformLocalAudioForWrap } from '../lib/sound/universalAudioClient';
@@ -77,7 +79,7 @@ import type { SoundStudioOnboardingState } from '../types/soundStudio';
 import type { YouTubeDiscoveryEntry } from '../types/universalAudio';
 
 type SoundTab = 'discover' | 'ai-music' | 'sound-library' | 'my-audio' | 'audio-studio';
-type LibrarySubTab = 'licensed' | 'original' | 'collections';
+type LibrarySubTab = 'catalogue' | 'licensed' | 'original' | 'collections';
 
 type Props = {
   soundStudio?: SoundStudioState;
@@ -125,7 +127,8 @@ export default function SoundStudio({
 }: Props) {
   const state = useMemo(() => ensureSoundStudioState(soundStudio), [soundStudio]);
   const [tab, setTab] = useState<SoundTab>('discover');
-  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('licensed');
+  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('catalogue');
+  const hardcodedSummary = useMemo(() => getHardcodedSoundSummary(), []);
   const [audioStudioTargetId, setAudioStudioTargetId] = useState<string | undefined>(undefined);
   const [playerSnap, setPlayerSnap] = useState<AudioPlayerSnapshot>(() => audioPlaybackService.getSnapshot());
 
@@ -1021,6 +1024,15 @@ export default function SoundStudio({
             <button
               type="button"
               role="tab"
+              aria-selected={librarySubTab === 'catalogue'}
+              className={`sound-filter-btn ${librarySubTab === 'catalogue' ? 'active' : ''}`}
+              onClick={() => setLibrarySubTab('catalogue')}
+            >
+              <Sparkles size={14} /> All Built-In ({hardcodedSummary.total})
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={librarySubTab === 'licensed'}
               className={`sound-filter-btn ${librarySubTab === 'licensed' ? 'active' : ''}`}
               onClick={() => setLibrarySubTab('licensed')}
@@ -1046,6 +1058,16 @@ export default function SoundStudio({
               <FolderHeart size={14} /> Favourites &amp; Collections ({state.collections.length})
             </button>
           </div>
+
+          {librarySubTab === 'catalogue' && (
+            <HardcodedSoundBrowser
+              favouriteIds={state.favouriteIds}
+              onToggleFavourite={handleFavourite}
+              onUseMusicInWrapped={trackId => onApplySoundtrackToWrapped({ source: 'licensed-catalogue', id: trackId })}
+              onOpenGenerator={() => setTab('audio-studio')}
+              notify={notify}
+            />
+          )}
 
           {librarySubTab === 'licensed' && (
             <>
@@ -1281,43 +1303,59 @@ export default function SoundStudio({
                 ))}
               </div>
 
-              <div className="sound-sfx-grid">
-                {filteredSfx.map(sfx => {
-                  const playing = isTrackPlaying(sfx.id);
-                  const isFav = state.favouriteIds.includes(sfx.id);
-                  return (
-                    <article key={sfx.id} className={`sound-sfx-card ${playing ? 'is-playing' : ''}`}>
-                      <div className="sound-sfx-top">
-                        <button
-                          type="button"
-                          className="sound-play-circle"
-                          onClick={() => handlePlaySfx(sfx)}
-                          aria-label={playing ? `Pause ${sfx.title}` : `Preview ${sfx.title}`}
-                        >
-                          {playing ? <Pause size={15} /> : <Play size={15} />}
-                        </button>
-                        <div className="sound-sfx-head-copy">
-                          <strong>{sfx.title}</strong>
-                          <p className="sound-meta-line">
-                            {sfx.categoryLabel} · <span className="sound-time-num">{sfx.durationSec.toFixed(1)}s</span>
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className={`sound-icon-btn ${isFav ? 'active' : ''}`}
-                          onClick={() => handleFavourite(sfx.id)}
-                          aria-label={isFav ? `Remove ${sfx.title} from favourites` : `Favourite ${sfx.title}`}
-                        >
-                          <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
-                        </button>
+              <div className="hardcoded-shelves-stack">
+                {SOUND_EFFECT_CATEGORIES
+                  .map(cat => ({
+                    cat,
+                    items: filteredSfx.filter(sfx => sfx.category === cat.id),
+                  }))
+                  .filter(group => group.items.length > 0)
+                  .map(({ cat, items }) => (
+                    <section key={cat.id} className="hardcoded-category-block">
+                      <div className="hardcoded-category-head">
+                        <strong>{cat.label}</strong>
+                        <span>{items.length} {items.length === 1 ? 'effect' : 'effects'}</span>
                       </div>
-                      <p className="sound-track-desc">{sfx.description}</p>
-                      <p className="sound-rights-line">
-                        <ShieldCheck size={13} /> Cleared for Wrapped scene cues &amp; video export · Best for: {sfx.sceneCompatibility.join(', ')}
-                      </p>
-                    </article>
-                  );
-                })}
+                      <div className="sound-sfx-grid">
+                        {items.map(sfx => {
+                          const playing = isTrackPlaying(sfx.id);
+                          const isFav = state.favouriteIds.includes(sfx.id);
+                          return (
+                            <article key={sfx.id} className={`sound-sfx-card card-fade-mount ${playing ? 'is-playing' : ''}`}>
+                              <div className="sound-sfx-top">
+                                <button
+                                  type="button"
+                                  className="sound-play-circle"
+                                  onClick={() => handlePlaySfx(sfx)}
+                                  aria-label={playing ? `Pause ${sfx.title}` : `Preview ${sfx.title}`}
+                                >
+                                  {playing ? <Pause size={15} /> : <Play size={15} />}
+                                </button>
+                                <div className="sound-sfx-head-copy">
+                                  <strong>{sfx.title}</strong>
+                                  <p className="sound-meta-line">
+                                    {sfx.categoryLabel} · <span className="sound-time-num">{sfx.durationSec.toFixed(1)}s</span>
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  className={`sound-icon-btn ${isFav ? 'active' : ''}`}
+                                  onClick={() => handleFavourite(sfx.id)}
+                                  aria-label={isFav ? `Remove ${sfx.title} from favourites` : `Favourite ${sfx.title}`}
+                                >
+                                  <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
+                                </button>
+                              </div>
+                              <p className="sound-track-desc">{sfx.description}</p>
+                              <p className="sound-rights-line">
+                                <ShieldCheck size={13} /> Cleared for Wrapped scene cues &amp; video export · Best for: {sfx.sceneCompatibility.join(', ')}
+                              </p>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))}
               </div>
             </>
           )}

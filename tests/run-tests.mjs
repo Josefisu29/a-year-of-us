@@ -37,7 +37,11 @@ function compileModule(relativePath, outputName) {
   const errors = (result.diagnostics ?? []).filter(item => item.category === ts.DiagnosticCategory.Error);
   if (errors.length) throw new Error(errors.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n'));
   const outputPath = path.join(tempDir, outputName);
-  fs.writeFileSync(outputPath, result.outputText);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  const patched = result.outputText
+    .replaceAll("from './wrapped/customTemplates'", "from './wrapped/customTemplates.mjs'")
+    .replaceAll("from '../../data/wrappedTemplates'", "from '../wrappedTemplates.mjs'");
+  fs.writeFileSync(outputPath, patched);
   return outputPath;
 }
 
@@ -47,12 +51,13 @@ before(async () => {
   }
   const calendarPath = compileModule('src/lib/calendar.ts', 'calendar.mjs');
   const cryptoPath = compileModule('src/lib/backupCrypto.ts', 'backupCrypto.mjs');
+  const templatesPath = compileModule('src/data/wrappedTemplates.ts', 'wrappedTemplates.mjs');
+  compileModule('src/lib/wrapped/customTemplates.ts', 'wrapped/customTemplates.mjs');
   const storagePath = compileModule('src/lib/localStore.ts', 'localStore.mjs');
   const identityPath = compileModule('src/lib/cryptoIdentity.ts', 'cryptoIdentity.mjs');
   const seedPath = compileModule('src/data/seed.ts', 'seed.mjs');
   const sharingPath = compileModule('src/lib/sharing.ts', 'sharing.mjs');
   const mediaPath = compileModule('src/lib/mediaStore.ts', 'mediaStore.mjs');
-  const templatesPath = compileModule('src/data/wrappedTemplates.ts', 'wrappedTemplates.mjs');
   calendar = await import(pathToFileURL(calendarPath).href);
   cryptoModule = await import(pathToFileURL(cryptoPath).href);
   storageModule = await import(pathToFileURL(storagePath).href);
@@ -193,10 +198,10 @@ test('workspace migration preserves and normalises Wrapped projects', () => {
   assert.equal(migrated.wrappedProjects[1].status, 'draft');
 });
 
-test('Wrapped template registry contains 18 distinct original templates', () => {
+test('Wrapped template registry contains 36 distinct built-in templates', () => {
   const templates = templatesModule.WRAPPED_TEMPLATES;
-  assert.equal(templates.length, 18);
-  assert.equal(new Set(templates.map(item => item.id)).size, 18);
+  assert.equal(templates.length, 36);
+  assert.equal(new Set(templates.map(item => item.id)).size, 36);
   assert.ok(templates.every(item => item.name && item.description && item.storyStyle && item.accent && item.background));
   assert.equal(templatesModule.getWrappedTemplate('missing-template').id, 'my-year-in-chapters');
 });

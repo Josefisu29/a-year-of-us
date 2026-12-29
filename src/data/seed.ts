@@ -8,6 +8,7 @@ export type Experience = {
   id: string; type: string; title: string; recipient: string; message: string;
   date: string; status: string; theme: string; favorite: boolean; demo: boolean;
   photo?: string; signature?: string;
+  soundEffectId?: string; soundEffectTitle?: string; soundEffectVolume?: number;
 };
 export type Memory = {
   id: string; title: string; date: string; category: string; caption: string;
@@ -70,6 +71,165 @@ export type SyncState =
 
 export type StorageMode = 'local-only' | 'guest-cloud' | 'registered-cloud' | 'portable-keepsake';
 
+export type MediaCompositionKind =
+  | 'full-photo'
+  | 'full-video'
+  | 'split-screen'
+  | 'photo-collage'
+  | 'photo-with-video-pip'
+  | 'video-with-photo-strip'
+  | 'filmstrip'
+  | 'memory-grid'
+  | 'stacked-scrapbook'
+  | 'before-after'
+  | 'chronological-timeline'
+  | 'full-montage';
+
+export type SceneArchetype =
+  | 'opening'
+  | 'cinematic-intro'
+  | 'photo-hero'
+  | 'video-hero'
+  | 'photo-collage'
+  | 'memory-filmstrip'
+  | 'split-screen'
+  | 'picture-in-picture'
+  | 'timeline'
+  | 'monthly-recap'
+  | 'stats'
+  | 'milestone'
+  | 'people'
+  | 'appreciation'
+  | 'reflection'
+  | 'chapter-divider'
+  | 'celebration'
+  | 'letter'
+  | 'future-intentions'
+  | 'closing';
+
+export type TypographyPairingId =
+  | 'editorial-serif'
+  | 'modern-clean'
+  | 'cinema-display'
+  | 'journal-hand'
+  | 'classic-magazine'
+  | 'bold-recap';
+
+export type PhotoFilterId =
+  | 'none'
+  | 'warm'
+  | 'bw'
+  | 'sepia'
+  | 'film'
+  | 'matte'
+  | 'vivid'
+  | 'cool'
+  | 'soft';
+
+export type FrameStyleId =
+  | 'none'
+  | 'thin-border'
+  | 'polaroid'
+  | 'film-frame'
+  | 'rounded-card'
+  | 'editorial-mat'
+  | 'gold-frame';
+
+export type AnimationPresetId =
+  | 'none'
+  | 'fade-up'
+  | 'fade-soft'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'slide-left'
+  | 'slide-right'
+  | 'blur-reveal';
+
+export type MotionPresetId =
+  | 'static'
+  | 'ken-burns-in'
+  | 'ken-burns-out'
+  | 'pan-left'
+  | 'pan-right'
+  | 'drift-warm'
+  | 'subtle-pulse';
+
+export type TextPlacementId = 'top' | 'center' | 'bottom' | 'overlay-bottom' | 'split';
+
+export type ColourGradeId = 'none' | 'golden' | 'vintage' | 'cinema-teal' | 'rose-warm' | 'midnight-blue' | 'crisp-mono';
+
+export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring';
+
+export type LayerKeyframe = {
+  timeSec: number;
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+  easing?: KeyframeEasing;
+};
+
+export type ColourAdjustments = {
+  brightness?: number; // 40..180, default 100
+  contrast?: number; // 40..180, default 100
+  saturation?: number; // 0..200, default 100
+  warmth?: number; // -100..100, default 0
+};
+
+export type SceneLayerKind = 'image' | 'video' | 'text' | 'shape' | 'overlay';
+
+export type SceneLayer = {
+  id: string;
+  kind: SceneLayerKind;
+  name: string;
+  mediaId?: string;
+  text?: string;
+  shapeKind?: 'rect' | 'pill' | 'circle' | 'line' | 'frame';
+  overlayKind?: 'scrim' | 'glow' | 'frame-border' | 'light-leak';
+  color?: string;
+  backgroundColor?: string;
+  fontSize?: number; // relative px scale 14..72
+  x: number; // 0..100%
+  y: number; // 0..100%
+  width: number; // 10..100%
+  height: number; // 8..100%
+  scale: number; // 0.2..3
+  rotation: number; // -180..180 deg
+  opacity: number; // 0..1
+  zIndex: number;
+  visible?: boolean;
+  locked?: boolean;
+  filter?: PhotoFilterId;
+  colourAdjustments?: ColourAdjustments;
+  keyframes?: LayerKeyframe[];
+};
+
+export type TimelineTrackState = {
+  id: 'video' | 'image' | 'text' | 'overlay' | 'music' | 'sfx' | 'narration';
+  label: string;
+  kind: 'video' | 'image' | 'text' | 'overlay' | 'music' | 'sfx' | 'narration';
+  visible: boolean;
+  locked: boolean;
+  muted: boolean;
+};
+
+export type WrappedEditorMode = 'guided' | 'advanced' | 'pro-timeline';
+
+export type PhotoEditConfig = {
+  mediaId: string;
+  cropX: number; // 0..100 focal point X%
+  cropY: number; // 0..100 focal point Y%
+  zoom: number; // 1.0..2.5
+  fit: 'cover' | 'contain';
+  rotation: 0 | 90 | 180 | 270;
+  filter: PhotoFilterId;
+  frameStyle: FrameStyleId;
+  borderRadius?: number; // px 0..32
+  caption?: string;
+  colourAdjustments?: ColourAdjustments;
+};
+
 export type VideoEditConfig = {
   mediaId: string;
   trimStart: number;
@@ -82,6 +242,15 @@ export type VideoEditConfig = {
   coverFrameDataUrl?: string;
   caption?: string;
   durationSec?: number;
+  // v4.0+ non-destructive controls
+  playbackSpeed?: number; // 0.5..2.0
+  cropX?: number; // 0..100
+  cropY?: number; // 0..100
+  zoom?: number; // 1.0..2.5
+  fit?: 'cover' | 'contain';
+  filter?: PhotoFilterId;
+  frameStyle?: FrameStyleId;
+  colourAdjustments?: ColourAdjustments;
 };
 
 export type AudioTrackConfig = {
@@ -92,6 +261,115 @@ export type AudioTrackConfig = {
   originalVolume: number; // 0 to 1
   fadeInSec: number;
   fadeOutSec: number;
+};
+
+export type SceneDesignOverride = {
+  backgroundColor?: string;
+  backgroundGradient?: string;
+  foregroundColor?: string;
+  accentColor?: string;
+  backgroundImageId?: string;
+  overlayOpacity?: number; // 0..0.9
+  fontPairing?: TypographyPairingId;
+  headingScale?: number; // 0.7..1.4
+  bodyScale?: number; // 0.8..1.3
+  headingWeight?: 400 | 500 | 600 | 700;
+  textAlign?: 'left' | 'center' | 'right';
+  letterSpacing?: number; // -0.04..0.14 em
+  lineHeight?: number; // 1.1..1.9
+  textPlacement?: TextPlacementId;
+  frameStyle?: FrameStyleId;
+  borderRadius?: number;
+  shadowStyle?: 'none' | 'soft' | 'deep' | 'editorial';
+  vignette?: number; // 0..1
+  grain?: number; // 0..1
+  lightLeak?: number; // 0..1
+  blur?: number; // 0..16 px
+  colourGrade?: ColourGradeId;
+  entranceAnim?: AnimationPresetId;
+  exitAnim?: AnimationPresetId;
+  motionPreset?: MotionPresetId;
+  motionIntensity?: number; // 0..1
+  showOverlayLabel?: boolean;
+  showCaption?: boolean;
+};
+
+export type WrappedDesignSettings = {
+  backgroundColor: string;
+  backgroundGradient?: string;
+  foregroundColor: string;
+  accentColor: string;
+  backgroundImageId?: string;
+  overlayOpacity: number; // 0..0.9
+  fontPairing: TypographyPairingId;
+  headingScale: number;
+  bodyScale: number;
+  headingWeight: 400 | 500 | 600 | 700;
+  textAlign: 'left' | 'center' | 'right';
+  letterSpacing: number;
+  lineHeight: number;
+  textPlacement: TextPlacementId;
+  frameStyle: FrameStyleId;
+  borderRadius: number;
+  shadowStyle: 'none' | 'soft' | 'deep' | 'editorial';
+  photoFilter: PhotoFilterId;
+  vignette: number;
+  grain: number;
+  lightLeak: number;
+  blur: number;
+  colourGrade: ColourGradeId;
+  defaultTransition: 'fade' | 'slide' | 'zoom' | 'cut';
+  entranceAnim: AnimationPresetId;
+  exitAnim: AnimationPresetId;
+  motionPreset: MotionPresetId;
+  motionIntensity: number; // 0..1
+  soundtrackMood?: string;
+  includeVideoAudio?: boolean;
+  videoAudioVolume?: number; // 0..1
+};
+
+export type CustomTemplateSceneStep = {
+  archetype: SceneArchetype;
+  kind: WrappedScene['kind'];
+  label: string;
+  titleHint: string;
+  bodyHint?: string;
+  composition: MediaCompositionKind;
+  durationSec: number;
+  transition: 'fade' | 'slide' | 'zoom' | 'cut';
+  mediaPreference?: 'any' | 'photo' | 'video' | 'mixed' | 'none';
+};
+
+export type CustomWrappedTemplate = {
+  id: string;
+  name: string;
+  collection: string;
+  description: string;
+  baseTemplateId?: string;
+  accent: string;
+  background: string;
+  foreground: string;
+  format: 'vertical' | 'cinematic' | 'square' | 'print';
+  mediaFocus: 'mixed' | 'photo' | 'video' | 'text';
+  badge: string;
+  design: WrappedDesignSettings;
+  sceneRecipe: CustomTemplateSceneStep[];
+  soundtrackMood?: string;
+  createdAt: string;
+  updatedAt: string;
+  isCustom: true;
+};
+
+export type AudioLayerItem = {
+  id: string;
+  kind: 'music' | 'sfx' | 'narration' | 'ambient';
+  title: string;
+  assetId: string;
+  startAtSec: number;
+  durationSec: number;
+  volume: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
 };
 
 export type WrappedScene = {
@@ -108,6 +386,20 @@ export type WrappedScene = {
   transition?: 'fade' | 'slide' | 'zoom' | 'cut';
   soundEffectId?: string;
   soundEffectVolume?: number;
+  // v4.0 extensions (optional for backward compatibility)
+  archetype?: SceneArchetype;
+  composition?: MediaCompositionKind;
+  mediaIds?: string[];
+  subtitle?: string;
+  design?: SceneDesignOverride;
+  soundEffectOffsetSec?: number;
+  soundEffectTitle?: string;
+  entranceAnim?: AnimationPresetId;
+  exitAnim?: AnimationPresetId;
+  motionIntensity?: number;
+  notes?: string;
+  // v4.5+ multi-layer composition & keyframes
+  layers?: SceneLayer[];
 };
 
 export type WrappedProject = {
@@ -141,6 +433,15 @@ export type WrappedProject = {
   syncVersion?: number;
   lastSyncedAt?: string;
   hostedShareId?: string;
+  // v4.0+ extensions (all optional for backward compatibility)
+  design?: WrappedDesignSettings;
+  photoEdits?: Record<string, PhotoEditConfig>;
+  customTemplateId?: string;
+  audioLayers?: AudioLayerItem[];
+  // v4.5+ Pro Timeline, editor mode & archive state
+  timelineTracks?: TimelineTrackState[];
+  editorMode?: WrappedEditorMode;
+  archived?: boolean;
 };
 
 export type HostedLinkStatus =
@@ -260,6 +561,7 @@ export type Workspace = {
   celebrations: Celebration[]; journalEntries: JournalEntry[]; designs: CreativeDesign[];
   ownerDisplayName?: string;
   wrappedProjects: WrappedProject[];
+  customWrappedTemplates?: CustomWrappedTemplate[];
   appreciationCampaigns?: AppreciationCampaign[];
   hostedLinks?: HostedLinkEntry[];
   syncConflicts?: SyncConflictEntry[];
@@ -383,7 +685,7 @@ export const WRITING_PROMPTS: string[] = [
 export function createEmptyWorkspace(): Workspace {
   return {
     people: [], experiences: [], memories: [], occasions: [], circles: [], letters: [], inbox: [], campaigns: [],
-    templates: [], sharedSpaces: [], albums: [], folders: [], mediaAssets: [], celebrations: [], journalEntries: [], designs: [], wrappedProjects: [],
+    templates: [], sharedSpaces: [], albums: [], folders: [], mediaAssets: [], celebrations: [], journalEntries: [], designs: [], wrappedProjects: [], customWrappedTemplates: [],
     appreciationCampaigns: [], hostedLinks: [], syncConflicts: [],
     notificationSettings: { enabled: false, time: '09:00', lastDelivered: {}, leadDays: [7, 1, 0] },
     demoMode: false, workspaceName: 'My Year of Us', createdAt: new Date().toISOString(),

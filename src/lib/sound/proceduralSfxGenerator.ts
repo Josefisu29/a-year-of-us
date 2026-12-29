@@ -1,6 +1,37 @@
 import type { AudioAsset, AudioLicence } from '../../types/soundStudio';
 
+/**
+ * 24+ original deterministic procedural DSP sound-effect profiles plus
+ * legacy aliases (soft-chime, notification-tone, short-whoosh, gentle-transition,
+ * celebration-tone, ambient-pad, memory-reveal, cinematic-impact).
+ */
 export type ProceduralSfxKind =
+  // 24 Wrapped Studio 4.0 profiles
+  | 'soft-opening-chime'
+  | 'cinematic-opening-rise'
+  | 'warm-memory-reveal'
+  | 'gentle-page-turn'
+  | 'film-camera-shutter'
+  | 'photo-transition'
+  | 'smooth-whoosh'
+  | 'celebration-sparkle'
+  | 'joyful-accent'
+  | 'emotional-piano-tone'
+  | 'warm-ambient-pad'
+  | 'gentle-orchestral-swell'
+  | 'deep-cinematic-impact'
+  | 'soft-heartbeat-ambience'
+  | 'nostalgic-tape-start'
+  | 'film-projector-ambience'
+  | 'celebration-burst'
+  | 'chapter-transition'
+  | 'gratitude-reveal'
+  | 'closing-warmth'
+  | 'future-chapter-rise'
+  | 'subtle-sparkle-trail'
+  | 'gentle-atmosphere'
+  | 'cinematic-closing'
+  // Legacy v3.x IDs kept for backward compatibility
   | 'soft-chime'
   | 'notification-tone'
   | 'short-whoosh'
@@ -10,257 +41,130 @@ export type ProceduralSfxKind =
   | 'memory-reveal'
   | 'cinematic-impact';
 
+export type AmbientLoopKind =
+  | 'warm-evening-pad'
+  | 'gentle-rain-window'
+  | 'soft-tape-hearth'
+  | 'ocean-horizon'
+  | 'forest-dusk'
+  | 'starlight-drone';
+
 export interface ProceduralSfxTemplate {
   id: ProceduralSfxKind;
   label: string;
+  category: 'Opening' | 'Transitions' | 'Photos & Film' | 'Emotion' | 'Celebration' | 'Ambience' | 'Closing';
   description: string;
   defaultDurationSec: number;
   defaultIntensity: number;
   defaultVolume: number;
+  defaultFadeInSec: number;
+  defaultFadeOutSec: number;
+}
+
+export interface AmbientSoundscapeTemplate {
+  id: AmbientLoopKind;
+  label: string;
+  description: string;
+  defaultDurationSec: number;
+  defaultIntensity: number;
 }
 
 export interface ProceduralSfxConfig {
   kind: ProceduralSfxKind;
   title?: string;
-  durationSec: number; // 0.3 .. 6.0
+  durationSec: number; // 0.3 .. 12.0
   intensity: number;   // 0.1 .. 1.0
   volume: number;      // 0.1 .. 1.0
+  variation?: number;  // 0.0 .. 1.0 deterministic voicing shift
+  fadeInSec?: number;  // 0.0 .. 2.0
+  fadeOutSec?: number; // 0.0 .. 3.0
+  pitchSemitones?: number; // -12 .. +12
+}
+
+export interface AmbientSoundscapeConfig {
+  kind: AmbientLoopKind;
+  title?: string;
+  durationSec: number; // 30 .. 120
+  intensity: number;   // 0.1 .. 1.0
+  volume: number;      // 0.1 .. 1.0
+  crossfadeSec?: number; // seamless circular loop crossfade 1.5 .. 4.0
 }
 
 export const PROCEDURAL_SFX_TEMPLATES: ProceduralSfxTemplate[] = [
-  {
-    id: 'soft-chime',
-    label: 'Soft Chime',
-    description: 'Delicate crystalline harmonic chime for chapter opens and warm highlights.',
-    defaultDurationSec: 1.8,
-    defaultIntensity: 0.55,
-    defaultVolume: 0.78,
-  },
-  {
-    id: 'notification-tone',
-    label: 'Simple Notification Tone',
-    description: 'Clean two-note wooden bell ping for keepsake milestones and letters.',
-    defaultDurationSec: 0.8,
-    defaultIntensity: 0.6,
-    defaultVolume: 0.75,
-  },
-  {
-    id: 'short-whoosh',
-    label: 'Short Whoosh',
-    description: 'Smooth air-filtered swoosh for scene wipes and photo transitions.',
-    defaultDurationSec: 1.1,
-    defaultIntensity: 0.65,
-    defaultVolume: 0.72,
-  },
-  {
-    id: 'gentle-transition',
-    label: 'Gentle Transition',
-    description: 'Warm filtered swell bridging reflective scenes without jarring cuts.',
-    defaultDurationSec: 1.6,
-    defaultIntensity: 0.5,
-    defaultVolume: 0.74,
-  },
-  {
-    id: 'celebration-tone',
-    label: 'Celebration Tone',
-    description: 'Bright ascending major triad sparkle for birthdays and happy achievements.',
-    defaultDurationSec: 2.0,
-    defaultIntensity: 0.75,
-    defaultVolume: 0.8,
-  },
-  {
-    id: 'ambient-pad',
-    label: 'Ambient Pad',
-    description: 'Lush warm chord bed for quiet memories, journals, and closing dedications.',
-    defaultDurationSec: 4.5,
-    defaultIntensity: 0.45,
-    defaultVolume: 0.68,
-  },
-  {
-    id: 'memory-reveal',
-    label: 'Memory Reveal',
-    description: 'Rising shimmer arpeggio that lands softly as a special photograph appears.',
-    defaultDurationSec: 2.2,
-    defaultIntensity: 0.65,
-    defaultVolume: 0.78,
-  },
-  {
-    id: 'cinematic-impact',
-    label: 'Simple Cinematic Impact',
-    description: 'Deep warm sub-boom with golden shimmer tail for year-in-review title reveals.',
-    defaultDurationSec: 2.4,
-    defaultIntensity: 0.8,
-    defaultVolume: 0.82,
-  },
+  { id: 'soft-opening-chime', label: 'Soft Opening Chime', category: 'Opening', description: 'Delicate crystalline triad opening a story gently.', defaultDurationSec: 2.0, defaultIntensity: 0.55, defaultVolume: 0.78, defaultFadeInSec: 0.02, defaultFadeOutSec: 0.5 },
+  { id: 'cinematic-opening-rise', label: 'Cinematic Opening Rise', category: 'Opening', description: 'Sweeping harmonic swell building anticipation for a title card.', defaultDurationSec: 3.2, defaultIntensity: 0.72, defaultVolume: 0.8, defaultFadeInSec: 0.12, defaultFadeOutSec: 0.45 },
+  { id: 'warm-memory-reveal', label: 'Warm Memory Reveal', category: 'Emotion', description: 'Glowing harp-like arpeggio unveiling a favourite photograph.', defaultDurationSec: 2.2, defaultIntensity: 0.62, defaultVolume: 0.78, defaultFadeInSec: 0.02, defaultFadeOutSec: 0.6 },
+  { id: 'gentle-page-turn', label: 'Gentle Page Turn', category: 'Photos & Film', description: 'Tactile paper rustle suited to albums and handwritten letters.', defaultDurationSec: 0.75, defaultIntensity: 0.55, defaultVolume: 0.72, defaultFadeInSec: 0.02, defaultFadeOutSec: 0.18 },
+  { id: 'film-camera-shutter', label: 'Film Camera Shutter', category: 'Photos & Film', description: 'Crisp two-stage mechanical shutter click for Polaroid frames.', defaultDurationSec: 0.5, defaultIntensity: 0.7, defaultVolume: 0.76, defaultFadeInSec: 0.0, defaultFadeOutSec: 0.08 },
+  { id: 'photo-transition', label: 'Photo Transition', category: 'Transitions', description: 'Soft airy tonal brush bridging adjacent photographs.', defaultDurationSec: 1.2, defaultIntensity: 0.52, defaultVolume: 0.72, defaultFadeInSec: 0.08, defaultFadeOutSec: 0.3 },
+  { id: 'smooth-whoosh', label: 'Smooth Whoosh', category: 'Transitions', description: 'Wide stereo filtered breeze for crisp slide and zoom cuts.', defaultDurationSec: 1.3, defaultIntensity: 0.66, defaultVolume: 0.74, defaultFadeInSec: 0.08, defaultFadeOutSec: 0.28 },
+  { id: 'celebration-sparkle', label: 'Celebration Sparkle', category: 'Celebration', description: 'Radiant ascending bell glints for milestones and birthdays.', defaultDurationSec: 2.1, defaultIntensity: 0.75, defaultVolume: 0.8, defaultFadeInSec: 0.01, defaultFadeOutSec: 0.5 },
+  { id: 'joyful-accent', label: 'Joyful Accent', category: 'Celebration', description: 'Bright double-chime pop highlighting a happy beat.', defaultDurationSec: 1.0, defaultIntensity: 0.72, defaultVolume: 0.78, defaultFadeInSec: 0.01, defaultFadeOutSec: 0.25 },
+  { id: 'emotional-piano-tone', label: 'Emotional Piano-Style Tone', category: 'Emotion', description: 'Resonant felt-piano ninth chord with warm overtone decay.', defaultDurationSec: 3.4, defaultIntensity: 0.6, defaultVolume: 0.76, defaultFadeInSec: 0.02, defaultFadeOutSec: 0.9 },
+  { id: 'warm-ambient-pad', label: 'Warm Ambient Pad', category: 'Ambience', description: 'Rich slow-breathing chord bed for letters and quiet memories.', defaultDurationSec: 5.0, defaultIntensity: 0.48, defaultVolume: 0.68, defaultFadeInSec: 0.8, defaultFadeOutSec: 1.2 },
+  { id: 'gentle-orchestral-swell', label: 'Gentle Orchestral Swell', category: 'Emotion', description: 'Layered string-style voicing swelling gracefully into a climax.', defaultDurationSec: 3.8, defaultIntensity: 0.68, defaultVolume: 0.78, defaultFadeInSec: 0.7, defaultFadeOutSec: 1.0 },
+  { id: 'deep-cinematic-impact', label: 'Deep Cinematic Impact', category: 'Opening', description: 'Warm sub-bass hit with shimmering tail for bold reveals.', defaultDurationSec: 2.6, defaultIntensity: 0.82, defaultVolume: 0.82, defaultFadeInSec: 0.01, defaultFadeOutSec: 0.7 },
+  { id: 'soft-heartbeat-ambience', label: 'Soft Heartbeat Ambience', category: 'Ambience', description: 'Intimate low warm pulse underneath dedication stories.', defaultDurationSec: 4.0, defaultIntensity: 0.5, defaultVolume: 0.66, defaultFadeInSec: 0.3, defaultFadeOutSec: 0.6 },
+  { id: 'nostalgic-tape-start', label: 'Nostalgic Tape Start', category: 'Photos & Film', description: 'Vintage cassette motor spin-up settling into warm hiss.', defaultDurationSec: 1.8, defaultIntensity: 0.62, defaultVolume: 0.72, defaultFadeInSec: 0.02, defaultFadeOutSec: 0.25 },
+  { id: 'film-projector-ambience', label: 'Film Projector Ambience', category: 'Photos & Film', description: 'Subtle rhythmic reel tick and soft analog room warmth.', defaultDurationSec: 4.5, defaultIntensity: 0.52, defaultVolume: 0.62, defaultFadeInSec: 0.25, defaultFadeOutSec: 0.5 },
+  { id: 'celebration-burst', label: 'Celebration Burst', category: 'Celebration', description: 'Festive shimmering chord flourish paired with airy confetti snap.', defaultDurationSec: 2.2, defaultIntensity: 0.84, defaultVolume: 0.82, defaultFadeInSec: 0.01, defaultFadeOutSec: 0.6 },
+  { id: 'chapter-transition', label: 'Chapter Transition', category: 'Transitions', description: 'Poised low-to-mid tonal turn separating major story arcs.', defaultDurationSec: 1.8, defaultIntensity: 0.58, defaultVolume: 0.74, defaultFadeInSec: 0.12, defaultFadeOutSec: 0.45 },
+  { id: 'gratitude-reveal', label: 'Gratitude Reveal', category: 'Emotion', description: 'Tender major-seventh bloom made for thank-you dedications.', defaultDurationSec: 2.8, defaultIntensity: 0.56, defaultVolume: 0.76, defaultFadeInSec: 0.05, defaultFadeOutSec: 0.8 },
+  { id: 'closing-warmth', label: 'Closing Warmth', category: 'Closing', description: 'Settling golden chord cadence bringing a story softly home.', defaultDurationSec: 3.4, defaultIntensity: 0.55, defaultVolume: 0.75, defaultFadeInSec: 0.06, defaultFadeOutSec: 1.2 },
+  { id: 'future-chapter-rise', label: 'Future Chapter Rise', category: 'Closing', description: 'Optimistic ascending fifth voicing opening onto the year ahead.', defaultDurationSec: 3.0, defaultIntensity: 0.66, defaultVolume: 0.78, defaultFadeInSec: 0.12, defaultFadeOutSec: 0.8 },
+  { id: 'subtle-sparkle-trail', label: 'Subtle Sparkle Trail', category: 'Celebration', description: 'Whisper-light cascade of high harmonics drifting across stereo.', defaultDurationSec: 2.4, defaultIntensity: 0.48, defaultVolume: 0.66, defaultFadeInSec: 0.04, defaultFadeOutSec: 0.65 },
+  { id: 'gentle-atmosphere', label: 'Gentle Atmosphere', category: 'Ambience', description: 'Spacious open fifth drone with delicate breeze movement.', defaultDurationSec: 5.5, defaultIntensity: 0.42, defaultVolume: 0.62, defaultFadeInSec: 0.9, defaultFadeOutSec: 1.4 },
+  { id: 'cinematic-closing', label: 'Cinematic Closing', category: 'Closing', description: 'Deep resonant final chord with lingering atmospheric tail.', defaultDurationSec: 4.0, defaultIntensity: 0.7, defaultVolume: 0.8, defaultFadeInSec: 0.08, defaultFadeOutSec: 1.5 },
 ];
 
-function deterministicNoise(index: number): number {
-  const x = Math.sin(index * 12.9898 + 78.233) * 43758.5453;
+export const AMBIENT_SOUNDSCAPE_TEMPLATES: AmbientSoundscapeTemplate[] = [
+  { id: 'warm-evening-pad', label: 'Warm Evening Pad', description: 'Slow evolving harmonic pad designed to loop effortlessly behind full stories.', defaultDurationSec: 45, defaultIntensity: 0.5 },
+  { id: 'gentle-rain-window', label: 'Gentle Rain on Window', description: 'Calm stereo rainfall ambience with zero harsh hiss for letters and journals.', defaultDurationSec: 45, defaultIntensity: 0.45 },
+  { id: 'soft-tape-hearth', label: 'Soft Tape & Hearth', description: 'Analog warmth, quiet drone, and delicate vinyl-like texture for nostalgia.', defaultDurationSec: 60, defaultIntensity: 0.48 },
+  { id: 'ocean-horizon', label: 'Ocean Horizon', description: 'Slow rolling coastal surf texture for travel reels and reflective chapters.', defaultDurationSec: 60, defaultIntensity: 0.52 },
+  { id: 'forest-dusk', label: 'Forest Dusk', description: 'Airy twilight bed with warm low resonance and gentle breeze swells.', defaultDurationSec: 60, defaultIntensity: 0.44 },
+  { id: 'starlight-drone', label: 'Starlight Atmosphere', description: 'Luminous shimmering ambient chord drone ideal for New Year & closing frames.', defaultDurationSec: 45, defaultIntensity: 0.5 },
+];
+
+const LEGACY_KIND_MAP: Record<string, ProceduralSfxKind> = {
+  'soft-chime': 'soft-opening-chime',
+  'notification-tone': 'joyful-accent',
+  'short-whoosh': 'smooth-whoosh',
+  'gentle-transition': 'chapter-transition',
+  'celebration-tone': 'celebration-sparkle',
+  'ambient-pad': 'warm-ambient-pad',
+  'memory-reveal': 'warm-memory-reveal',
+  'cinematic-impact': 'deep-cinematic-impact',
+};
+
+function deterministicNoise(index: number, seedOffset = 0): number {
+  const x = Math.sin((index + seedOffset * 9137) * 12.9898 + 78.233) * 43758.5453;
   return (x - Math.floor(x)) * 2 - 1;
 }
 
+export function normalizeSfxKind(kind: ProceduralSfxKind): Exclude<ProceduralSfxKind, 'soft-chime' | 'notification-tone' | 'short-whoosh' | 'gentle-transition' | 'celebration-tone' | 'ambient-pad' | 'memory-reveal' | 'cinematic-impact'> {
+  return (LEGACY_KIND_MAP[kind] || kind) as Exclude<ProceduralSfxKind, 'soft-chime' | 'notification-tone' | 'short-whoosh' | 'gentle-transition' | 'celebration-tone' | 'ambient-pad' | 'memory-reveal' | 'cinematic-impact'>;
+}
+
 export function clampProceduralSfxConfig(config: ProceduralSfxConfig): Required<ProceduralSfxConfig> {
-  const template = PROCEDURAL_SFX_TEMPLATES.find(t => t.id === config.kind) || PROCEDURAL_SFX_TEMPLATES[0];
+  const normalizedKind = normalizeSfxKind(config.kind);
+  const template = PROCEDURAL_SFX_TEMPLATES.find(t => t.id === normalizedKind) || PROCEDURAL_SFX_TEMPLATES[0];
+  const durationSec = Math.max(0.3, Math.min(12.0, Number(config.durationSec) || template.defaultDurationSec));
   return {
     kind: template.id,
     title: (config.title || `${template.label} (Generated)`).trim().slice(0, 100),
-    durationSec: Math.max(0.3, Math.min(6.0, Number(config.durationSec) || template.defaultDurationSec)),
+    durationSec,
     intensity: Math.max(0.1, Math.min(1.0, Number(config.intensity) || template.defaultIntensity)),
     volume: Math.max(0.1, Math.min(1.0, Number(config.volume) || template.defaultVolume)),
+    variation: Math.max(0, Math.min(1, Number(config.variation) || 0)),
+    fadeInSec: Math.max(0, Math.min(Math.min(2, durationSec * 0.45), config.fadeInSec ?? template.defaultFadeInSec)),
+    fadeOutSec: Math.max(0, Math.min(Math.min(3, durationSec * 0.5), config.fadeOutSec ?? template.defaultFadeOutSec)),
+    pitchSemitones: Math.max(-12, Math.min(12, Math.round(Number(config.pitchSemitones) || 0))),
   };
 }
 
-/**
- * Generates genuine stereo 44.1 kHz 16-bit PCM WAV audio directly from procedural DSP synthesis.
- */
-export function synthesizeProceduralSfxWav(rawConfig: ProceduralSfxConfig): {
-  wavBytes: Uint8Array;
-  durationSec: number;
-  sampleRate: number;
-  channels: 2;
-} {
-  const cfg = clampProceduralSfxConfig(rawConfig);
-  const sampleRate = 44100;
-  const numSamples = Math.max(13230, Math.floor(cfg.durationSec * sampleRate));
-  const left = new Float32Array(numSamples);
-  const right = new Float32Array(numSamples);
-  const twoPi = Math.PI * 2;
-  const dur = numSamples / sampleRate;
-
-  let lpStateL = 0;
-  let lpStateR = 0;
-
-  for (let i = 0; i < numSamples; i++) {
-    const t = i / sampleRate;
-    const progress = t / dur;
-    let l = 0;
-    let r = 0;
-
-    switch (cfg.kind) {
-      case 'soft-chime': {
-        const attack = Math.min(1, t / 0.015);
-        const decay = Math.exp(-t * (2.4 / Math.max(0.5, dur * 0.6)));
-        const base = 523.25 * (0.94 + cfg.intensity * 0.14);
-        const s1 = Math.sin(twoPi * base * t);
-        const s2 = Math.sin(twoPi * base * 1.5 * t) * (0.45 * cfg.intensity);
-        const s3 = Math.sin(twoPi * base * 2.0 * t + 0.4) * (0.28 * cfg.intensity);
-        const env = attack * decay;
-        l = (s1 + s2 * 0.8 + s3) * env * 0.45;
-        r = (s1 + s2 + s3 * 0.75) * env * 0.45;
-        break;
-      }
-      case 'notification-tone': {
-        const half = dur * 0.38;
-        const f1 = 587.33;
-        const f2 = 880.0 * (0.95 + cfg.intensity * 0.1);
-        const e1 = t < half ? Math.min(1, t / 0.008) * Math.exp(-t * 6.5) : Math.exp(-t * 6.5);
-        const t2 = Math.max(0, t - half);
-        const e2 = t >= half ? Math.min(1, t2 / 0.008) * Math.exp(-t2 * 5.2) : 0;
-        const sig = Math.sin(twoPi * f1 * t) * e1 * 0.55 + Math.sin(twoPi * f2 * t2) * e2 * 0.6;
-        l = sig * 0.75;
-        r = sig * 0.75;
-        break;
-      }
-      case 'short-whoosh': {
-        const bell = Math.sin(Math.PI * progress);
-        const env = Math.pow(bell, 1.35) * (0.45 + cfg.intensity * 0.55);
-        const cutoff = 0.02 + Math.sin(Math.PI * progress) * (0.14 + cfg.intensity * 0.18);
-        const nL = deterministicNoise(i * 2);
-        const nR = deterministicNoise(i * 2 + 1);
-        lpStateL += cutoff * (nL - lpStateL);
-        lpStateR += cutoff * (nR - lpStateR);
-        const pan = 0.5 + 0.35 * Math.cos(Math.PI * progress);
-        l = lpStateL * env * (1.2 - pan * 0.4);
-        r = lpStateR * env * (0.8 + pan * 0.4);
-        break;
-      }
-      case 'gentle-transition': {
-        const bell = Math.sin(Math.PI * progress);
-        const env = Math.pow(bell, 1.6);
-        const sweepFreq = 220 + progress * (180 + cfg.intensity * 180);
-        const pad =
-          Math.sin(twoPi * sweepFreq * t) * 0.4 +
-          Math.sin(twoPi * (sweepFreq * 1.25) * t) * 0.28 +
-          Math.sin(twoPi * (sweepFreq * 1.5) * t) * 0.18;
-        const air = deterministicNoise(i) * 0.08 * cfg.intensity;
-        lpStateL += 0.06 * (air - lpStateL);
-        l = (pad + lpStateL) * env * 0.55;
-        r = (pad * 0.96 - lpStateL) * env * 0.55;
-        break;
-      }
-      case 'celebration-tone': {
-        const notes = [523.25, 659.25, 783.99, 1046.5];
-        const step = Math.min(0.18, dur / 6);
-        let sumL = 0;
-        let sumR = 0;
-        for (let n = 0; n < notes.length; n++) {
-          const nt = t - n * step;
-          if (nt >= 0) {
-            const env = Math.min(1, nt / 0.01) * Math.exp(-nt * (2.8 / Math.max(0.5, dur * 0.5)));
-            const tone = Math.sin(twoPi * notes[n] * nt) + Math.sin(twoPi * notes[n] * 2 * nt) * 0.25 * cfg.intensity;
-            sumL += tone * env * (n % 2 === 0 ? 0.32 : 0.24);
-            sumR += tone * env * (n % 2 === 0 ? 0.24 : 0.32);
-          }
-        }
-        l = sumL;
-        r = sumR;
-        break;
-      }
-      case 'ambient-pad': {
-        const fadeIn = Math.min(1, t / Math.min(1.0, dur * 0.3));
-        const fadeOut = Math.min(1, (dur - t) / Math.min(1.2, dur * 0.35));
-        const env = fadeIn * fadeOut;
-        const freqs = [196.0, 246.94, 293.66, 392.0];
-        let sumL = 0;
-        let sumR = 0;
-        for (let k = 0; k < freqs.length; k++) {
-          const detune = 1 + (k - 1.5) * 0.0025 * cfg.intensity;
-          const lfo = 0.85 + 0.15 * Math.sin(twoPi * (0.25 + k * 0.09) * t);
-          sumL += Math.sin(twoPi * freqs[k] * detune * t) * lfo * 0.22;
-          sumR += Math.sin(twoPi * freqs[k] * (2 - detune) * t + 0.3) * lfo * 0.22;
-        }
-        l = sumL * env;
-        r = sumR * env;
-        break;
-      }
-      case 'memory-reveal': {
-        const notes = [392.0, 493.88, 587.33, 783.99, 987.77];
-        const step = Math.min(0.14, dur / 7);
-        let sumL = 0;
-        let sumR = 0;
-        for (let n = 0; n < notes.length; n++) {
-          const nt = t - n * step;
-          if (nt >= 0) {
-            const env = Math.min(1, nt / 0.015) * Math.exp(-nt * 2.4);
-            const shimmer = Math.sin(twoPi * notes[n] * nt) + Math.sin(twoPi * notes[n] * 2.003 * nt) * 0.2 * cfg.intensity;
-            const stereo = n / (notes.length - 1);
-            sumL += shimmer * env * (0.34 - stereo * 0.14);
-            sumR += shimmer * env * (0.2 + stereo * 0.14);
-          }
-        }
-        l = sumL;
-        r = sumR;
-        break;
-      }
-      case 'cinematic-impact': {
-        const attack = Math.min(1, t / 0.012);
-        const subDecay = Math.exp(-t * (1.8 / Math.max(0.5, dur * 0.45)));
-        const pitchDrop = 98 * Math.exp(-t * 4.5) + 42;
-        const sub = Math.sin(twoPi * pitchDrop * t) * attack * subDecay * (0.65 + cfg.intensity * 0.35);
-        const tail = Math.sin(twoPi * 220 * t) * Math.exp(-t * 1.4) * 0.22 * cfg.intensity;
-        const burst = deterministicNoise(i) * Math.exp(-t * 14) * 0.35 * cfg.intensity;
-        lpStateL += 0.18 * (burst - lpStateL);
-        l = Math.tanh((sub + tail + lpStateL) * 1.15) * 0.78;
-        r = Math.tanh((sub + tail * 0.92 + lpStateL * 0.85) * 1.15) * 0.78;
-        break;
-      }
-    }
-
-    const tailFade = i > numSamples - 441 ? (numSamples - i) / 441 : 1;
-    left[i] = Math.max(-1, Math.min(1, l * cfg.volume * tailFade));
-    right[i] = Math.max(-1, Math.min(1, r * cfg.volume * tailFade));
-  }
-
+function encodeStereoWavBytes(left: Float32Array, right: Float32Array, sampleRate: number): Uint8Array {
+  const numSamples = Math.min(left.length, right.length);
   const dataSize = numSamples * 4;
   const wav = new Uint8Array(44 + dataSize);
   const view = new DataView(wav.buffer);
@@ -283,18 +187,440 @@ export function synthesizeProceduralSfxWav(rawConfig: ProceduralSfxConfig): {
 
   let offset = 44;
   for (let i = 0; i < numSamples; i++) {
-    const ls = left[i] < 0 ? left[i] * 0x8000 : left[i] * 0x7fff;
-    const rs = right[i] < 0 ? right[i] * 0x8000 : right[i] * 0x7fff;
-    view.setInt16(offset, ls, true);
-    view.setInt16(offset + 2, rs, true);
+    const l = Math.max(-1, Math.min(1, left[i]));
+    const r = Math.max(-1, Math.min(1, right[i]));
+    view.setInt16(offset, l < 0 ? l * 0x8000 : l * 0x7fff, true);
+    view.setInt16(offset + 2, r < 0 ? r * 0x8000 : r * 0x7fff, true);
     offset += 4;
+  }
+  return wav;
+}
+
+/**
+ * Generates genuine stereo 44.1 kHz 16-bit PCM WAV audio directly from deterministic DSP synthesis.
+ */
+export function synthesizeProceduralSfxWav(rawConfig: ProceduralSfxConfig): {
+  wavBytes: Uint8Array;
+  durationSec: number;
+  sampleRate: number;
+  channels: 2;
+} {
+  const cfg = clampProceduralSfxConfig(rawConfig);
+  const sampleRate = 44100;
+  const numSamples = Math.max(13230, Math.floor(cfg.durationSec * sampleRate));
+  const left = new Float32Array(numSamples);
+  const right = new Float32Array(numSamples);
+  const twoPi = Math.PI * 2;
+  const dur = numSamples / sampleRate;
+  const pitchMul = Math.pow(2, cfg.pitchSemitones / 12);
+  const vShift = 1 + (cfg.variation - 0.5) * 0.08;
+  const seedOff = Math.round(cfg.variation * 100);
+
+  let lpStateL = 0;
+  let lpStateR = 0;
+  let hpState = 0;
+  let prevNoise = 0;
+
+  const addNotes = (
+    freqs: number[],
+    stepSec: number,
+    decayRate: number,
+    t: number,
+    amp: number,
+    overtone = 0.25,
+    attack = 0.014
+  ): [number, number] => {
+    let sumL = 0;
+    let sumR = 0;
+    for (let n = 0; n < freqs.length; n++) {
+      const nt = t - n * stepSec;
+      if (nt < 0) continue;
+      const env = Math.min(1, nt / attack) * Math.exp(-nt * decayRate);
+      const f = freqs[n] * pitchMul;
+      const tone = Math.sin(twoPi * f * nt) + Math.sin(twoPi * f * 2 * nt) * overtone * cfg.intensity;
+      const pan = freqs.length > 1 ? n / (freqs.length - 1) : 0.5;
+      sumL += tone * env * amp * (1 - pan * 0.45);
+      sumR += tone * env * amp * (0.55 + pan * 0.45);
+    }
+    return [sumL, sumR];
+  };
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const progress = t / dur;
+    let l = 0;
+    let r = 0;
+
+    switch (cfg.kind) {
+      case 'soft-opening-chime': {
+        [l, r] = addNotes([523.25 * vShift, 659.25, 783.99], 0.075, 2.2 / Math.max(0.5, dur * 0.6), t, 0.34, 0.32, 0.012);
+        break;
+      }
+      case 'cinematic-opening-rise': {
+        const rise = Math.pow(progress, 1.8) * Math.sin(Math.PI * Math.min(1, progress * 1.04));
+        const base = (110 + progress * 120 * cfg.intensity) * pitchMul * vShift;
+        const chord = Math.sin(twoPi * base * t) * 0.32 + Math.sin(twoPi * base * 1.5 * t) * 0.22 + Math.sin(twoPi * base * 2 * t) * 0.16;
+        const n = deterministicNoise(i, seedOff);
+        lpStateL += (0.015 + progress * 0.14) * (n - lpStateL);
+        l = (chord + lpStateL * 0.35) * rise * 0.8;
+        r = (chord * 0.96 - lpStateL * 0.28) * rise * 0.8;
+        break;
+      }
+      case 'warm-memory-reveal': {
+        [l, r] = addNotes([392.0, 493.88, 587.33, 783.99 * vShift, 987.77], Math.min(0.14, dur / 7), 2.1, t, 0.28, 0.24, 0.015);
+        break;
+      }
+      case 'gentle-page-turn': {
+        const n = deterministicNoise(i, seedOff);
+        hpState = 0.78 * (hpState + n - prevNoise);
+        prevNoise = n;
+        const env = Math.pow(Math.sin(Math.PI * progress), 1.3) * (0.65 + 0.35 * Math.sin(progress * Math.PI * 3));
+        l = hpState * env * 0.28 * (1 - progress * 0.35);
+        r = hpState * env * 0.28 * (0.65 + progress * 0.35);
+        break;
+      }
+      case 'film-camera-shutter': {
+        const n = deterministicNoise(i, seedOff);
+        const click1 = t < 0.045 ? n * Math.exp(-t * 95) * 0.78 : 0;
+        const click2 = t > 0.095 && t < 0.165 ? deterministicNoise(i + 17, seedOff) * Math.exp(-(t - 0.095) * 85) * 0.56 : 0;
+        const mech = Math.sin(twoPi * 1240 * pitchMul * t) * Math.exp(-t * 68) * 0.24;
+        const v = click1 + click2 + mech;
+        l = v;
+        r = v * 0.92;
+        break;
+      }
+      case 'photo-transition': {
+        const bell = Math.pow(Math.sin(Math.PI * progress), 1.45);
+        const n = deterministicNoise(i, seedOff);
+        lpStateL += 0.07 * (n - lpStateL);
+        const hum = Math.sin(twoPi * (330 + progress * 110) * pitchMul * t) * 0.22;
+        l = (lpStateL * 0.38 + hum) * bell;
+        r = (lpStateL * 0.32 + hum * 0.98) * bell;
+        break;
+      }
+      case 'smooth-whoosh': {
+        const bell = Math.pow(Math.sin(Math.PI * progress), 1.35) * (0.45 + cfg.intensity * 0.55);
+        const cutoff = 0.02 + Math.sin(Math.PI * progress) * (0.14 + cfg.intensity * 0.18);
+        lpStateL += cutoff * (deterministicNoise(i * 2, seedOff) - lpStateL);
+        lpStateR += cutoff * (deterministicNoise(i * 2 + 1, seedOff) - lpStateR);
+        const pan = 0.5 + 0.35 * Math.cos(Math.PI * progress);
+        l = lpStateL * bell * (1.2 - pan * 0.4);
+        r = lpStateR * bell * (0.8 + pan * 0.4);
+        break;
+      }
+      case 'celebration-sparkle': {
+        [l, r] = addNotes([523.25, 659.25, 783.99, 1046.5, 1318.5 * vShift], Math.min(0.11, dur / 7), 2.8, t, 0.26, 0.3, 0.01);
+        break;
+      }
+      case 'joyful-accent': {
+        const half = dur * 0.35;
+        const e1 = Math.min(1, t / 0.008) * Math.exp(-t * 6.5);
+        const t2 = Math.max(0, t - half);
+        const e2 = t >= half ? Math.min(1, t2 / 0.008) * Math.exp(-t2 * 5.0) : 0;
+        const sig = Math.sin(twoPi * 587.33 * pitchMul * t) * e1 * 0.45 + Math.sin(twoPi * 880 * vShift * pitchMul * t2) * e2 * 0.52;
+        l = sig;
+        r = sig * 0.96;
+        break;
+      }
+      case 'emotional-piano-tone': {
+        const notes = [261.63, 329.63, 392.0, 493.88, 587.33 * vShift];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < notes.length; k++) {
+          const kt = t - k * 0.025;
+          if (kt < 0) continue;
+          const f = notes[k] * pitchMul;
+          const env = Math.min(1, kt / 0.018) * Math.exp(-kt * (1.2 + k * 0.14));
+          const hammer = Math.sin(twoPi * f * kt) + 0.35 * Math.sin(twoPi * f * 2 * kt) * Math.exp(-kt * 2.5) + 0.1 * Math.sin(twoPi * f * 3 * kt);
+          sL += hammer * env * (0.22 - k * 0.015);
+          sR += hammer * env * (0.17 + k * 0.015);
+        }
+        l = sL;
+        r = sR;
+        break;
+      }
+      case 'warm-ambient-pad': {
+        const freqs = [196.0, 246.94, 293.66, 392.0 * vShift];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < freqs.length; k++) {
+          const f = freqs[k] * pitchMul;
+          const det = 1 + (k - 1.5) * 0.0028 * cfg.intensity;
+          const lfo = 0.85 + 0.15 * Math.sin(twoPi * (0.22 + k * 0.07) * t);
+          sL += Math.sin(twoPi * f * det * t) * lfo * 0.22;
+          sR += Math.sin(twoPi * f * (2 - det) * t + 0.3) * lfo * 0.22;
+        }
+        l = sL;
+        r = sR;
+        break;
+      }
+      case 'gentle-orchestral-swell': {
+        const bell = Math.pow(Math.sin(Math.PI * progress), 1.45);
+        const freqs = [220, 261.63, 329.63, 392.0, 493.88 * vShift];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < freqs.length; k++) {
+          const f = freqs[k] * pitchMul;
+          const vib = 1 + 0.003 * Math.sin(twoPi * (4.6 + k * 0.2) * t);
+          const v = Math.sin(twoPi * f * vib * t) * 0.7 + Math.sin(twoPi * f * 2 * vib * t) * 0.22;
+          sL += v * (0.22 - k * 0.02);
+          sR += v * (0.14 + k * 0.02);
+        }
+        l = sL * bell;
+        r = sR * bell;
+        break;
+      }
+      case 'deep-cinematic-impact': {
+        const attack = Math.min(1, t / 0.012);
+        const subDecay = Math.exp(-t * (1.8 / Math.max(0.5, dur * 0.45)));
+        const pitchDrop = (98 * Math.exp(-t * 4.5) + 42) * pitchMul;
+        const sub = Math.sin(twoPi * pitchDrop * t) * attack * subDecay * (0.65 + cfg.intensity * 0.35);
+        const tail = Math.sin(twoPi * 220 * pitchMul * t) * Math.exp(-t * 1.4) * 0.22 * cfg.intensity;
+        const burst = deterministicNoise(i, seedOff) * Math.exp(-t * 14) * 0.35 * cfg.intensity;
+        lpStateL += 0.18 * (burst - lpStateL);
+        l = Math.tanh((sub + tail + lpStateL) * 1.15) * 0.8;
+        r = Math.tanh((sub + tail * 0.92 + lpStateL * 0.85) * 1.15) * 0.8;
+        break;
+      }
+      case 'soft-heartbeat-ambience': {
+        const period = 0.95;
+        const ph = (t % period) / period;
+        const beat1 = ph < 0.16 ? Math.sin((ph / 0.16) * Math.PI) : 0;
+        const beat2 = ph > 0.22 && ph < 0.35 ? Math.sin(((ph - 0.22) / 0.13) * Math.PI) * 0.7 : 0;
+        const pulse = (beat1 + beat2) * Math.sin(twoPi * 62 * pitchMul * t) * (0.45 + cfg.intensity * 0.35);
+        const pad = Math.sin(twoPi * 124 * pitchMul * t) * 0.08;
+        l = pulse + pad;
+        r = pulse + pad;
+        break;
+      }
+      case 'nostalgic-tape-start': {
+        const speedUp = 1 - Math.exp(-t * 3.8);
+        const motor = Math.sin(twoPi * (135 * speedUp + 55) * pitchMul * t) * 0.18 * Math.exp(-t * 0.9);
+        const hiss = deterministicNoise(i, seedOff) * (0.08 + 0.06 * cfg.intensity);
+        lpStateL += 0.22 * (hiss - lpStateL);
+        const clunk = t < 0.07 ? deterministicNoise(i + 5, seedOff) * Math.exp(-t * 50) * 0.45 : 0;
+        l = motor + lpStateL + clunk;
+        r = motor * 0.95 + lpStateL * 0.9 + clunk * 0.85;
+        break;
+      }
+      case 'film-projector-ambience': {
+        const tickFreq = 18;
+        const tickPos = (t * tickFreq) % 1;
+        const tick = tickPos < 0.09 ? deterministicNoise(i, seedOff) * Math.exp(-tickPos * 45) * 0.26 * cfg.intensity : 0;
+        const room = Math.sin(twoPi * 96 * pitchMul * t) * 0.06;
+        lpStateL += 0.05 * (deterministicNoise(i + 9, seedOff) * 0.08 - lpStateL);
+        l = tick + room + lpStateL;
+        r = tick * 0.85 + room + lpStateL;
+        break;
+      }
+      case 'celebration-burst': {
+        const [cL, cR] = addNotes([523.25, 659.25, 783.99, 987.77, 1318.5 * vShift], 0.045, 2.2, t, 0.26, 0.36, 0.008);
+        const pop = t < 0.22 ? deterministicNoise(i, seedOff) * Math.exp(-t * 18) * 0.34 * cfg.intensity : 0;
+        l = cL + pop;
+        r = cR + pop * 0.92;
+        break;
+      }
+      case 'chapter-transition': {
+        const bell = Math.pow(Math.sin(Math.PI * progress), 1.55);
+        const f = (220 + progress * 140 * cfg.intensity) * pitchMul * vShift;
+        const pad = Math.sin(twoPi * f * t) * 0.38 + Math.sin(twoPi * f * 1.5 * t) * 0.22;
+        lpStateL += 0.06 * (deterministicNoise(i, seedOff) * 0.09 - lpStateL);
+        l = (pad + lpStateL) * bell * 0.65;
+        r = (pad * 0.96 - lpStateL) * bell * 0.65;
+        break;
+      }
+      case 'gratitude-reveal': {
+        [l, r] = addNotes([293.66, 369.99, 440.0, 554.37, 659.25 * vShift], 0.11, 1.55, t, 0.25, 0.22, 0.025);
+        break;
+      }
+      case 'closing-warmth': {
+        [l, r] = addNotes([392.0, 329.63, 293.66, 261.63 * vShift], 0.16, 1.35, t, 0.28, 0.2, 0.03);
+        break;
+      }
+      case 'future-chapter-rise': {
+        [l, r] = addNotes([261.63, 392.0, 523.25, 587.33, 783.99 * vShift], 0.14, 1.5, t, 0.25, 0.26, 0.025);
+        break;
+      }
+      case 'subtle-sparkle-trail': {
+        [l, r] = addNotes([880, 1046.5, 1174.66, 1318.5, 1567.98 * vShift, 1760], Math.min(0.18, dur / 8), 3.4, t, 0.16, 0.25, 0.01);
+        break;
+      }
+      case 'gentle-atmosphere': {
+        const freqs = [146.83, 220.0, 293.66 * vShift];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < freqs.length; k++) {
+          const f = freqs[k] * pitchMul;
+          const mod = 0.8 + 0.2 * Math.sin(twoPi * (0.14 + k * 0.06) * t);
+          sL += Math.sin(twoPi * f * t) * mod * 0.24;
+          sR += Math.sin(twoPi * f * 1.003 * t + 0.5) * mod * 0.24;
+        }
+        lpStateL += 0.03 * (deterministicNoise(i, seedOff) * 0.06 - lpStateL);
+        l = sL + lpStateL;
+        r = sR + lpStateL * 0.8;
+        break;
+      }
+      case 'cinematic-closing': {
+        const decay = Math.exp(-t * 0.95);
+        const freqs = [130.81, 196.0, 261.63, 329.63, 392.0 * vShift];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < freqs.length; k++) {
+          const f = freqs[k] * pitchMul;
+          const v = Math.sin(twoPi * f * t) + 0.25 * Math.sin(twoPi * f * 2 * t) * cfg.intensity;
+          sL += v * decay * 0.19;
+          sR += v * decay * 0.18;
+        }
+        l = Math.tanh(sL * 1.1) * 0.85;
+        r = Math.tanh(sR * 1.1) * 0.85;
+        break;
+      }
+    }
+
+    // Smooth configurable fade-in / fade-out envelope
+    let env = 1;
+    if (cfg.fadeInSec > 0 && t < cfg.fadeInSec) {
+      env *= Math.max(0, t / cfg.fadeInSec);
+    }
+    if (cfg.fadeOutSec > 0 && dur - t < cfg.fadeOutSec) {
+      env *= Math.max(0, (dur - t) / cfg.fadeOutSec);
+    }
+    const safetyTail = i > numSamples - 220 ? (numSamples - i) / 220 : 1;
+    left[i] = Math.max(-1, Math.min(1, l * cfg.volume * env * safetyTail));
+    right[i] = Math.max(-1, Math.min(1, r * cfg.volume * env * safetyTail));
   }
 
   return {
-    wavBytes: wav,
+    wavBytes: encodeStereoWavBytes(left, right, sampleRate),
     durationSec: Math.round(cfg.durationSec * 10) / 10,
     sampleRate,
     channels: 2,
+  };
+}
+
+/**
+ * Generates a longer (30–120s) seamless looping ambient soundscape using a true
+ * equal-power circular crossfade so the loop boundary clicks zero times.
+ */
+export function synthesizeAmbientSoundscapeWav(rawConfig: AmbientSoundscapeConfig): {
+  wavBytes: Uint8Array;
+  durationSec: number;
+  sampleRate: number;
+  channels: 2;
+  boundaryDelta: number;
+} {
+  const durationSec = Math.max(30, Math.min(120, Number(rawConfig.durationSec) || 45));
+  const intensity = Math.max(0.1, Math.min(1.0, Number(rawConfig.intensity) || 0.5));
+  const volume = Math.max(0.1, Math.min(1.0, Number(rawConfig.volume) || 0.7));
+  const crossfadeSec = Math.max(1.5, Math.min(4.0, Number(rawConfig.crossfadeSec) || 2.5));
+
+  // Use 22050 Hz stereo for long ambient soundscapes to keep local IndexedDB blobs crisp & compact (~5–15 MB).
+  const sampleRate = 22050;
+  const totalSamples = Math.floor(durationSec * sampleRate);
+  const fadeSamples = Math.min(Math.floor(totalSamples / 4), Math.floor(crossfadeSec * sampleRate));
+  const renderSamples = totalSamples + fadeSamples;
+
+  const rawL = new Float32Array(renderSamples);
+  const rawR = new Float32Array(renderSamples);
+  const twoPi = Math.PI * 2;
+  let lpL = 0;
+  let lpR = 0;
+
+  for (let i = 0; i < renderSamples; i++) {
+    const t = i / sampleRate;
+    const nL = deterministicNoise(i * 2, 77);
+    const nR = deterministicNoise(i * 2 + 1, 77);
+
+    switch (rawConfig.kind) {
+      case 'warm-evening-pad': {
+        const chord = [130.81, 196.0, 246.94, 293.66];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < chord.length; k++) {
+          const swell = 0.72 + 0.28 * Math.sin(twoPi * (0.045 + k * 0.017) * t);
+          sL += Math.sin(twoPi * chord[k] * (1 + k * 0.001) * t) * swell * 0.2;
+          sR += Math.sin(twoPi * chord[k] * (1 - k * 0.001) * t + 0.4) * swell * 0.2;
+        }
+        rawL[i] = sL * (0.65 + intensity * 0.35);
+        rawR[i] = sR * (0.65 + intensity * 0.35);
+        break;
+      }
+      case 'gentle-rain-window': {
+        lpL += (0.09 + intensity * 0.06) * (nL - lpL);
+        lpR += (0.09 + intensity * 0.06) * (nR - lpR);
+        const swell = 0.8 + 0.2 * Math.sin(twoPi * 0.06 * t);
+        rawL[i] = lpL * 0.32 * swell;
+        rawR[i] = lpR * 0.32 * swell;
+        break;
+      }
+      case 'soft-tape-hearth': {
+        lpL += 0.03 * (nL - lpL);
+        lpR += 0.03 * (nR - lpR);
+        const drone = Math.sin(twoPi * 110 * t) * 0.09 + Math.sin(twoPi * 165 * t) * 0.05;
+        const crackle = (i % 4127 === 0 || i % 7019 === 0) ? deterministicNoise(i, 99) * 0.14 * intensity : 0;
+        rawL[i] = lpL * 0.26 + drone + crackle;
+        rawR[i] = lpR * 0.26 + drone - crackle * 0.6;
+        break;
+      }
+      case 'ocean-horizon': {
+        const wave = Math.pow(0.5 + 0.5 * Math.sin(twoPi * 0.09 * t), 1.6);
+        lpL += (0.03 + wave * 0.09) * (nL - lpL);
+        lpR += (0.03 + wave * 0.09) * (nR - lpR);
+        rawL[i] = lpL * (0.28 + wave * 0.25) * (0.6 + intensity * 0.4);
+        rawR[i] = lpR * (0.28 + wave * 0.25) * (0.6 + intensity * 0.4);
+        break;
+      }
+      case 'forest-dusk': {
+        lpL += 0.045 * (nL - lpL);
+        lpR += 0.045 * (nR - lpR);
+        const breeze = 0.65 + 0.35 * Math.sin(twoPi * 0.055 * t);
+        const airTone = Math.sin(twoPi * 174.61 * t) * 0.04 + Math.sin(twoPi * 261.63 * t) * 0.03;
+        rawL[i] = (lpL * 0.24 * breeze + airTone) * (0.65 + intensity * 0.35);
+        rawR[i] = (lpR * 0.24 * breeze + airTone * 0.94) * (0.65 + intensity * 0.35);
+        break;
+      }
+      case 'starlight-drone': {
+        const notes = [196.0, 293.66, 392.0, 493.88];
+        let sL = 0;
+        let sR = 0;
+        for (let k = 0; k < notes.length; k++) {
+          const lfo = 0.78 + 0.22 * Math.sin(twoPi * (0.07 + k * 0.025) * t);
+          sL += Math.sin(twoPi * notes[k] * t) * lfo * 0.16;
+          sR += Math.sin(twoPi * notes[k] * 1.0018 * t + 0.6) * lfo * 0.16;
+        }
+        rawL[i] = sL * (0.6 + intensity * 0.4);
+        rawR[i] = sR * (0.6 + intensity * 0.4);
+        break;
+      }
+    }
+  }
+
+  // Equal-power circular crossfade tail onto head so end wraps seamlessly into start.
+  const outL = new Float32Array(totalSamples);
+  const outR = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    outL[i] = rawL[i] * volume;
+    outR[i] = rawR[i] * volume;
+  }
+  for (let j = 0; j < fadeSamples; j++) {
+    const p = j / fadeSamples; // 0 .. 1
+    const tailWeight = Math.cos(p * Math.PI * 0.5);
+    const headWeight = Math.sin(p * Math.PI * 0.5);
+    outL[j] = (rawL[totalSamples + j] * tailWeight + rawL[j] * headWeight) * volume;
+    outR[j] = (rawR[totalSamples + j] * tailWeight + rawR[j] * headWeight) * volume;
+  }
+
+  const boundaryDelta = Math.max(
+    Math.abs(outL[0] - outL[totalSamples - 1]),
+    Math.abs(outR[0] - outR[totalSamples - 1])
+  );
+
+  return {
+    wavBytes: encodeStereoWavBytes(outL, outR, sampleRate),
+    durationSec,
+    sampleRate,
+    channels: 2,
+    boundaryDelta,
   };
 }
 
@@ -310,6 +636,23 @@ export function buildProceduralSfxBlob(config: ProceduralSfxConfig): {
     durationSec,
     sampleRate,
     channels,
+  };
+}
+
+export function buildAmbientSoundscapeBlob(config: AmbientSoundscapeConfig): {
+  blob: Blob;
+  durationSec: number;
+  sampleRate: number;
+  channels: 2;
+  boundaryDelta: number;
+} {
+  const { wavBytes, durationSec, sampleRate, channels, boundaryDelta } = synthesizeAmbientSoundscapeWav(config);
+  return {
+    blob: new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' }),
+    durationSec,
+    sampleRate,
+    channels,
+    boundaryDelta,
   };
 }
 
@@ -330,7 +673,7 @@ export function createProceduralSfxAudioAsset(params: {
     reference: `AYOU-PROC-${params.id.slice(-8).toUpperCase()}`,
     permittedTerritories: ['GLOBAL'],
     validFrom: now.slice(0, 10),
-    summary: 'Original procedural sound effect synthesized locally in your browser using the Web Audio API. Approved for in-app playback, story sync, personal sharing, and video export.',
+    summary: 'Original procedural sound effect synthesized locally in your browser using deterministic Web Audio DSP. Approved for in-app playback, story sync, personal sharing, and video export.',
     rights: {
       websitePlayback: true,
       audiovisualSync: true,
@@ -368,6 +711,6 @@ export function createProceduralSfxAudioAsset(params: {
     userRightsConfirmed: true,
     userRightsConfirmedAt: now,
     licence,
-    notes: `Kind: ${cfg.kind} · Duration: ${cfg.durationSec.toFixed(1)}s · Intensity: ${Math.round(cfg.intensity * 100)}%`,
+    notes: `Kind: ${cfg.kind} · Duration: ${cfg.durationSec.toFixed(1)}s · Intensity: ${Math.round(cfg.intensity * 100)}% · Pitch: ${cfg.pitchSemitones >= 0 ? '+' : ''}${cfg.pitchSemitones}st`,
   };
 }

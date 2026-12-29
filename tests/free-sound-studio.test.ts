@@ -107,8 +107,8 @@ test('YouTubeDataApiProvider prefers YOUTUBE_DATA_API_KEY and falls back gracefu
   }
 });
 
-test('Procedural Web Audio SFX Generator synthesizes valid stereo WAV across all 8 effect types', () => {
-  assert.equal(PROCEDURAL_SFX_TEMPLATES.length, 8);
+test('Procedural Web Audio SFX Generator synthesizes valid stereo WAV across all 24 effect types', () => {
+  assert.equal(PROCEDURAL_SFX_TEMPLATES.length, 24);
   for (const tpl of PROCEDURAL_SFX_TEMPLATES) {
     const out = synthesizeProceduralSfxWav({
       kind: tpl.id,

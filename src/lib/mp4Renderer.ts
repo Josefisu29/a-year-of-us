@@ -1,9 +1,19 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import type { AudioTrackConfig, MediaAsset, VideoEditConfig, WrappedProject, WrappedScene } from '../data/seed';
+import type { AudioTrackConfig, MediaAsset, PhotoEditConfig, VideoEditConfig, WrappedProject, WrappedScene } from '../data/seed';
 import type { AudioAsset } from '../types/soundStudio';
-import { getWrappedPalette } from '../data/wrappedTemplates';
+import { getColourGradeTint, getPhotoFilterCss, getTypographyPairing } from '../data/wrappedTemplates';
+import { getSceneMediaIds } from './sceneHistory';
+import { resolveEffectiveSceneDesign } from './wrapped/customTemplates';
 import { getMediaBlob } from './mediaStore';
 import { renderVerifiedAudioMixBuffer } from './sound/audioExportAdapter';
+import { validateMp4Blob, type Mp4ValidationReport } from './mediaPipeline';
+import {
+  buildCanonicalTimeline,
+  composeColourFilterCss,
+  evaluateLayerAtTime,
+  evaluateSceneTransition,
+  normalizeTrackStates,
+} from './wrapped/timelineEngine';
 
 export type ExportAspectRatio = '9:16' | '16:9' | '1:1';
 export type ExportQuality = '720p' | '1080p';
@@ -36,6 +46,7 @@ export type RenderedVideoOutput = {
   durationSec: number;
   codecLabel: string;
   audioIncluded: boolean;
+  validation?: Mp4ValidationReport;
   warnings?: string[];
 };
 
@@ -221,10 +232,11 @@ async function prepareSceneMedia(
   };
 
   try {
-    for (const scene of scenes) {
+    const uniqueIds = Array.from(new Set(scenes.flatMap(s => getSceneMediaIds(s))));
+    for (const mediaId of uniqueIds) {
       if (signal?.aborted) throw new Error('Video rendering was cancelled.');
-      if (!scene.mediaId || map.has(scene.mediaId)) continue;
-      const asset = assets.find(a => a.id === scene.mediaId);
+      if (!mediaId || map.has(mediaId)) continue;
+      const asset = assets.find(a => a.id === mediaId);
       if (!asset) continue;
       const blob = await getMediaBlob(asset.id);
       if (!blob) continue;
@@ -344,6 +356,104 @@ function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
   return lines;
 }
 
+function drawMediaTileOnCanvas(params: {
+  ctx: CanvasRenderingContext2D;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius: number;
+  media?: PreparedMedia;
+  photoEdit?: PhotoEditConfig;
+  videoEdit?: VideoEditConfig;
+  filterCss: string;
+  accentColor: string;
+  frameStyle: string;
+  motionZoom: number;
+  panX?: number;
+}): void {
+  const { ctx, x, y, w, h, radius, media, photoEdit, videoEdit, filterCss, accentColor, frameStyle, motionZoom, panX = 0 } = params;
+  const drawable =
+    media &&
+    (media.kind === 'image'
+      ? media.width > 0 && media.height > 0
+      : media.video.readyState >= 2 && media.video.videoWidth > 0 && media.video.videoHeight > 0);
+  if (!drawable || !media) return;
+
+  const isPolaroid = frameStyle === 'polaroid';
+  const isFilm = frameStyle === 'film-frame';
+  const isMat = frameStyle === 'editorial-mat';
+  const padInset = isPolaroid ? Math.round(Math.min(w, h) * 0.045) : isMat ? Math.round(Math.min(w, h) * 0.05) : 0;
+  const bottomExtra = isPolaroid ? Math.round(Math.min(w, h) * 0.1) : 0;
+
+  if (isPolaroid || isMat) {
+    ctx.save();
+    ctx.fillStyle = '#faf6ee';
+    drawRoundedRectPath(ctx, x, y, w, h, isPolaroid ? 6 : 10);
+    ctx.fill();
+    ctx.restore();
+  } else if (isFilm) {
+    ctx.save();
+    ctx.fillStyle = '#111111';
+    drawRoundedRectPath(ctx, x, y, w, h, 8);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const ix = x + padInset;
+  const iy = y + padInset;
+  const iw = Math.max(8, w - padInset * 2);
+  const ih = Math.max(8, h - padInset * 2 - bottomExtra);
+  const effRadius = isPolaroid || isFilm ? 4 : radius;
+
+  ctx.save();
+  drawRoundedRectPath(ctx, ix, iy, iw, ih, effRadius);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(0,0,0,0.32)';
+  ctx.fillRect(ix, iy, iw, ih);
+
+  const source = media.kind === 'image' ? media.source : media.video;
+  const srcW = media.kind === 'image' ? media.width : media.video.videoWidth;
+  const srcH = media.kind === 'image' ? media.height : media.video.videoHeight;
+  const rotRad = (((media.kind === 'video' ? videoEdit?.rotation : photoEdit?.rotation) || 0) * Math.PI) / 180;
+  const userZoom = (media.kind === 'video' ? videoEdit?.zoom : photoEdit?.zoom) ?? 1;
+  const fit = (media.kind === 'video' ? videoEdit?.fit : photoEdit?.fit) || 'cover';
+  const baseScale = fit === 'contain'
+    ? Math.min(iw / Math.max(1, srcW), ih / Math.max(1, srcH))
+    : Math.max(iw / Math.max(1, srcW), ih / Math.max(1, srcH));
+  const scale = baseScale * userZoom * motionZoom;
+
+  if (Number.isFinite(scale) && scale > 0) {
+    try {
+      ctx.translate(ix + iw / 2 + panX, iy + ih / 2);
+      if (rotRad) ctx.rotate(rotRad);
+      if (filterCss && filterCss !== 'none' && 'filter' in ctx) {
+        (ctx as CanvasRenderingContext2D & { filter: string }).filter = filterCss;
+      }
+      ctx.drawImage(source, (-srcW * scale) / 2, (-srcH * scale) / 2, srcW * scale, srcH * scale);
+    } catch {
+      // Skip corrupt frame draw
+    }
+  }
+  ctx.restore();
+
+  if (frameStyle === 'gold-frame') {
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 3;
+    drawRoundedRectPath(ctx, x, y, w, h, effRadius);
+    ctx.stroke();
+    ctx.strokeStyle = `${accentColor}88`;
+    ctx.lineWidth = 1;
+    drawRoundedRectPath(ctx, x + 7, y + 7, Math.max(8, w - 14), Math.max(8, h - 14), Math.max(2, effRadius - 3));
+    ctx.stroke();
+  } else if (frameStyle === 'thin-border' || frameStyle === 'rounded-card') {
+    ctx.strokeStyle = `${accentColor}66`;
+    ctx.lineWidth = 2;
+    drawRoundedRectPath(ctx, x, y, w, h, effRadius);
+    ctx.stroke();
+  }
+}
+
 function drawSceneFrame(params: {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -353,15 +463,21 @@ function drawSceneFrame(params: {
   sceneIndex: number;
   totalScenes: number;
   sceneProgress: number; // 0..1
+  mediaList?: Array<{ id: string; media: PreparedMedia; videoEdit?: VideoEditConfig; photoEdit?: PhotoEditConfig }>;
   media?: PreparedMedia;
   videoEdit?: VideoEditConfig;
 }): void {
-  const { ctx, width, height, project, scene, sceneIndex, totalScenes, sceneProgress, media, videoEdit } = params;
-  const palette = getWrappedPalette(project.theme);
-  const pad = Math.round(Math.min(width, height) * 0.08);
+  const { ctx, width, height, project, scene, sceneIndex, totalScenes, sceneProgress, mediaList = [], media, videoEdit } = params;
+  const design = resolveEffectiveSceneDesign(project, scene);
+  const typo = getTypographyPairing(design.fontPairing);
+  const pad = Math.round(Math.min(width, height) * 0.075);
 
-  // Background gradient
-  ctx.fillStyle = palette.background;
+  const items = mediaList.length > 0
+    ? mediaList
+    : (media ? [{ id: scene.mediaId || 'm0', media, videoEdit, photoEdit: scene.mediaId ? project.photoEdits?.[scene.mediaId] : undefined }] : []);
+
+  // Background fill + subtle accent glow
+  ctx.fillStyle = design.backgroundColor;
   ctx.fillRect(0, 0, width, height);
 
   const glow = ctx.createRadialGradient(
@@ -372,121 +488,257 @@ function drawSceneFrame(params: {
     height * 0.14,
     Math.max(width, height) * 0.65
   );
-  glow.addColorStop(0, `${palette.accent}33`);
+  glow.addColorStop(0, `${design.accentColor}38`);
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle fade/slide transition at scene edges
-  const fadeAlpha = sceneProgress < 0.1 ? sceneProgress / 0.1 : sceneProgress > 0.9 ? (1 - sceneProgress) / 0.1 : 1;
+  const sceneDurationSec = Math.max(1, scene.durationSec || 4);
+  const sceneLocalTimeSec = sceneProgress * sceneDurationSec;
+  const trackStates = normalizeTrackStates(project.timelineTracks);
+  const isTrackVisible = (id: 'video' | 'image' | 'text' | 'overlay') =>
+    trackStates.find(t => t.id === id)?.visible !== false;
+
+  // Canonical transition evaluation synced with Pro Timeline & Story Player
+  const tr = evaluateSceneTransition(scene.transition, sceneProgress, width);
   ctx.save();
-  ctx.globalAlpha = Math.max(0.05, Math.min(1, fadeAlpha));
-  if (scene.transition === 'slide' && sceneProgress < 0.12) {
-    ctx.translate((1 - sceneProgress / 0.12) * 40, 0);
+  ctx.globalAlpha = Math.max(0.05, Math.min(1, tr.alpha));
+  if (tr.offsetX !== 0 || tr.scale !== 1) {
+    ctx.translate(width / 2 + tr.offsetX, height / 2);
+    ctx.scale(tr.scale, tr.scale);
+    ctx.translate(-width / 2, -height / 2);
   }
 
   // Top progress segments
-  const barY = Math.round(pad * 0.65);
+  const barY = Math.round(pad * 0.62);
   const gap = 8;
   const segW = (width - pad * 2 - gap * Math.max(0, totalScenes - 1)) / Math.max(1, totalScenes);
   for (let i = 0; i < totalScenes; i += 1) {
     const x = pad + i * (segW + gap);
-    ctx.fillStyle = `${palette.foreground}28`;
+    ctx.fillStyle = `${design.foregroundColor}28`;
     ctx.fillRect(x, barY, segW, 4);
     if (i < sceneIndex) {
-      ctx.fillStyle = palette.accent;
+      ctx.fillStyle = design.accentColor;
       ctx.fillRect(x, barY, segW, 4);
     } else if (i === sceneIndex) {
-      ctx.fillStyle = palette.accent;
+      ctx.fillStyle = design.accentColor;
       ctx.fillRect(x, barY, segW * sceneProgress, 4);
     }
   }
 
   // Header brand line
-  ctx.fillStyle = palette.accent;
+  ctx.fillStyle = design.accentColor;
   ctx.font = `700 ${Math.round(Math.min(width, height) * 0.022)}px "DM Sans", sans-serif`;
   ctx.textAlign = 'left';
   ctx.fillText(`A YEAR OF US · ${project.year} WRAPPED`, pad, barY + 34);
 
-  let contentTop = barY + 70;
+  let contentTop = barY + 68;
+  const hasMedia = items.length > 0;
+  const motionZoom = design.motionPreset === 'static'
+    ? 1
+    : design.motionPreset === 'ken-burns-out'
+      ? 1 + (1 - sceneProgress) * 0.08 * (0.4 + design.motionIntensity)
+      : 1 + sceneProgress * 0.07 * (0.4 + design.motionIntensity);
+  const panX = design.motionPreset === 'pan-left'
+    ? (0.5 - sceneProgress) * 26 * design.motionIntensity
+    : design.motionPreset === 'pan-right'
+      ? (sceneProgress - 0.5) * 26 * design.motionIntensity
+      : 0;
 
-  // Media box (photo or video frame)
-  const hasDrawableMedia =
-    media &&
-    (media.kind === 'image'
-      ? media.width > 0 && media.height > 0
-      : media.video.readyState >= 2 && media.video.videoWidth > 0 && media.video.videoHeight > 0);
-
-  if (hasDrawableMedia && media) {
+  if (hasMedia) {
     const boxW = width - pad * 2;
     const boxH = Math.round(height * (height > width ? 0.44 : 0.48));
     const boxX = pad;
     const boxY = contentTop;
-    const radius = 22;
+    const g = 10;
+    const radius = Math.min(24, design.borderRadius ?? 14);
+    const comp = scene.composition || 'full-photo';
 
-    ctx.save();
-    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, radius);
-    ctx.clip();
-    ctx.fillStyle = 'rgba(0,0,0,0.32)';
-    ctx.fillRect(boxX, boxY, boxW, boxH);
+    const drawItem = (idx: number, x: number, y: number, w: number, h: number) => {
+      const it = items[idx % items.length];
+      if (!it) return;
+      if (it.media.kind === 'video' && !isTrackVisible('video')) return;
+      if (it.media.kind === 'image' && !isTrackVisible('image')) return;
+      const filterId = it.media.kind === 'video' ? (it.videoEdit?.filter || design.photoFilter) : (it.photoEdit?.filter || design.photoFilter);
+      const adj = it.media.kind === 'video' ? it.videoEdit?.colourAdjustments : it.photoEdit?.colourAdjustments;
+      drawMediaTileOnCanvas({
+        ctx,
+        x,
+        y,
+        w,
+        h,
+        radius,
+        media: it.media,
+        photoEdit: it.photoEdit,
+        videoEdit: it.videoEdit,
+        filterCss: composeColourFilterCss(getPhotoFilterCss(filterId), adj),
+        accentColor: design.accentColor,
+        frameStyle: it.photoEdit?.frameStyle || it.videoEdit?.frameStyle || design.frameStyle,
+        motionZoom,
+        panX,
+      });
+    };
 
-    const source = media.kind === 'image' ? media.source : media.video;
-    const srcW = media.kind === 'image' ? media.width : media.video.videoWidth;
-    const srcH = media.kind === 'image' ? media.height : media.video.videoHeight;
-    const rotRad = ((videoEdit?.rotation || 0) * Math.PI) / 180;
-    const zoom = scene.transition === 'zoom' ? 1 + sceneProgress * 0.06 : 1 + sceneProgress * 0.025;
-    const scale = Math.min(boxW / Math.max(1, srcW), boxH / Math.max(1, srcH)) * zoom;
-
-    if (Number.isFinite(scale) && scale > 0) {
-      try {
-        ctx.translate(boxX + boxW / 2, boxY + boxH / 2);
-        if (rotRad) ctx.rotate(rotRad);
-        ctx.drawImage(source, (-srcW * scale) / 2, (-srcH * scale) / 2, srcW * scale, srcH * scale);
-      } catch {
-        // Skip corrupt frame draw instead of crashing the whole render
+    if (items.length >= 2 && (comp === 'split-screen' || comp === 'before-after')) {
+      const halfW = (boxW - g) / 2;
+      drawItem(0, boxX, boxY, halfW, boxH);
+      drawItem(1, boxX + halfW + g, boxY, halfW, boxH);
+    } else if (items.length >= 2 && comp === 'photo-with-video-pip') {
+      drawItem(0, boxX, boxY, boxW, boxH);
+      const pipW = Math.round(boxW * 0.34);
+      const pipH = Math.round(boxH * 0.42);
+      drawItem(1, boxX + boxW - pipW - 14, boxY + boxH - pipH - 14, pipW, pipH);
+    } else if (items.length >= 2 && comp === 'filmstrip') {
+      const count = Math.min(4, items.length);
+      const cellW = (boxW - g * (count - 1)) / count;
+      for (let i = 0; i < count; i++) drawItem(i, boxX + i * (cellW + g), boxY, cellW, boxH);
+    } else if (items.length >= 2 && (comp === 'memory-grid' || comp === 'chronological-timeline')) {
+      const cols = 2;
+      const rows = items.length >= 3 ? 2 : 1;
+      const cw = (boxW - g) / cols;
+      const ch = (boxH - g * (rows - 1)) / rows;
+      for (let i = 0; i < Math.min(4, items.length); i++) {
+        drawItem(i, boxX + (i % cols) * (cw + g), boxY + Math.floor(i / cols) * (ch + g), cw, ch);
       }
+    } else if (items.length >= 2 && (comp === 'photo-collage' || comp === 'full-montage' || comp === 'video-with-photo-strip')) {
+      const mainW = Math.round(boxW * 0.6);
+      const sideW = boxW - mainW - g;
+      drawItem(0, boxX, boxY, mainW, boxH);
+      const sideCount = Math.min(3, items.length - 1);
+      const sh = (boxH - g * (sideCount - 1)) / sideCount;
+      for (let i = 0; i < sideCount; i++) {
+        drawItem(i + 1, boxX + mainW + g, boxY + i * (sh + g), sideW, sh);
+      }
+    } else if (items.length >= 2 && comp === 'stacked-scrapbook') {
+      drawItem(0, boxX + 20, boxY + 12, boxW * 0.66, boxH * 0.88);
+      drawItem(1, boxX + boxW * 0.32, boxY + boxH * 0.14, boxW * 0.64, boxH * 0.82);
+    } else {
+      drawItem(0, boxX, boxY, boxW, boxH);
     }
-    ctx.restore();
 
-    ctx.strokeStyle = `${palette.accent}55`;
-    ctx.lineWidth = 2;
-    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, radius);
-    ctx.stroke();
-
-    contentTop = boxY + boxH + 44;
+    contentTop = boxY + boxH + 42;
   } else {
     contentTop = Math.round(height * 0.28);
   }
 
+  // Text alignment helper
+  const textX = design.textAlign === 'center' ? width / 2 : design.textAlign === 'right' ? width - pad : pad;
+  ctx.textAlign = design.textAlign;
+
   // Scene eyebrow
-  ctx.fillStyle = palette.accent;
+  ctx.fillStyle = design.accentColor;
   ctx.font = `700 ${Math.round(Math.min(width, height) * 0.024)}px "DM Sans", sans-serif`;
-  ctx.fillText((scene.label || 'MOMENT').toUpperCase(), pad, contentTop);
+  ctx.fillText((scene.label || 'MOMENT').toUpperCase(), textX, contentTop);
 
   // Scene title
-  const titleSize = Math.round(Math.min(width, height) * (hasDrawableMedia ? 0.056 : 0.072));
-  ctx.fillStyle = palette.foreground;
-  ctx.font = `600 ${titleSize}px "Playfair Display", Georgia, serif`;
+  const titleScale = design.headingScale || 1;
+  const titleSize = Math.round(Math.min(width, height) * (hasMedia ? 0.052 : 0.068) * titleScale);
+  ctx.fillStyle = design.foregroundColor;
+  ctx.font = `${design.headingWeight || 600} ${titleSize}px ${typo.headingFont}`;
   const titleLines = wrapCanvasText(ctx, scene.title, width - pad * 2, 3);
-  let cursorY = contentTop + titleSize * 1.25;
+  let cursorY = contentTop + titleSize * 1.2;
   for (const line of titleLines) {
-    ctx.fillText(line, pad, cursorY);
-    cursorY += titleSize * 1.16;
+    ctx.fillText(line, textX, cursorY);
+    cursorY += titleSize * 1.15;
   }
 
   // Scene body
-  const bodySize = Math.round(Math.min(width, height) * 0.03);
-  ctx.fillStyle = `${palette.foreground}d9`;
-  ctx.font = `400 ${bodySize}px "DM Sans", sans-serif`;
-  const bodyLines = wrapCanvasText(ctx, scene.body, width - pad * 2, hasDrawableMedia ? 4 : 7);
-  cursorY += 16;
+  const bodySize = Math.round(Math.min(width, height) * 0.029 * (design.bodyScale || 1));
+  ctx.fillStyle = `${design.foregroundColor}d9`;
+  ctx.font = `400 ${bodySize}px ${typo.bodyFont}`;
+  const bodyLines = wrapCanvasText(ctx, scene.body, width - pad * 2, hasMedia ? 4 : 7);
+  cursorY += 14;
   for (const line of bodyLines) {
-    ctx.fillText(line, pad, cursorY);
-    cursorY += bodySize * 1.48;
+    ctx.fillText(line, textX, cursorY);
+    cursorY += bodySize * (design.lineHeight || 1.46);
+  }
+
+  // Visual polish: colour grade, light leak, vignette
+  const gradeTint = getColourGradeTint(design.colourGrade);
+  if (gradeTint !== 'transparent') {
+    ctx.fillStyle = gradeTint;
+    ctx.fillRect(0, 0, width, height);
+  }
+  if (design.lightLeak > 0) {
+    const leak = ctx.createRadialGradient(width * 0.12, height * 0.08, 10, width * 0.12, height * 0.08, Math.max(width, height) * 0.55);
+    leak.addColorStop(0, `rgba(246, 178, 92, ${Math.min(0.45, design.lightLeak * 0.45)})`);
+    leak.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = leak;
+    ctx.fillRect(0, 0, width, height);
+  }
+  if (design.vignette > 0) {
+    const vig = ctx.createRadialGradient(width / 2, height / 2, Math.min(width, height) * 0.35, width / 2, height / 2, Math.max(width, height) * 0.72);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, `rgba(0,0,0,${Math.min(0.68, design.vignette * 0.75)})`);
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Render independent multi-layer SceneLayer items (Text, Shapes, Overlays) evaluated via keyframe engine
+  const sortedLayers = (scene.layers || []).slice().sort((a, b) => a.zIndex - b.zIndex);
+  for (const layer of sortedLayers) {
+    if (layer.visible === false) continue;
+    if (layer.kind === 'text' && !isTrackVisible('text')) continue;
+    if ((layer.kind === 'shape' || layer.kind === 'overlay') && !isTrackVisible('overlay')) continue;
+    const ev = evaluateLayerAtTime(layer, sceneLocalTimeSec);
+    if (ev.opacity <= 0.01) continue;
+
+    const cx = (ev.x / 100) * width;
+    const cy = (ev.y / 100) * height;
+    const lw = (layer.width / 100) * width;
+    const lh = (layer.height / 100) * height;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, ctx.globalAlpha * ev.opacity));
+    ctx.translate(cx, cy);
+    if (ev.rotation) ctx.rotate((ev.rotation * Math.PI) / 180);
+    if (ev.scale !== 1) ctx.scale(ev.scale, ev.scale);
+
+    if (layer.kind === 'overlay') {
+      if (layer.overlayKind === 'glow' || layer.overlayKind === 'light-leak') {
+        const g = ctx.createRadialGradient(0, 0, 8, 0, 0, Math.max(lw, lh) * 0.6);
+        g.addColorStop(0, `${layer.color || design.accentColor}55`);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(-lw / 2, -lh / 2, lw, lh);
+      } else if (layer.overlayKind === 'frame-border') {
+        ctx.strokeStyle = layer.color || design.accentColor;
+        ctx.lineWidth = 3;
+        drawRoundedRectPath(ctx, -lw / 2 + 12, -lh / 2 + 12, Math.max(12, lw - 24), Math.max(12, lh - 24), 10);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(18,16,14,0.24)';
+        ctx.fillRect(-lw / 2, -lh / 2, lw, lh);
+      }
+    } else if (layer.kind === 'shape') {
+      const r = layer.shapeKind === 'circle' ? Math.min(lw, lh) / 2 : layer.shapeKind === 'pill' ? Math.min(lw, lh) / 2 : 10;
+      if (layer.backgroundColor && layer.backgroundColor !== 'transparent') {
+        ctx.fillStyle = layer.backgroundColor;
+        drawRoundedRectPath(ctx, -lw / 2, -lh / 2, lw, lh, r);
+        ctx.fill();
+      }
+      ctx.strokeStyle = layer.color || design.accentColor;
+      ctx.lineWidth = 3;
+      drawRoundedRectPath(ctx, -lw / 2, -lh / 2, lw, lh, r);
+      ctx.stroke();
+    } else if (layer.kind === 'text' && layer.text) {
+      const fSize = Math.round((layer.fontSize || 28) * (Math.min(width, height) / 720) * 1.15);
+      ctx.fillStyle = layer.color || design.foregroundColor;
+      ctx.font = `600 ${fSize}px ${typo.headingFont}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const lines = wrapCanvasText(ctx, layer.text, Math.max(120, lw), 3);
+      const totalH = lines.length * fSize * 1.2;
+      lines.forEach((line, idx) => {
+        ctx.fillText(line, 0, -totalH / 2 + fSize * 0.6 + idx * fSize * 1.2);
+      });
+    }
+    ctx.restore();
   }
 
   // Footer
-  ctx.fillStyle = `${palette.accent}cc`;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = `${design.accentColor}cc`;
   ctx.font = `600 ${Math.round(Math.min(width, height) * 0.02)}px "DM Sans", sans-serif`;
   ctx.fillText(`${project.ownerName || 'A Year of Us'} · THE TECHSPACE PRESENTS`, pad, height - Math.round(pad * 0.6));
 
@@ -608,10 +860,11 @@ export async function renderWrappedVideo(options: {
   onProgress?: (progress: RenderProgress) => void;
   signal?: AbortSignal;
 }): Promise<RenderedVideoOutput> {
-  const visibleScenes = options.scenes.filter(s => !s.hidden);
+  const canonical = buildCanonicalTimeline(options.project, options.scenes);
+  const visibleScenes = canonical.scenes.map(s => s.scene);
   if (!visibleScenes.length) throw new Error('Add at least one visible scene before rendering.');
 
-  const totalDurationSec = visibleScenes.reduce((sum, s) => sum + Math.max(1, Math.min(60, s.durationSec || 4)), 0);
+  const totalDurationSec = canonical.totalDurationSec;
   if (totalDurationSec > MAX_SAFE_DURATION_SEC) {
     throw new Error(`This story is ${Math.round(totalDurationSec)}s long. Shorten scenes under 5 minutes (${MAX_SAFE_DURATION_SEC}s) to render safely inside a browser.`);
   }
@@ -733,8 +986,8 @@ async function renderWithWebCodecsMp4(params: {
   // Enforce Sound Studio audio rights & mix verified soundtrack + narration + scene SFX when present
   let audioBuffer: AudioBuffer | null = null;
   try {
-    if (project.soundtrack || scenes.some(s => Boolean(s.soundEffectId))) {
-      onProgress?.({ phase: 'preparing', percent: 5, currentFrame: 0, totalFrames, sceneTitle: 'Mixing verified soundtrack…' });
+    if (project.soundtrack || scenes.some(s => Boolean(s.soundEffectId)) || (project.audioLayers || []).length > 0) {
+      onProgress?.({ phase: 'preparing', percent: 5, currentFrame: 0, totalFrames, sceneTitle: 'Mixing verified multitrack audio…' });
       audioBuffer = await renderVerifiedAudioMixBuffer({
         project,
         scenes,
@@ -797,8 +1050,13 @@ async function renderWithWebCodecsMp4(params: {
       const scene = scenes[sIdx];
       const sceneDuration = Math.max(1, Math.min(60, scene.durationSec || 4));
       const sceneFrames = Math.max(1, Math.round(sceneDuration * fps));
-      const media = scene.mediaId ? preparedMap.get(scene.mediaId) : undefined;
-      const videoEdit = scene.mediaId ? project.videoEdits?.[scene.mediaId] : undefined;
+      const sceneMediaIds = getSceneMediaIds(scene);
+      const sceneMediaList = sceneMediaIds
+        .map(id => {
+          const m = preparedMap.get(id);
+          return m ? { id, media: m, videoEdit: project.videoEdits?.[id], photoEdit: project.photoEdits?.[id] } : null;
+        })
+        .filter((x): x is { id: string; media: PreparedMedia; videoEdit: VideoEditConfig | undefined; photoEdit: PhotoEditConfig | undefined } => Boolean(x));
 
       for (let f = 0; f < sceneFrames; f += 1) {
         if (signal?.aborted) throw new Error('Video rendering was cancelled.');
@@ -819,11 +1077,15 @@ async function renderWithWebCodecsMp4(params: {
         }
 
         const sceneProgress = f / Math.max(1, sceneFrames - 1);
-        if (media?.kind === 'video') {
-          const start = videoEdit?.trimStart || 0;
-          const end = videoEdit && videoEdit.trimEnd > start ? videoEdit.trimEnd : media.duration;
-          const t = start + sceneProgress * Math.max(0.1, end - start);
-          await seekVideoTo(media.video, t);
+        for (const item of sceneMediaList) {
+          if (item.media.kind === 'video') {
+            const start = item.videoEdit?.trimStart || 0;
+            const end = item.videoEdit && item.videoEdit.trimEnd > start ? item.videoEdit.trimEnd : item.media.duration;
+            const speed = Math.max(0.5, Math.min(2.0, item.videoEdit?.playbackSpeed || 1));
+            const span = Math.max(0.1, end - start);
+            const t = start + ((sceneProgress * span * speed) % span);
+            await seekVideoTo(item.media.video, t);
+          }
         }
 
         drawSceneFrame({
@@ -835,8 +1097,7 @@ async function renderWithWebCodecsMp4(params: {
           sceneIndex: sIdx,
           totalScenes: scenes.length,
           sceneProgress,
-          media,
-          videoEdit,
+          mediaList: sceneMediaList,
         });
 
         const timestamp = Math.round((frameIndex / fps) * 1_000_000);
@@ -953,10 +1214,14 @@ async function renderWithWebCodecsMp4(params: {
     }
   }
 
-  onProgress?.({ phase: 'muxing', percent: 98, currentFrame: totalFrames, totalFrames, sceneTitle: 'Finalising MP4 container…' });
+  onProgress?.({ phase: 'muxing', percent: 98, currentFrame: totalFrames, totalFrames, sceneTitle: 'Finalising & verifying MP4 container…' });
   muxer.finalize();
   const blob = new Blob([target.buffer], { type: 'video/mp4' });
-  onProgress?.({ phase: 'complete', percent: 100, currentFrame: totalFrames, totalFrames, sceneTitle: 'MP4 ready' });
+  const validation = await validateMp4Blob(blob);
+  if (!validation.valid) {
+    throw new Error(validation.reason || 'MP4 container verification failed.');
+  }
+  onProgress?.({ phase: 'complete', percent: 100, currentFrame: totalFrames, totalFrames, sceneTitle: 'MP4 verified & ready' });
   return {
     blob,
     mimeType: 'video/mp4',
@@ -967,6 +1232,7 @@ async function renderWithWebCodecsMp4(params: {
     durationSec: totalDurationSec,
     codecLabel: `MP4 (H.264 ${h264Codec}${audioIncluded ? ' + AAC' : ''})`,
     audioIncluded,
+    validation,
     warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
@@ -1021,8 +1287,13 @@ async function renderWithMediaRecorderWebm(params: {
       const scene = scenes[sIdx];
       const sceneDuration = Math.max(1, Math.min(60, scene.durationSec || 4));
       const sceneFrames = Math.max(1, Math.round(sceneDuration * fps));
-      const media = scene.mediaId ? preparedMap.get(scene.mediaId) : undefined;
-      const videoEdit = scene.mediaId ? project.videoEdits?.[scene.mediaId] : undefined;
+      const sceneMediaIds = getSceneMediaIds(scene);
+      const sceneMediaList = sceneMediaIds
+        .map(id => {
+          const m = preparedMap.get(id);
+          return m ? { id, media: m, videoEdit: project.videoEdits?.[id], photoEdit: project.photoEdits?.[id] } : null;
+        })
+        .filter((x): x is { id: string; media: PreparedMedia; videoEdit: VideoEditConfig | undefined; photoEdit: PhotoEditConfig | undefined } => Boolean(x));
 
       for (let f = 0; f < sceneFrames; f += 1) {
         if (signal?.aborted) throw new Error('Video rendering was cancelled.');
@@ -1030,10 +1301,14 @@ async function renderWithMediaRecorderWebm(params: {
         const frameStart = performance.now();
 
         const sceneProgress = f / Math.max(1, sceneFrames - 1);
-        if (media?.kind === 'video') {
-          const start = videoEdit?.trimStart || 0;
-          const end = videoEdit && videoEdit.trimEnd > start ? videoEdit.trimEnd : media.duration;
-          await seekVideoTo(media.video, start + sceneProgress * Math.max(0.1, end - start));
+        for (const item of sceneMediaList) {
+          if (item.media.kind === 'video') {
+            const start = item.videoEdit?.trimStart || 0;
+            const end = item.videoEdit && item.videoEdit.trimEnd > start ? item.videoEdit.trimEnd : item.media.duration;
+            const speed = Math.max(0.5, Math.min(2.0, item.videoEdit?.playbackSpeed || 1));
+            const span = Math.max(0.1, end - start);
+            await seekVideoTo(item.media.video, start + ((sceneProgress * span * speed) % span));
+          }
         }
         drawSceneFrame({
           ctx,
@@ -1044,8 +1319,7 @@ async function renderWithMediaRecorderWebm(params: {
           sceneIndex: sIdx,
           totalScenes: scenes.length,
           sceneProgress,
-          media,
-          videoEdit,
+          mediaList: sceneMediaList,
         });
 
         frameIndex += 1;

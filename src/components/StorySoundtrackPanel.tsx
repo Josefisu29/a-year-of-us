@@ -20,6 +20,10 @@ import {
 } from '../lib/sound/licensedAudioService';
 import { ORIGINAL_SOUND_EFFECTS, getSoundEffectById } from '../lib/sound/originalSoundService';
 import {
+  AMBIENT_SOUNDSCAPE_TEMPLATES,
+  PROCEDURAL_SFX_TEMPLATES,
+} from '../lib/sound/proceduralSfxGenerator';
+import {
   clampSoundtrackPatch,
   createSoundtrackFromLicensedTrack,
   createSoundtrackFromUserAudio,
@@ -485,6 +489,13 @@ export default function StorySoundtrackPanel({
                         </option>
                       ))}
                     </optgroup>
+                    <optgroup label="Procedural Studio Transitions & Accents">
+                      {PROCEDURAL_SFX_TEMPLATES.map(sfx => (
+                        <option key={sfx.id} value={sfx.id}>
+                          {sfx.label} ({sfx.category} · {sfx.defaultDurationSec.toFixed(1)}s)
+                        </option>
+                      ))}
+                    </optgroup>
                     {savedProceduralSfx.length > 0 && (
                       <optgroup label="My Procedural Sound Effects">
                         {savedProceduralSfx.map(sfx => (
@@ -514,6 +525,80 @@ export default function StorySoundtrackPanel({
             );
           })}
         </div>
+      </div>
+
+      {/* Multitrack Ambient Soundbed Layer */}
+      <div className="story-soundtrack-block">
+        <div className="story-soundtrack-subhead">
+          <strong>3. Ambient soundbed layer (multitrack)</strong>
+          <span className="sound-meta-line">Layer a gentle looping rain, hearth, café, or meadow atmosphere beneath your music and voice.</span>
+        </div>
+        {(() => {
+          const existingLayers = project.audioLayers || [];
+          const activeAmbient = existingLayers.find(l => l.kind === 'ambient');
+          const setAmbient = (templateId: string) => {
+            const others = existingLayers.filter(l => l.kind !== 'ambient');
+            if (!templateId) {
+              onProjectPatch({ audioLayers: others });
+              notify('Ambient soundbed removed.');
+              return;
+            }
+            const tpl = AMBIENT_SOUNDSCAPE_TEMPLATES.find(a => a.id === templateId);
+            if (!tpl) return;
+            onProjectPatch({
+              audioLayers: [
+                ...others,
+                {
+                  id: `layer-ambient-${tpl.id}`,
+                  kind: 'ambient',
+                  title: tpl.label,
+                  assetId: tpl.id,
+                  startAtSec: 0,
+                  durationSec: tpl.defaultDurationSec,
+                  volume: activeAmbient?.volume ?? 0.28,
+                  fadeInSec: 1.2,
+                  fadeOutSec: 1.5,
+                },
+              ],
+            });
+            notify(`Ambient soundbed "${tpl.label}" layered into the project mix.`);
+          };
+          const updateAmbientVolume = (vol: number) => {
+            if (!activeAmbient) return;
+            onProjectPatch({
+              audioLayers: existingLayers.map(l => (l.id === activeAmbient.id ? { ...l, volume: vol } : l)),
+            });
+          };
+          return (
+            <div className="story-narration-row">
+              <label>
+                <span>Ambient atmosphere</span>
+                <select value={activeAmbient?.assetId || ''} onChange={e => setAmbient(e.target.value)}>
+                  <option value="">No ambient soundbed</option>
+                  {AMBIENT_SOUNDSCAPE_TEMPLATES.map(a => (
+                    <option key={a.id} value={a.id}>
+                      {a.label} — {a.description}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {activeAmbient && (
+                <label>
+                  <span>Ambient volume</span>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.8}
+                    step={0.05}
+                    value={activeAmbient.volume}
+                    onChange={e => updateAmbientVolume(Number(e.target.value))}
+                  />
+                  <small className="sound-time-num">{Math.round(activeAmbient.volume * 100)}%</small>
+                </label>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </section>
   );

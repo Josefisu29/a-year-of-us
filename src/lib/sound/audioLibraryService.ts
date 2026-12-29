@@ -4,7 +4,13 @@ import { deleteMediaBlob, saveMediaBlob } from '../mediaStore';
 import { buildUserAudioLicence, createUserAudioAssetRecord, extractAudioMetadata, validateAudioUpload } from './audioMetadataService';
 import { createAiImportedAudioAsset } from './aiMusicProvider';
 import { createExtractedAudioAsset } from './localVideoAudioExtractor';
-import { buildProceduralSfxBlob, createProceduralSfxAudioAsset, type ProceduralSfxConfig } from './proceduralSfxGenerator';
+import {
+  buildAmbientSoundscapeBlob,
+  buildProceduralSfxBlob,
+  createProceduralSfxAudioAsset,
+  type AmbientSoundscapeConfig,
+  type ProceduralSfxConfig,
+} from './proceduralSfxGenerator';
 
 const DEFAULT_COLLECTION_SPECS: Array<{ id: string; name: string; description: string; starterItems: string[] }> = [
   { id: 'col-favourites', name: 'My Favourite Sounds', description: 'Quick access to your starred tracks and effects.', starterItems: [] },
@@ -247,6 +253,32 @@ export async function saveProceduralSfxAsset(config: ProceduralSfxConfig): Promi
     config: { ...config, durationSec },
     sizeBytes: blob.size,
   });
+}
+
+export async function saveAmbientSoundscapeAsset(config: AmbientSoundscapeConfig): Promise<AudioAsset> {
+  const { blob, durationSec, sampleRate } = buildAmbientSoundscapeBlob(config);
+  const id = `ambscape-${crypto.randomUUID().slice(0, 10)}`;
+  const mediaBlobId = `soundblob-${id}`;
+  await saveMediaBlob(mediaBlobId, blob);
+  const base = createProceduralSfxAudioAsset({
+    id,
+    mediaBlobId,
+    config: {
+      kind: 'gentle-atmosphere',
+      title: config.title || `Ambient Loop (${durationSec}s)`,
+      durationSec: Math.min(12, durationSec),
+      intensity: config.intensity,
+      volume: config.volume,
+    },
+    sizeBytes: blob.size,
+  });
+  return {
+    ...base,
+    durationSec,
+    sampleRate,
+    originLabel: 'Seamless Ambient Soundscape',
+    notes: `Ambient Loop: ${config.kind} · ${durationSec}s seamless circular crossfade`,
+  };
 }
 
 export async function saveTrimmedAudioAsset(params: {

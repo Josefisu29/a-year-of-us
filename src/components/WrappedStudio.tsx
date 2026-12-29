@@ -1,34 +1,73 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowLeft, ArrowRight, BarChart3, BookOpen, Check, CheckCircle2, ChevronLeft, ChevronRight,
   Clapperboard, Cloud, Copy, Download, Eye, FileImage, Film, Globe, Heart, Image as ImageIcon,
-  Layers, Link2, LockKeyhole, Plus, QrCode, Save, Scissors, Share2, Sliders, Sparkles, Square,
-  Trash2, Upload, Users, Video, X
+  Layers, Link2, LockKeyhole, Plus, QrCode, RotateCcw, Save, Scissors, Share2, Sliders, Smartphone, Sparkles, Square,
+  Trash2, Upload, Users, Video, Volume2, X
 } from 'lucide-react';
 import type {
-  HostedLinkEntry, MediaAsset, Person, StorageMode, SyncConflictEntry, WrappedProject, WrappedScene
+  CustomWrappedTemplate, HostedLinkEntry, MediaAsset, Person, StorageMode, SyncConflictEntry, WrappedEditorMode, WrappedProject, WrappedScene
 } from '../data/seed';
-import type { PendingSoundtrackApply, SoundStudioState } from '../types/soundStudio';
-import { WRAPPED_TEMPLATES, getWrappedPalette, getWrappedTemplate, type WrappedTemplate } from '../data/wrappedTemplates';
+import type { AudioAsset, PendingSoundtrackApply, SoundStudioState } from '../types/soundStudio';
+import {
+  WRAPPED_COLLECTIONS,
+  WRAPPED_TEMPLATES,
+  customToWrappedTemplate,
+  getTemplateCreativeProfile,
+  getTypographyPairing,
+  getWrappedPalette,
+  getWrappedTemplate,
+  type WrappedTemplate,
+} from '../data/wrappedTemplates';
+import { resolveEffectiveDesign } from '../lib/wrapped/customTemplates';
 import { saveMediaBlob, getMediaBlob, readFileAsDataUrl, stripJpegMetadata, hasExpectedMediaSignature } from '../lib/mediaStore';
+import {
+  clearDraftRecoverySnapshot,
+  generateThumbnailProxy,
+  loadDraftRecoverySnapshot,
+  saveDraftRecoverySnapshot,
+  saveThumbnailProxy,
+} from '../lib/mediaPipeline';
+
+type DraftRecoveryMeta = {
+  projectId: string;
+  title: string;
+  savedAt: string;
+  editorMode: WrappedEditorMode;
+  sceneCount: number;
+};
+
+const DRAFT_RECOVERY_KEY = 'latest';
 import { buildFragmentLink, type PublicWrappedPayload } from '../lib/sharing';
 import { printHtmlDocument } from '../lib/printHtml';
-import { buildDefaultScenes } from '../lib/sceneHistory';
+import { buildDefaultScenes, getSceneMediaIds } from '../lib/sceneHistory';
 import { deriveProjectSyncState, formatSyncStateLabel } from '../lib/storageProvider';
 import { buildHostedLinkUrl, publishHostedExperience } from '../lib/hostedLinksClient';
 import { getLicensedTrackById } from '../lib/sound/licensedAudioService';
 import { clampSoundtrackPatch, createSoundtrackFromLicensedTrack, createSoundtrackFromUserAudio } from '../lib/sound/soundtrackEditorService';
 import { trackUsageEvent } from '../lib/usageTracker';
 import { MediaPreview } from './MediaPreview';
-import SceneEditorWorkspace from './SceneEditorWorkspace';
-import VideoEditorStudio from './VideoEditorStudio';
 import StorySoundtrackPanel from './StorySoundtrackPanel';
-import Mp4ExportPanel from './Mp4ExportPanel';
+import WrappedStoryPlayer from './WrappedStoryPlayer';
 import { ErrorBoundary } from './ErrorBoundary';
 import AiStoryAssistant from './AiStoryAssistant';
 import QrCodeModal from './QrCodeModal';
 import HostedLinksManager from './HostedLinksManager';
 import CloudMediaSyncPanel from './CloudMediaSyncPanel';
+
+const SceneEditorWorkspace = lazy(() => import('./SceneEditorWorkspace'));
+const VideoEditorStudio = lazy(() => import('./VideoEditorStudio'));
+const Mp4ExportPanel = lazy(() => import('./Mp4ExportPanel'));
+const DesignStudioPanel = lazy(() => import('./DesignStudioPanel'));
+const ProTimelineWorkspace = lazy(() => import('./ProTimelineWorkspace'));
+const MobileEditorWorkspace = lazy(() => import('./MobileEditorWorkspace'));
+
+const EditorChunkFallback = () => (
+  <div className="loading-state" role="status" aria-live="polite">
+    <div className="loader-orbit" />
+    <p>Loading studio workspace…</p>
+  </div>
+);
 
 type Props = {
   projects: WrappedProject[];
@@ -42,11 +81,17 @@ type Props = {
   hostedLinks?: HostedLinkEntry[];
   syncConflicts?: SyncConflictEntry[];
   soundStudio?: SoundStudioState;
+  customWrappedTemplates?: CustomWrappedTemplate[];
   pendingSoundtrack?: PendingSoundtrackApply | null;
   onConsumePendingSoundtrack?: () => void;
   onOpenSoundStudio?: () => void;
+  initialProjectId?: string;
+  initialEditorMode?: WrappedEditorMode;
+  onConsumeInitialProject?: () => void;
   onProjectsChange: (projects: WrappedProject[]) => void;
   onMediaChange: (assets: MediaAsset[]) => void;
+  onCustomTemplatesChange?: (templates: CustomWrappedTemplate[]) => void;
+  onVoiceOverSaved?: (asset: AudioAsset) => void;
   onHostedLinksChange?: (links: HostedLinkEntry[]) => void;
   onConflictsChange?: (conflicts: SyncConflictEntry[]) => void;
   onEnsureCloudSecret?: (secret: string) => void;
@@ -82,10 +127,14 @@ const downloadBlob = (name: string, blob: Blob) => {
 
 function makeProject(template: WrappedTemplate, ownerName: string, type: WrappedProject['experienceType'] = 'personal'): WrappedProject {
   const date = nowIso();
+  const isCustom = Boolean(template.id.startsWith('custom-tpl-'));
   return {
     id: uid(), year: 2026, title: type === 'appreciation' ? 'A little thank you for you' : 'My 2026, in stories',
     ownerName: ownerName.slice(0, 100), recipient: '', experienceType: type, templateId: template.id,
-    outputFormat: template.format, theme: template.id === 'the-year-in-frames' || template.id === 'our-family-album' || template.id === 'a-thousand-thank-yous' || template.id === 'a-letter-to-my-people' ? 'warm' : 'midnight',
+    ...(isCustom ? { customTemplateId: template.id } : {}),
+    outputFormat: template.format,
+    theme: template.storyStyle === 'celebration' ? 'celebration' : (template.id === 'the-year-in-frames' || template.id === 'our-family-album' || template.id === 'a-thousand-thank-yous' || template.id === 'a-letter-to-my-people' ? 'warm' : 'midnight'),
+    design: template.design ? { ...template.design } : undefined,
     intro: 'Before the year ends, let’s remember the moments and people that made it matter.',
     highlights: '', achievements: '', lessons: '', gratitude: '', wishes: 'Here’s to a new year filled with good people, meaningful moments and fresh possibilities.',
     people: [], mediaIds: [], status: 'draft', storageMode: 'local-only', syncState: 'local-only', createdAt: date, updatedAt: date,
@@ -167,16 +216,29 @@ function templateIcon(style: WrappedTemplate['storyStyle']) {
 export default function WrappedStudio({
   projects, mediaAssets, people, ownerName, isRegistered, ownerId = '',
   cloudSyncEnabled, cloudMediaSecret, hostedLinks = [], syncConflicts = [],
-  soundStudio, pendingSoundtrack, onConsumePendingSoundtrack, onOpenSoundStudio,
-  onProjectsChange, onMediaChange, onHostedLinksChange, onConflictsChange, onEnsureCloudSecret, notify
+  soundStudio, customWrappedTemplates = [], pendingSoundtrack, onConsumePendingSoundtrack, onOpenSoundStudio,
+  initialProjectId, initialEditorMode, onConsumeInitialProject,
+  onProjectsChange, onMediaChange, onCustomTemplatesChange, onVoiceOverSaved,
+  onHostedLinksChange, onConflictsChange, onEnsureCloudSecret, notify
 }: Props) {
   const [view, setView] = useState<View>('library');
   const [tab, setTab] = useState<EditorTab>('story');
+  const [editorMode, setEditorMode] = useState<WrappedEditorMode>('guided');
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [forceDesktopEditor, setForceDesktopEditor] = useState(false);
   const [activeProject, setActiveProject] = useState<WrappedProject | null>(null);
+  const [unsavedDirty, setUnsavedDirty] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [recoverableDraft, setRecoverableDraft] = useState<DraftRecoveryMeta | null>(
+    () => loadDraftRecoverySnapshot<DraftRecoveryMeta>(DRAFT_RECOVERY_KEY)?.snapshot ?? null
+  );
   const userAudioAssets = soundStudio?.userAudioAssets || [];
   const preferredRegion = soundStudio?.preferredRegion || 'NG';
   const [collection, setCollection] = useState('All templates');
-  const [previewIndex, setPreviewIndex] = useState(0);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [mediaFocusFilter, setMediaFocusFilter] = useState<'all' | 'photo' | 'video' | 'mixed' | 'text'>('all');
   const [busy, setBusy] = useState(false);
   const [personInput, setPersonInput] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
@@ -195,23 +257,99 @@ export default function WrappedStudio({
   const publishAbortRef = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const activeTemplate = activeProject ? getWrappedTemplate(activeProject.templateId) : null;
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobileViewport(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Deep-link from My Projects Hub directly into a project and editor mode
+  useEffect(() => {
+    if (!initialProjectId) return;
+    const target = projects.find(p => p.id === initialProjectId);
+    if (target) {
+      setActiveProject(target);
+      setEditorMode(initialEditorMode || target.editorMode || 'guided');
+      setTab(initialEditorMode === 'advanced' ? 'scenes' : 'story');
+      setView('editor');
+      setUnsavedDirty(false);
+      setShowExitConfirm(false);
+    }
+    onConsumeInitialProject?.();
+  }, [initialProjectId, initialEditorMode, projects, onConsumeInitialProject]);
+
+  // Warn browser tab unload if user is actively editing with recent uncommitted changes
+  useEffect(() => {
+    if (view !== 'editor' || !unsavedDirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [view, unsavedDirty]);
+
+  const allTemplates = useMemo<WrappedTemplate[]>(
+    () => [...customWrappedTemplates.map(customToWrappedTemplate), ...WRAPPED_TEMPLATES],
+    [customWrappedTemplates]
+  );
+  const activeTemplate = activeProject ? getWrappedTemplate(activeProject.templateId, customWrappedTemplates) : null;
   const visualMediaAssets = useMemo(() => mediaAssets.filter(asset => asset.kind === 'image' || asset.kind === 'video'), [mediaAssets]);
   const selectedAssets = useMemo(() => activeProject ? activeProject.mediaIds.map(id => visualMediaAssets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset)) : [], [activeProject, visualMediaAssets]);
   const effectiveScenes: WrappedScene[] = useMemo(() => {
     if (!activeProject) return [];
     return activeProject.scenes && activeProject.scenes.length > 0
       ? activeProject.scenes
-      : buildDefaultScenes(activeProject, selectedAssets);
-  }, [activeProject, selectedAssets]);
-  const slides = useMemo(() => activeProject ? buildSlides(activeProject, selectedAssets) : [], [activeProject, selectedAssets]);
-  const collections = ['All templates', ...Array.from(new Set(WRAPPED_TEMPLATES.map(item => item.collection)))];
-  const visibleTemplates = collection === 'All templates' ? WRAPPED_TEMPLATES : WRAPPED_TEMPLATES.filter(item => item.collection === collection);
+      : buildDefaultScenes(activeProject, selectedAssets, customWrappedTemplates);
+  }, [activeProject, selectedAssets, customWrappedTemplates]);
+  const collections = ['All templates', 'My Templates', ...WRAPPED_COLLECTIONS];
+  const visibleTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return allTemplates.filter(item => {
+      const isCustom = item.id.startsWith('custom-tpl-');
+      if (collection === 'My Templates' && !isCustom) return false;
+      if (collection !== 'All templates' && collection !== 'My Templates' && item.collection !== collection) return false;
+      if (mediaFocusFilter !== 'all' && item.mediaFocus !== mediaFocusFilter) return false;
+      if (q && !`${item.name} ${item.collection} ${item.description} ${item.badge} ${item.soundtrackMood || ''} ${item.storyStyle}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [allTemplates, collection, mediaFocusFilter, templateSearch]);
 
   const persistProject = (next: WrappedProject) => {
     const updated = { ...next, updatedAt: nowIso() };
     setActiveProject(updated);
+    setUnsavedDirty(true);
+    saveDraftRecoverySnapshot<DraftRecoveryMeta>(DRAFT_RECOVERY_KEY, {
+      projectId: updated.id,
+      title: updated.title || 'Untitled Wrapped',
+      savedAt: updated.updatedAt,
+      editorMode: updated.editorMode || editorMode,
+      sceneCount: updated.scenes?.length || 0,
+    });
     onProjectsChange([updated, ...projects.filter(project => project.id !== updated.id)]);
+  };
+
+  const handleExitEditor = () => {
+    if (unsavedDirty && !showExitConfirm) {
+      setShowExitConfirm(true);
+      return;
+    }
+    setShowExitConfirm(false);
+    setUnsavedDirty(false);
+    clearDraftRecoverySnapshot(DRAFT_RECOVERY_KEY);
+    setRecoverableDraft(null);
+    setView('library');
+  };
+
+  const handleSwitchEditorMode = (nextMode: WrappedEditorMode) => {
+    setEditorMode(nextMode);
+    if (activeProject) {
+      persistProject({ ...activeProject, editorMode: nextMode });
+    }
+    if (nextMode === 'advanced' && (tab === 'story' || tab === 'people')) {
+      setTab('scenes');
+    }
   };
 
   useEffect(() => {
@@ -268,15 +406,21 @@ export default function WrappedStudio({
     const matchingType = type || (template.storyStyle === 'friendship' ? 'friends' : template.storyStyle === 'family' ? 'family' : template.storyStyle === 'relationship' ? 'relationship' : template.storyStyle === 'gratitude' || template.storyStyle === 'letter' || template.storyStyle === 'dedication' ? 'appreciation' : 'personal');
     const project = makeProject(template, ownerName || '', matchingType);
     setActiveProject(project);
+    setEditorMode('guided');
     setTab('story');
+    setUnsavedDirty(false);
+    setShowExitConfirm(false);
     setView('editor');
     onProjectsChange([project, ...projects]);
     trackUsageEvent('wrapsCreated');
   };
 
-  const openProject = (project: WrappedProject) => {
+  const openProject = (project: WrappedProject, preferredMode?: WrappedEditorMode) => {
     setActiveProject(project);
-    setTab('story');
+    setEditorMode(preferredMode || project.editorMode || 'guided');
+    setTab(preferredMode === 'advanced' ? 'scenes' : 'story');
+    setUnsavedDirty(false);
+    setShowExitConfirm(false);
     setView('editor');
     if (project.hostedShareId) {
       setLastPublishedUrl(buildHostedLinkUrl(project.hostedShareId));
@@ -322,6 +466,11 @@ export default function WrappedStudio({
           continue;
         }
         await saveMediaBlob(id, safeFile);
+        if (isImage) {
+          void generateThumbnailProxy(safeFile, 480)
+            .then(proxy => (proxy ? saveThumbnailProxy(id, proxy) : undefined))
+            .catch(() => {});
+        }
         created.push({
           id, name: file.name.slice(0, 180), mimeType: safeFile.type, size: safeFile.size,
           createdAt: new Date(file.lastModified || Date.now()).toISOString(), kind: isVideo ? 'video' : 'image',
@@ -378,19 +527,29 @@ export default function WrappedStudio({
       embedded.set(asset.id, { asset, dataUrl: await readFileAsDataUrl(blob) });
     }
 
-    const sceneHtml = slides.map((slide, index) => {
-      const media = slide.mediaId ? embedded.get(slide.mediaId) : undefined;
-      const mediaHtml = media
-        ? media.asset.kind === 'video'
-          ? `<figure class="scene-media"><video controls playsinline preload="metadata" src="${media.dataUrl}"></video><figcaption>${escapeHtml(media.asset.caption || media.asset.name)}</figcaption></figure>`
-          : `<figure class="scene-media"><img loading="lazy" src="${media.dataUrl}" alt="${escapeHtml(media.asset.caption || media.asset.name)}"><figcaption>${escapeHtml(media.asset.caption || media.asset.name)}</figcaption></figure>`
-        : '';
-      const sceneClass = index === 0 ? 'scene scene-opening' : index === slides.length - 1 ? 'scene scene-closing' : 'scene';
-      return `<article class="${sceneClass}"><p class="eyebrow">${escapeHtml(slide.kind)}</p>${mediaHtml}<h2>${escapeHtml(slide.title)}</h2><p class="scene-body">${escapeHtml(slide.body)}</p></article>`;
+    const effectiveDesign = resolveEffectiveDesign(activeProject, customWrappedTemplates);
+    const typing = getTypographyPairing(effectiveDesign.fontPairing);
+    const sceneItems = effectiveScenes.filter(s => !s.hidden);
+    const sceneHtml = sceneItems.map((scene, index) => {
+      const mIds = getSceneMediaIds(scene);
+      const mediaBlocks = mIds
+        .map(id => embedded.get(id))
+        .filter((item): item is { asset: MediaAsset; dataUrl: string } => Boolean(item))
+        .map(media =>
+          media.asset.kind === 'video'
+            ? `<figure class="scene-media"><video controls playsinline preload="metadata" src="${media.dataUrl}"></video><figcaption>${escapeHtml(media.asset.caption || media.asset.name)}</figcaption></figure>`
+            : `<figure class="scene-media"><img loading="lazy" src="${media.dataUrl}" alt="${escapeHtml(media.asset.caption || media.asset.name)}"><figcaption>${escapeHtml(activeProject.photoEdits?.[media.asset.id]?.caption || media.asset.caption || media.asset.name)}</figcaption></figure>`
+        )
+        .join('');
+      const mediaHtml = mediaBlocks ? `<div class="scene-media-grid count-${Math.min(mIds.length, 3)}">${mediaBlocks}</div>` : '';
+      const sceneClass = index === 0 ? 'scene scene-opening' : index === sceneItems.length - 1 ? 'scene scene-closing' : 'scene';
+      return `<article class="${sceneClass}"><p class="eyebrow">${escapeHtml(scene.label || scene.kind)}</p>${mediaHtml}<h2>${escapeHtml(scene.title)}</h2><p class="scene-body">${escapeHtml(scene.body)}</p></article>`;
     }).join('');
 
-    const palette = getWrappedPalette(activeProject.theme);
-    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${escapeHtml(activeProject.title)} · A Year of Us</title><style>*{box-sizing:border-box}body{margin:0;background:${palette.background};color:${palette.foreground};font:16px/1.7 Inter,Arial,sans-serif}.wrap{max-width:920px;margin:auto;padding:24px}.scene{min-height:45vh;display:flex;flex-direction:column;justify-content:center;margin:0 0 18px;padding:clamp(24px,6vw,58px);border:1px solid ${palette.accent}55;border-radius:22px;background:radial-gradient(circle at 85% 10%,${palette.accent}20,transparent 42%);break-inside:avoid}.scene-opening,.scene-closing{min-height:75vh}.eyebrow{font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:${palette.accent};font-weight:700}.scene h2{font:500 clamp(30px,7vw,62px)/1.08 Georgia,serif;margin:12px 0}.scene-body{max-width:700px;white-space:pre-wrap;font-size:clamp(15px,2vw,19px)}.scene-media{margin:15px 0 22px}.scene-media img,.scene-media video{display:block;width:100%;max-height:65vh;object-fit:contain;border-radius:14px;background:#080d18}.scene-media figcaption{font-size:12px;opacity:.7;margin-top:8px}.brand-footer{text-align:center;padding:30px 10px;color:${palette.accent};letter-spacing:.12em;font-size:10px}@page{size:A4;margin:16mm}@media print{.wrap{padding:0}.scene{margin:0;border:0;border-radius:0;min-height:90vh;page-break-after:always}.scene-media video{display:none}}@media(max-width:600px){.wrap{padding:10px}.scene{min-height:40vh;padding:22px 18px;border-radius:14px}.scene-opening,.scene-closing{min-height:68vh}}</style></head><body><main class="wrap">${sceneHtml}<footer class="brand-footer">A YEAR OF US · ${activeProject.year} → ${activeProject.year + 1}<br>ONE YEAR. COUNTLESS STORIES. ENDLESS REASONS TO BE GRATEFUL.</footer></main></body></html>`;
+    const bgValue = effectiveDesign.backgroundGradient || effectiveDesign.backgroundColor;
+    const fgValue = effectiveDesign.foregroundColor;
+    const accentValue = effectiveDesign.accentColor;
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${escapeHtml(activeProject.title)} · A Year of Us</title><style>*{box-sizing:border-box}body{margin:0;background:${escapeHtml(bgValue)};color:${escapeHtml(fgValue)};font:16px/${effectiveDesign.lineHeight} ${escapeHtml(typing.bodyFont)}}.wrap{max-width:960px;margin:auto;padding:24px}.scene{min-height:45vh;display:flex;flex-direction:column;justify-content:center;text-align:${escapeHtml(effectiveDesign.textAlign)};margin:0 0 18px;padding:clamp(24px,6vw,58px);border:1px solid ${escapeHtml(accentValue)}55;border-radius:${effectiveDesign.borderRadius}px;background:radial-gradient(circle at 85% 10%,${escapeHtml(accentValue)}20,transparent 42%);break-inside:avoid}.scene-opening,.scene-closing{min-height:75vh}.eyebrow{font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:${escapeHtml(accentValue)};font-weight:700}.scene h2{font:${effectiveDesign.headingWeight} clamp(30px,7vw,62px)/1.08 ${escapeHtml(typing.headingFont)};margin:12px 0;letter-spacing:${effectiveDesign.letterSpacing}em}.scene-body{max-width:700px;${effectiveDesign.textAlign === 'center' ? 'margin-inline:auto;' : effectiveDesign.textAlign === 'right' ? 'margin-left:auto;' : ''}white-space:pre-wrap;font-size:clamp(15px,2vw,19px)}.scene-media-grid{display:grid;gap:12px;margin:15px 0 22px}.scene-media-grid.count-2{grid-template-columns:repeat(2,minmax(0,1fr))}.scene-media-grid.count-3{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.scene-media{margin:0}.scene-media img,.scene-media video{display:block;width:100%;max-height:60vh;object-fit:contain;border-radius:${Math.max(4, effectiveDesign.borderRadius)}px;background:#080d18}.scene-media figcaption{font-size:12px;opacity:.7;margin-top:8px}.brand-footer{text-align:center;padding:30px 10px;color:${escapeHtml(accentValue)};letter-spacing:.12em;font-size:10px}@page{size:A4;margin:16mm}@media print{.wrap{padding:0}.scene{margin:0;border:0;border-radius:0;min-height:90vh;page-break-after:always}.scene-media video{display:none}}@media(max-width:600px){.wrap{padding:10px}.scene{min-height:40vh;padding:22px 18px;border-radius:14px}.scene-opening,.scene-closing{min-height:68vh}.scene-media-grid.count-2{grid-template-columns:1fr}}</style></head><body><main class="wrap">${sceneHtml}<footer class="brand-footer">A YEAR OF US · ${activeProject.year} → ${activeProject.year + 1}<br>ONE YEAR. COUNTLESS STORIES. ENDLESS REASONS TO BE GRATEFUL.</footer></main></body></html>`;
   };
 
   const exportHtml = async (print = false) => {
@@ -503,21 +662,17 @@ export default function WrappedStudio({
   const saveAndPreview = () => {
     if (!activeProject) return;
     if (!activeProject.title.trim() || !activeProject.ownerName.trim()) return notify('Add a title and your name before previewing.');
-    setPreviewIndex(0);
     setView('preview');
   };
-
-  const themeClass = activeProject?.theme || 'midnight';
-  const activePalette = activeProject ? getWrappedPalette(activeProject.theme) : getWrappedPalette('midnight');
 
   if (view === 'library') return (
     <section className="wrapped-page">
       <div className="wrapped-hero">
         <div className="wrapped-hero-copy">
-          <span className="wrapped-kicker"><Sparkles size={14} /> THE TECHSPACE PRESENTS · 2026 EDITION · v3.2</span>
+          <span className="wrapped-kicker"><Sparkles size={14} /> THE TECHSPACE PRESENTS · WRAPPED STUDIO 4.0</span>
           <h1>A Year of <em>Us.</em></h1>
           <h2>Your year. Your people. Your story.</h2>
-          <p>Bring your photographs, videos and favourite memories together. Edit scenes with drag-and-drop, trim clips, render real MP4 videos, and share via QR codes or password-protected hosted links.</p>
+          <p>Combine photographs, video clips, soundtracks, sound effects, voice-overs, custom typography and 36 story templates into cinematic personal Wrapped experiences.</p>
           <div className="wrapped-hero-actions">
             <button className="wrapped-primary" onClick={() => setView('templates')}><Sparkles size={16} /> Create your 2026 Wrapped <ArrowRight size={15} /></button>
             <button className="wrapped-secondary" onClick={() => setShowLibraryCloudPanel(v => !v)}><Cloud size={15} /> {showLibraryCloudPanel ? 'Hide Sync & Hosted Links' : `Cloud Sync & Hosted Links (${hostedLinks.length})`}</button>
@@ -537,6 +692,41 @@ export default function WrappedStudio({
           <div className="wrapped-art-spark">✦</div>
         </div>
       </div>
+
+      {recoverableDraft && projects.some(p => p.id === recoverableDraft.projectId) && (
+        <div className="draft-recovery-banner" role="region" aria-label="Recover interrupted editing session">
+          <div>
+            <RotateCcw size={15} />
+            <span>
+              Resume interrupted session: <strong>{recoverableDraft.title}</strong> ({recoverableDraft.editorMode.replace('-', ' ')}) · autosaved {new Date(recoverableDraft.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          </div>
+          <div className="draft-recovery-actions">
+            <button
+              type="button"
+              className="wrapped-primary compact"
+              onClick={() => {
+                const found = projects.find(p => p.id === recoverableDraft.projectId);
+                if (found) openProject(found, recoverableDraft.editorMode);
+                clearDraftRecoverySnapshot(DRAFT_RECOVERY_KEY);
+                setRecoverableDraft(null);
+              }}
+            >
+              Resume draft
+            </button>
+            <button
+              type="button"
+              className="wrapped-outline compact"
+              onClick={() => {
+                clearDraftRecoverySnapshot(DRAFT_RECOVERY_KEY);
+                setRecoverableDraft(null);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="wrapped-access-note">
         <div><span className="wrapped-status-dot" /> {isRegistered ? 'SIGNED-IN EXPERIENCE · CLOUD MEDIA SYNC READY' : 'GUEST EXPERIENCE · LOCAL & GUEST CLOUD HOSTING'} </div>
@@ -596,50 +786,91 @@ export default function WrappedStudio({
         </article>;
       })}</div> : <div className="wrapped-empty"><div className="wrapped-empty-icon"><BookOpen size={26} /></div><h3>Your next favourite story starts here.</h3><p>You have no Wrapped projects yet. Choose a template and begin with your real memories.</p><button className="wrapped-primary" onClick={() => setView('templates')}><Sparkles size={15} /> Choose your first template</button></div>}
 
-      <div className="wrapped-collections-row"><div><span className="eyebrow-small">THE TEMPLATE UNIVERSE</span><h2>18 ways to tell your year.</h2><p>Different stories deserve different visual treatments. Pick the one that feels right.</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Browse all templates <ArrowRight size={14} /></button></div>
+      <div className="wrapped-collections-row"><div><span className="eyebrow-small">THE TEMPLATE UNIVERSE</span><h2>36 ways to tell your year.</h2><p>Eight curated collections covering personal recaps, creators, family, friends, gratitude, travel, celebrations and new chapters.</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Browse all 36 templates <ArrowRight size={14} /></button></div>
       <div className="wrapped-mini-templates">{WRAPPED_TEMPLATES.slice(0, 4).map(template => <button key={template.id} onClick={() => startProject(template)} style={{ background: template.background, color: template.foreground, borderColor: `${template.accent}77` }}><span>{template.badge}</span><strong>{template.name}</strong><small>{template.description}</small></button>)}</div>
     </section>
   );
 
   if (view === 'templates') return (
     <section className="wrapped-page">
-      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15} /> Back to Wrapped Studio</button><span>2026 WRAPPED · TEMPLATE LIBRARY</span></div>
-      <div className="wrapped-section-head"><div><span className="eyebrow-small">START WITH A STORY SHAPE</span><h1>Choose your way to remember.</h1><p>Each template has its own scene structure, visual direction and preferred media.</p></div><span className="wrapped-template-count">18 ORIGINAL TEMPLATES</span></div>
-      <div className="wrapped-filter-row">{collections.map(item => <button key={item} className={collection === item ? 'selected' : ''} onClick={() => setCollection(item)}>{item}</button>)}</div>
-      <div className="wrapped-template-grid">{visibleTemplates.map(template => <button className="wrapped-template-card" key={template.id} onClick={() => startProject(template)} style={{ '--template-bg': template.background, '--template-fg': template.foreground, '--template-accent': template.accent } as CSSProperties}>
-        <div className="wrapped-template-art"><span className="wrapped-template-icon">{templateIcon(template.storyStyle)}</span><span className="wrapped-template-pill">{template.badge}</span><strong>{template.name}</strong><i>{template.storyStyle === 'stats' ? 'Your year, in real numbers.' : template.storyStyle === 'letter' ? 'A note worth keeping.' : template.storyStyle === 'video' ? 'The year, in motion.' : 'The people. The moments. The memories.'}</i><div className="wrapped-template-lines"><span /><span /><span /></div></div>
-        <div className="wrapped-template-info"><strong>{template.name}</strong><small>{template.collection}</small><p>{template.description}</p><span>Use this template <ArrowRight size={13} /></span></div>
-      </button>)}</div>
+      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15} /> Back to Wrapped Studio</button><span>WRAPPED STUDIO 4.0 · TEMPLATE LIBRARY</span></div>
+      <div className="wrapped-section-head"><div><span className="eyebrow-small">START WITH A STORY SHAPE</span><h1>Choose your way to remember.</h1><p>Each template includes its own scene recipe, visual palette, typography pairing, frame treatment and media focus.</p></div><span className="wrapped-template-count">{WRAPPED_TEMPLATES.length} BUILT-IN{customWrappedTemplates.length ? ` + ${customWrappedTemplates.length} CUSTOM` : ''}</span></div>
+      <div className="wrapped-template-filters">
+        <input
+          type="search"
+          value={templateSearch}
+          onChange={e => setTemplateSearch(e.target.value)}
+          placeholder="Search templates by name, mood, or collection…"
+          aria-label="Search Wrapped templates"
+        />
+        <div className="wrapped-media-focus-tabs" role="group" aria-label="Filter by media focus">
+          {([
+            ['all', 'All media'],
+            ['photo', 'Photo'],
+            ['video', 'Video'],
+            ['mixed', 'Mixed'],
+            ['text', 'Letter / Text'],
+          ] as const).map(([id, label]) => (
+            <button key={id} type="button" className={mediaFocusFilter === id ? 'selected' : ''} onClick={() => setMediaFocusFilter(id)}>{label}</button>
+          ))}
+        </div>
+      </div>
+      <div className="wrapped-filter-row">{collections.map(item => <button key={item} className={collection === item ? 'selected' : ''} onClick={() => setCollection(item)}>{item === 'My Templates' ? `My Templates (${customWrappedTemplates.length})` : item}</button>)}</div>
+      {visibleTemplates.length > 0 ? (
+        <div className="wrapped-template-grid">{visibleTemplates.map(template => {
+          const profile = getTemplateCreativeProfile(template);
+          return (
+            <button
+              className={`wrapped-template-card template-motion-${profile.animationProfile.motion}`}
+              key={template.id}
+              onClick={() => startProject(template)}
+              style={{ '--template-bg': template.background, '--template-fg': template.foreground, '--template-accent': template.accent } as CSSProperties}
+            >
+              <div className="wrapped-template-art">
+                <span className="wrapped-template-icon">{templateIcon(template.storyStyle)}</span>
+                <span className="wrapped-template-pill">{template.badge}</span>
+                <strong>{template.name}</strong>
+                <i>{template.mediaFocus.toUpperCase()} · {profile.supportedRatios.slice(0, 2).join(' / ')} · ~{profile.recommendedDurationSec}s</i>
+                <div className="wrapped-template-lines"><span /><span /><span /></div>
+              </div>
+              <div className="wrapped-template-info">
+                <strong>{template.name}</strong>
+                <small>{template.collection} · {profile.artDirection}</small>
+                <p>{template.description}</p>
+                <span>Use this template <ArrowRight size={13} /></span>
+              </div>
+            </button>
+          );
+        })}</div>
+      ) : (
+        <div className="wrapped-empty"><div className="wrapped-empty-icon"><Sparkles size={24} /></div><h3>No templates match your current filters.</h3><p>Try clearing the search query or selecting All templates.</p><button className="wrapped-outline" onClick={() => { setCollection('All templates'); setMediaFocusFilter('all'); setTemplateSearch(''); }}>Reset filters</button></div>
+      )}
     </section>
   );
 
   if (view === 'preview' && activeProject && activeTemplate) {
-    const slide = slides[previewIndex] || slides[0];
-    const asset = slide.mediaId ? mediaAssets.find(item => item.id === slide.mediaId) : undefined;
     const hostedUrl = activeProject.hostedShareId ? buildHostedLinkUrl(activeProject.hostedShareId) : lastPublishedUrl;
     return <section className="wrapped-page">
-      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('editor')}><ArrowLeft size={15} /> Back to editor</button><span>RECIPIENT PREVIEW · {previewIndex + 1} / {slides.length}</span></div>
+      <div className="wrapped-subnav"><button className="wrapped-back" onClick={() => setView('editor')}><ArrowLeft size={15} /> Back to editor</button><span>FULL-STORY PREVIEW · {activeTemplate.name.toUpperCase()}</span></div>
       <div className="wrapped-preview-layout">
-        <div className={`wrapped-preview-stage theme-${themeClass} format-${activeProject.outputFormat}`} style={{ '--preview-bg': activePalette.background, '--preview-fg': activePalette.foreground, '--preview-accent': activePalette.accent } as CSSProperties}>
-          <span className="wrapped-preview-kicker">A YEAR OF US · {activeProject.year} WRAPPED</span>
-          <span className="wrapped-preview-progress">{slides.map((item, index) => <i key={`${item.kind}-${index}`} className={index <= previewIndex ? 'done' : ''} />)}</span>
-          {asset ? <div className="wrapped-preview-media"><MediaPreview asset={asset} className="wrapped-preview-asset" objectFit="contain" /></div> : <div className="wrapped-preview-orbit"><span>✦</span></div>}
-          <span className="wrapped-preview-type">{slide.kind.toUpperCase()}</span>
-          <h1>{slide.title}</h1>
-          {slide.body && <p>{slide.body}</p>}
-          {previewIndex === slides.length - 1 && <small className="wrapped-preview-signature">{activeProject.ownerName} · THE TECHSPACE PRESENTS</small>}
-          <div className="wrapped-preview-controls"><button onClick={() => setPreviewIndex(index => Math.max(0, index - 1))} disabled={previewIndex === 0} aria-label="Previous scene"><ChevronLeft size={18} /></button><span>{previewIndex + 1} / {slides.length}</span><button onClick={() => setPreviewIndex(index => Math.min(slides.length - 1, index + 1))} disabled={previewIndex === slides.length - 1} aria-label="Next scene"><ChevronRight size={18} /></button></div>
-        </div>
+        <WrappedStoryPlayer
+          project={activeProject}
+          scenes={effectiveScenes}
+          mediaAssets={mediaAssets}
+          userAudioAssets={userAudioAssets}
+          customTemplates={customWrappedTemplates}
+        />
         <aside className="wrapped-preview-side">
-          <span className="eyebrow-small">YOUR STORY IS TAKING SHAPE</span>
+          <span className="eyebrow-small">FULL-STORY PLAYBACK</span>
           <h2>{activeProject.title}</h2>
-          <p>Preview each scene in the order your recipient will experience it.</p>
+          <p>Auto-plays with your custom design, mixed-media layouts, continuous soundtrack, timed SFX cues and narration ducking.</p>
           <div className="wrapped-preview-counts">
             <span><ImageIcon size={15} />{selectedAssets.filter(item => item.kind === 'image').length} photos</span>
             <span><Video size={15} />{selectedAssets.filter(item => item.kind === 'video').length} videos</span>
-            <span><Layers size={15} />{slides.length} scenes</span>
+            <span><Layers size={15} />{effectiveScenes.filter(s => !s.hidden).length} scenes</span>
           </div>
           <button className="wrapped-primary" onClick={() => { setTab('share'); setView('editor'); }}><Globe size={15} /> Hosted link, Password & QR</button>
+          <button className="wrapped-outline" onClick={() => { setTab('design'); setView('editor'); }}><Sliders size={15} /> Edit Design &amp; Style</button>
           <button className="wrapped-outline" onClick={() => { setTab('export'); setView('editor'); }}><Clapperboard size={15} /> Render MP4 Video</button>
           <button className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(false)}><Download size={15} /> {busy ? 'Preparing…' : 'Download HTML keepsake'}</button>
           <button className="wrapped-outline" disabled={busy} onClick={() => void exportHtml(true)}><FileImage size={15} /> Print / Save as PDF</button>
@@ -665,23 +896,119 @@ export default function WrappedStudio({
 
   if (view === 'editor' && activeProject && activeTemplate) {
     const syncState = deriveProjectSyncState(activeProject, mediaAssets);
-    const fullWidthTab = tab === 'scenes' || tab === 'video' || tab === 'export' || tab === 'share';
+    const effectiveDesign = resolveEffectiveDesign(activeProject, customWrappedTemplates);
+    const fullWidthTab = tab === 'scenes' || tab === 'video' || tab === 'design' || tab === 'export' || tab === 'share';
+    const useMobileWorkspace = isMobileViewport && !forceDesktopEditor && tab !== 'export' && tab !== 'share' && tab !== 'video';
+
     return (
       <section className="wrapped-page">
         <div className="wrapped-subnav">
-          <button className="wrapped-back" onClick={() => setView('library')}><ArrowLeft size={15} /> All projects</button>
-          <span>WRAPPED STUDIO · {activeProject.year}</span>
+          <button className="wrapped-back" onClick={handleExitEditor}><ArrowLeft size={15} /> All projects</button>
+          <div className="editor-mode-switcher" role="tablist" aria-label="Editor workflow mode">
+            {([
+              { id: 'guided', label: 'Guided Edit' },
+              { id: 'advanced', label: 'Advanced Edit' },
+              { id: 'pro-timeline', label: 'Pro Timeline' },
+            ] as const).map(mode => (
+              <button
+                key={mode.id}
+                type="button"
+                role="tab"
+                aria-selected={editorMode === mode.id}
+                className={editorMode === mode.id ? 'active' : ''}
+                onClick={() => handleSwitchEditorMode(mode.id)}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
           <div className="wrapped-subnav-actions">
-            <span className="wrapped-saved-indicator"><CheckCircle2 size={13} /> {formatSyncStateLabel(syncState)}</span>
+            {isMobileViewport && (
+              <button
+                type="button"
+                className="wrapped-outline compact"
+                onClick={() => setForceDesktopEditor(v => !v)}
+              >
+                <Smartphone size={13} /> {forceDesktopEditor ? 'Mobile view' : 'All tabs'}
+              </button>
+            )}
+            <span className="wrapped-saved-indicator"><CheckCircle2 size={13} /> {unsavedDirty ? 'Autosaved locally' : formatSyncStateLabel(syncState)}</span>
+            <button type="button" className="wrapped-outline compact" onClick={() => { setForceDesktopEditor(true); setEditorMode('guided'); setTab('video'); }}><Volume2 size={14} /> Add sound effects</button>
             <button className="wrapped-outline compact" onClick={saveAndPreview}><Eye size={14} /> Preview</button>
           </div>
         </div>
 
+        {showExitConfirm && (
+          <div className="exit-confirm-banner" role="alert">
+            <span>Your latest edits are autosaved locally in this browser. Leave the editor now?</span>
+            <div className="draft-recovery-actions">
+              <button
+                type="button"
+                className="wrapped-primary compact"
+                onClick={() => {
+                  setShowExitConfirm(false);
+                  setUnsavedDirty(false);
+                  clearDraftRecoverySnapshot(DRAFT_RECOVERY_KEY);
+                  setView('library');
+                }}
+              >
+                Leave editor
+              </button>
+              <button type="button" className="wrapped-outline compact" onClick={() => setShowExitConfirm(false)}>
+                Keep editing
+              </button>
+            </div>
+          </div>
+        )}
+
+        {useMobileWorkspace ? (
+          <Suspense fallback={<EditorChunkFallback />}>
+            <MobileEditorWorkspace
+              project={activeProject}
+              scenes={effectiveScenes}
+              design={effectiveDesign}
+              mediaAssets={mediaAssets}
+              onScenesChange={nextScenes => update({ scenes: nextScenes })}
+              onDesignPatch={patch => update({ design: { ...effectiveDesign, ...patch } })}
+              onProjectPatch={patch => update(patch)}
+              onOpenStep={step => {
+                setForceDesktopEditor(true);
+                if (step === 'preview') {
+                  saveAndPreview();
+                } else if (step === 'soundtrack') {
+                  setEditorMode('guided');
+                  setTab('video');
+                } else if (step === 'mp4') {
+                  setEditorMode('guided');
+                  setTab('export');
+                } else {
+                  setEditorMode('guided');
+                  setTab('share');
+                }
+              }}
+              onUploadFiles={files => { if (files) void addFiles(files); }}
+              notify={notify}
+            />
+          </Suspense>
+        ) : editorMode === 'pro-timeline' ? (
+          <Suspense fallback={<EditorChunkFallback />}>
+            <ProTimelineWorkspace
+              project={activeProject}
+              scenes={effectiveScenes}
+              design={effectiveDesign}
+              mediaAssets={mediaAssets}
+              onScenesChange={nextScenes => update({ scenes: nextScenes })}
+              onProjectPatch={patch => update(patch)}
+              notify={notify}
+            />
+          </Suspense>
+        ) : (
+        <>
         <div className="wrapped-editor-heading">
           <div>
-            <span className="eyebrow-small">YOUR STORY, YOUR WAY</span>
+            <span className="eyebrow-small">{editorMode === 'advanced' ? 'ADVANCED CREATIVE STUDIO' : 'GUIDED STORY CREATION'}</span>
             <h1>Build your <em>{activeProject.year} Wrapped.</em></h1>
-            <p>Write with optional AI assistance, choreograph scenes, trim clips, render MP4 videos, or publish a revocable password-protected link.</p>
+            <p>Switch seamlessly between Guided Edit, Advanced Edit, and Pro Timeline at any moment without losing edits.</p>
           </div>
           <div className="wrapped-editor-template">
             <span style={{ background: activeTemplate.background, color: activeTemplate.foreground, borderColor: activeTemplate.accent }}>{templateIcon(activeTemplate.storyStyle)}</span>
@@ -696,12 +1023,12 @@ export default function WrappedStudio({
           <button type="button" role="tab" aria-selected={tab === 'people'} className={tab === 'people' ? 'active' : ''} onClick={() => setTab('people')}>03 · People</button>
           <button type="button" role="tab" aria-selected={tab === 'scenes'} className={tab === 'scenes' ? 'active' : ''} onClick={() => setTab('scenes')}><Sliders size={13} /> 04 · Scenes</button>
           <button type="button" role="tab" aria-selected={tab === 'video'} className={tab === 'video' ? 'active' : ''} onClick={() => setTab('video')}><Scissors size={13} /> 05 · Video &amp; Audio</button>
-          <button type="button" role="tab" aria-selected={tab === 'design'} className={tab === 'design' ? 'active' : ''} onClick={() => setTab('design')}>06 · Theme</button>
+          <button type="button" role="tab" aria-selected={tab === 'design'} className={tab === 'design' ? 'active' : ''} onClick={() => setTab('design')}>06 · Design</button>
           <button type="button" role="tab" aria-selected={tab === 'export'} className={tab === 'export' ? 'active' : ''} onClick={() => setTab('export')}><Clapperboard size={13} /> 07 · MP4</button>
           <button type="button" role="tab" aria-selected={tab === 'share'} className={tab === 'share' ? 'active' : ''} onClick={() => setTab('share')}><Globe size={13} /> 08 · Share & QR</button>
         </div>
 
-        <div className={`wrapped-editor-grid ${fullWidthTab ? 'wrapped-editor-full' : ''}`}>
+        <div className={`wrapped-editor-grid ${tab === 'scenes' || tab === 'video' || tab === 'design' || tab === 'export' || tab === 'share' ? 'wrapped-editor-full' : ''}`}>
           <div className="wrapped-editor-main">
             {tab === 'story' && <div className="wrapped-form-card">
               <div className="wrapped-form-heading">
@@ -770,12 +1097,15 @@ export default function WrappedStudio({
             </div>}
 
             {tab === 'scenes' && (
-              <SceneEditorWorkspace
-                project={activeProject}
-                mediaAssets={mediaAssets}
-                onScenesChange={nextScenes => update({ scenes: nextScenes })}
-                notify={notify}
-              />
+              <Suspense fallback={<EditorChunkFallback />}>
+                <SceneEditorWorkspace
+                  project={activeProject}
+                  mediaAssets={mediaAssets}
+                  customTemplates={customWrappedTemplates}
+                  onScenesChange={nextScenes => update({ scenes: nextScenes })}
+                  notify={notify}
+                />
+              </Suspense>
             )}
 
             {tab === 'video' && (
@@ -788,32 +1118,44 @@ export default function WrappedStudio({
                   onOpenSoundStudio={onOpenSoundStudio}
                   notify={notify}
                 />
-                <VideoEditorStudio
-                  project={activeProject}
-                  mediaAssets={mediaAssets}
-                  onProjectPatch={patch => update(patch)}
-                  notify={notify}
-                />
+                <Suspense fallback={<EditorChunkFallback />}>
+                  <VideoEditorStudio
+                    project={activeProject}
+                    mediaAssets={mediaAssets}
+                    onProjectPatch={patch => update(patch)}
+                    onVoiceOverSaved={onVoiceOverSaved}
+                    notify={notify}
+                  />
+                </Suspense>
               </div>
             )}
 
-            {tab === 'design' && <div className="wrapped-form-card">
-              <div className="wrapped-form-heading"><span>06</span><div><h2>Make it feel like yours.</h2><p>Choose how your finished story should be presented across previews, hosted links, and MP4 exports.</p></div></div>
-              <div className="wrapped-choice-block"><h3>Visual theme</h3><div className="wrapped-theme-options"><button className={activeProject.theme === 'midnight' ? 'selected' : ''} onClick={() => update({ theme: 'midnight' })}><span className="theme-swatch midnight-swatch" />Midnight Memories</button><button className={activeProject.theme === 'warm' ? 'selected' : ''} onClick={() => update({ theme: 'warm' })}><span className="theme-swatch warm-swatch" />Our Little Moments</button><button className={activeProject.theme === 'celebration' ? 'selected' : ''} onClick={() => update({ theme: 'celebration' })}><span className="theme-swatch celebration-swatch" />The Celebration</button></div></div>
-              <div className="wrapped-choice-block"><h3>Output format</h3><div className="wrapped-format-options"><button className={activeProject.outputFormat === 'vertical' ? 'selected' : ''} onClick={() => update({ outputFormat: 'vertical' })}><span className="format-shape vertical-shape" />Vertical story <small>9:16</small></button><button className={activeProject.outputFormat === 'cinematic' ? 'selected' : ''} onClick={() => update({ outputFormat: 'cinematic' })}><span className="format-shape cinema-shape" />Cinematic <small>16:9</small></button><button className={activeProject.outputFormat === 'square' ? 'selected' : ''} onClick={() => update({ outputFormat: 'square' })}><span className="format-shape square-shape" />Square <small>1:1</small></button><button className={activeProject.outputFormat === 'print' ? 'selected' : ''} onClick={() => update({ outputFormat: 'print' })}><span className="format-shape print-shape" />Print <small>A4</small></button></div></div>
-              <div className="wrapped-choice-block"><h3>Story template</h3><div className="wrapped-selected-template" style={{ background: activeTemplate.background, color: activeTemplate.foreground, borderColor: activeTemplate.accent }}><span>{activeTemplate.badge}</span><strong>{activeTemplate.name}</strong><p>{activeTemplate.description}</p></div><button className="wrapped-outline" onClick={() => setView('templates')}>Choose a different template <ArrowRight size={14} /></button></div>
-            </div>}
+            {tab === 'design' && (
+              <Suspense fallback={<EditorChunkFallback />}>
+                <DesignStudioPanel
+                  project={activeProject}
+                  scenes={effectiveScenes}
+                  customTemplates={customWrappedTemplates}
+                  onProjectPatch={patch => update(patch)}
+                  onCustomTemplatesChange={next => onCustomTemplatesChange?.(next)}
+                  onOpenTemplates={() => setView('templates')}
+                  notify={notify}
+                />
+              </Suspense>
+            )}
 
             {tab === 'export' && (
               <ErrorBoundary>
-                <Mp4ExportPanel
-                  project={activeProject}
-                  scenes={effectiveScenes}
-                  mediaAssets={mediaAssets}
-                  userAudioAssets={userAudioAssets}
-                  regionCode={preferredRegion}
-                  notify={notify}
-                />
+                <Suspense fallback={<EditorChunkFallback />}>
+                  <Mp4ExportPanel
+                    project={activeProject}
+                    scenes={effectiveScenes}
+                    mediaAssets={mediaAssets}
+                    userAudioAssets={userAudioAssets}
+                    regionCode={preferredRegion}
+                    notify={notify}
+                  />
+                </Suspense>
               </ErrorBoundary>
             )}
 
@@ -953,7 +1295,7 @@ export default function WrappedStudio({
             )}
 
             <div className="wrapped-editor-actions">
-              <button className="wrapped-outline" onClick={() => setView('library')}><ArrowLeft size={14} /> Exit editor</button>
+              <button className="wrapped-outline" onClick={handleExitEditor}><ArrowLeft size={14} /> Exit editor</button>
               <button className="wrapped-primary" onClick={saveAndPreview}><Eye size={15} /> Preview my Wrapped <ArrowRight size={14} /></button>
             </div>
           </div>
@@ -968,7 +1310,7 @@ export default function WrappedStudio({
                 <div><CheckCircle2 size={15} /> {activeProject.mediaIds.length} media selected</div>
                 <div><CheckCircle2 size={15} /> {activeProject.people.length} people added</div>
                 <div><CheckCircle2 size={15} /> {effectiveScenes.length} editable scenes</div>
-                <p>Switch to <strong>04 · Scenes</strong> for drag-and-drop choreography, <strong>05 · Video</strong> to trim clips, <strong>07 · MP4</strong> to render video, or <strong>08 · Share & QR</strong> to publish a revocable link.</p>
+                <p>Switch to <strong>Pro Timeline</strong> for 7-track multitrack &amp; keyframe editing, <strong>05 · Video &amp; Audio</strong> for soundtracks &amp; colour grading, or <strong>07 · MP4</strong> to export verified H.264 video.</p>
               </div>
               <div className="wrapped-aside-card wrapped-aside-tip">
                 <Sparkles size={19} />
@@ -978,6 +1320,8 @@ export default function WrappedStudio({
             </aside>
           )}
         </div>
+        </>
+        )}
 
         <QrCodeModal
           open={Boolean(qrModal)}

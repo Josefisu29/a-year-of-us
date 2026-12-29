@@ -10,11 +10,14 @@ import { getMediaBlob } from '../lib/mediaStore';
 import { formatDurationTime } from '../lib/sound/audioMetadataService';
 import { exportTrimmedAudioBlob } from '../lib/sound/localVideoAudioExtractor';
 import {
+  AMBIENT_SOUNDSCAPE_TEMPLATES,
   PROCEDURAL_SFX_TEMPLATES,
+  buildAmbientSoundscapeBlob,
   buildProceduralSfxBlob,
+  type AmbientLoopKind,
   type ProceduralSfxKind,
 } from '../lib/sound/proceduralSfxGenerator';
-import { saveProceduralSfxAsset, saveTrimmedAudioAsset } from '../lib/sound/audioLibraryService';
+import { saveAmbientSoundscapeAsset, saveProceduralSfxAsset, saveTrimmedAudioAsset } from '../lib/sound/audioLibraryService';
 import { trackUsageEvent } from '../lib/usageTracker';
 
 type Props = {
@@ -108,17 +111,38 @@ export default function AudioStudioPanel({
   const editorAudioRef = useRef<HTMLAudioElement | null>(null);
   const editorUrlRef = useRef<string | null>(null);
 
-  // Procedural SFX generator state
-  const [sfxKind, setSfxKind] = useState<ProceduralSfxKind>('soft-chime');
+  // Procedural SFX generator state (24 profiles)
+  const [sfxCategory, setSfxCategory] = useState<string>('All');
+  const [sfxKind, setSfxKind] = useState<ProceduralSfxKind>('soft-opening-chime');
   const activeSfxTemplate = useMemo(
     () => PROCEDURAL_SFX_TEMPLATES.find(t => t.id === sfxKind) || PROCEDURAL_SFX_TEMPLATES[0],
     [sfxKind]
+  );
+  const sfxCategories = useMemo(
+    () => ['All', ...Array.from(new Set(PROCEDURAL_SFX_TEMPLATES.map(t => t.category)))],
+    []
+  );
+  const filteredSfxTemplates = useMemo(
+    () => sfxCategory === 'All' ? PROCEDURAL_SFX_TEMPLATES : PROCEDURAL_SFX_TEMPLATES.filter(t => t.category === sfxCategory),
+    [sfxCategory]
   );
   const [sfxTitle, setSfxTitle] = useState('');
   const [sfxDuration, setSfxDuration] = useState(activeSfxTemplate.defaultDurationSec);
   const [sfxIntensity, setSfxIntensity] = useState(activeSfxTemplate.defaultIntensity);
   const [sfxVolume, setSfxVolume] = useState(activeSfxTemplate.defaultVolume);
+  const [sfxVariation, setSfxVariation] = useState(0);
+  const [sfxFadeIn, setSfxFadeIn] = useState(activeSfxTemplate.defaultFadeInSec);
+  const [sfxFadeOut, setSfxFadeOut] = useState(activeSfxTemplate.defaultFadeOutSec);
+  const [sfxPitch, setSfxPitch] = useState(0);
   const [sfxSaving, setSfxSaving] = useState(false);
+
+  // Seamless looping ambient soundscape generator (30–120s)
+  const [ambKind, setAmbKind] = useState<AmbientLoopKind>('warm-evening-pad');
+  const [ambDuration, setAmbDuration] = useState(45);
+  const [ambIntensity, setAmbIntensity] = useState(0.5);
+  const [ambVolume, setAmbVolume] = useState(0.7);
+  const [ambTitle, setAmbTitle] = useState('');
+  const [ambSaving, setAmbSaving] = useState(false);
   const sfxPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const sfxPreviewUrlRef = useRef<string | null>(null);
 
@@ -298,18 +322,27 @@ export default function AudioStudioPanel({
       setSfxDuration(tpl.defaultDurationSec);
       setSfxIntensity(tpl.defaultIntensity);
       setSfxVolume(tpl.defaultVolume);
+      setSfxFadeIn(tpl.defaultFadeInSec);
+      setSfxFadeOut(tpl.defaultFadeOutSec);
+      setSfxPitch(0);
     }
   };
 
+  const currentSfxConfig = () => ({
+    kind: sfxKind,
+    title: sfxTitle.trim() || undefined,
+    durationSec: sfxDuration,
+    intensity: sfxIntensity,
+    volume: sfxVolume,
+    variation: sfxVariation,
+    fadeInSec: sfxFadeIn,
+    fadeOutSec: sfxFadeOut,
+    pitchSemitones: sfxPitch,
+  });
+
   const handlePreviewProceduralSfx = async () => {
     try {
-      const { blob } = buildProceduralSfxBlob({
-        kind: sfxKind,
-        title: sfxTitle.trim() || undefined,
-        durationSec: sfxDuration,
-        intensity: sfxIntensity,
-        volume: sfxVolume,
-      });
+      const { blob } = buildProceduralSfxBlob(currentSfxConfig());
       if (sfxPreviewUrlRef.current) URL.revokeObjectURL(sfxPreviewUrlRef.current);
       const url = URL.createObjectURL(blob);
       sfxPreviewUrlRef.current = url;
@@ -322,13 +355,7 @@ export default function AudioStudioPanel({
   };
 
   const handleDownloadProceduralSfx = () => {
-    const { blob } = buildProceduralSfxBlob({
-      kind: sfxKind,
-      title: sfxTitle.trim() || undefined,
-      durationSec: sfxDuration,
-      intensity: sfxIntensity,
-      volume: sfxVolume,
-    });
+    const { blob } = buildProceduralSfxBlob(currentSfxConfig());
     const slug = (sfxTitle.trim() || activeSfxTemplate.label).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -343,11 +370,8 @@ export default function AudioStudioPanel({
     setSfxSaving(true);
     try {
       const asset = await saveProceduralSfxAsset({
-        kind: sfxKind,
+        ...currentSfxConfig(),
         title: sfxTitle.trim() || `${activeSfxTemplate.label} (${sfxDuration.toFixed(1)}s)`,
-        durationSec: sfxDuration,
-        intensity: sfxIntensity,
-        volume: sfxVolume,
       });
       onAssetCreated(asset);
       trackUsageEvent('proceduralSfxCreated');
@@ -357,6 +381,50 @@ export default function AudioStudioPanel({
       notify(err instanceof Error ? err.message : 'Could not save procedural sound effect.');
     } finally {
       setSfxSaving(false);
+    }
+  };
+
+  const activeAmbTpl = AMBIENT_SOUNDSCAPE_TEMPLATES.find(a => a.id === ambKind) || AMBIENT_SOUNDSCAPE_TEMPLATES[0];
+
+  const handlePreviewAmbient = async () => {
+    try {
+      const { blob } = buildAmbientSoundscapeBlob({
+        kind: ambKind,
+        durationSec: 30,
+        intensity: ambIntensity,
+        volume: ambVolume,
+      });
+      if (sfxPreviewUrlRef.current) URL.revokeObjectURL(sfxPreviewUrlRef.current);
+      const url = URL.createObjectURL(blob);
+      sfxPreviewUrlRef.current = url;
+      if (!sfxPreviewAudioRef.current) sfxPreviewAudioRef.current = new Audio();
+      sfxPreviewAudioRef.current.src = url;
+      sfxPreviewAudioRef.current.loop = true;
+      await sfxPreviewAudioRef.current.play();
+      notify(`Previewing seamless loop "${activeAmbTpl.label}" (30s preview).`);
+    } catch {
+      notify('Click Preview again to allow browser audio playback.');
+    }
+  };
+
+  const handleSaveAmbient = async () => {
+    setAmbSaving(true);
+    try {
+      const asset = await saveAmbientSoundscapeAsset({
+        kind: ambKind,
+        title: ambTitle.trim() || `${activeAmbTpl.label} (${ambDuration}s Loop)`,
+        durationSec: ambDuration,
+        intensity: ambIntensity,
+        volume: ambVolume,
+      });
+      onAssetCreated(asset);
+      trackUsageEvent('proceduralSfxCreated');
+      setAmbTitle('');
+      notify(`Saved seamless ${ambDuration}s ambient soundscape "${asset.title}".`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not generate ambient soundscape.');
+    } finally {
+      setAmbSaving(false);
     }
   };
 
@@ -597,8 +665,23 @@ export default function AudioStudioPanel({
           </div>
         </div>
 
+        <div className="sfx-category-tabs" role="tablist" aria-label="Sound effect categories">
+          {sfxCategories.map(cat => (
+            <button
+              key={cat}
+              type="button"
+              role="tab"
+              aria-selected={sfxCategory === cat}
+              className={`sound-cat-tab ${sfxCategory === cat ? 'active' : ''}`}
+              onClick={() => setSfxCategory(cat)}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
         <div className="sound-sfx-template-grid">
-          {PROCEDURAL_SFX_TEMPLATES.map(tpl => (
+          {filteredSfxTemplates.map(tpl => (
             <button
               key={tpl.id}
               type="button"
@@ -626,41 +709,36 @@ export default function AudioStudioPanel({
           <div className="story-mix-sliders">
             <label>
               <span>Duration</span>
-              <input
-                type="range"
-                min={0.3}
-                max={6.0}
-                step={0.1}
-                value={sfxDuration}
-                onChange={e => setSfxDuration(Number(e.target.value))}
-              />
+              <input type="range" min={0.3} max={12.0} step={0.1} value={sfxDuration} onChange={e => setSfxDuration(Number(e.target.value))} />
               <small className="sound-time-num">{sfxDuration.toFixed(1)}s</small>
             </label>
-
             <label>
               <span>Harmonic intensity</span>
-              <input
-                type="range"
-                min={0.1}
-                max={1.0}
-                step={0.05}
-                value={sfxIntensity}
-                onChange={e => setSfxIntensity(Number(e.target.value))}
-              />
+              <input type="range" min={0.1} max={1.0} step={0.05} value={sfxIntensity} onChange={e => setSfxIntensity(Number(e.target.value))} />
               <small className="sound-time-num">{Math.round(sfxIntensity * 100)}%</small>
             </label>
-
             <label>
               <span>Output volume</span>
-              <input
-                type="range"
-                min={0.1}
-                max={1.0}
-                step={0.05}
-                value={sfxVolume}
-                onChange={e => setSfxVolume(Number(e.target.value))}
-              />
+              <input type="range" min={0.1} max={1.0} step={0.05} value={sfxVolume} onChange={e => setSfxVolume(Number(e.target.value))} />
               <small className="sound-time-num">{Math.round(sfxVolume * 100)}%</small>
+            </label>
+            <label>
+              <span>Variation</span>
+              <input type="range" min={0} max={1} step={0.05} value={sfxVariation} onChange={e => setSfxVariation(Number(e.target.value))} />
+              <small className="sound-time-num">{Math.round(sfxVariation * 100)}%</small>
+            </label>
+            <label>
+              <span>Pitch shift</span>
+              <input type="range" min={-12} max={12} step={1} value={sfxPitch} onChange={e => setSfxPitch(Number(e.target.value))} />
+              <small className="sound-time-num">{sfxPitch >= 0 ? `+${sfxPitch}` : sfxPitch} st</small>
+            </label>
+            <label>
+              <span>Fade-in / out</span>
+              <div className="sfx-fade-pair">
+                <input type="range" aria-label="Effect fade in" min={0} max={1.5} step={0.05} value={sfxFadeIn} onChange={e => setSfxFadeIn(Number(e.target.value))} />
+                <input type="range" aria-label="Effect fade out" min={0} max={2.5} step={0.05} value={sfxFadeOut} onChange={e => setSfxFadeOut(Number(e.target.value))} />
+              </div>
+              <small className="sound-time-num">{sfxFadeIn.toFixed(2)}s / {sfxFadeOut.toFixed(2)}s</small>
             </label>
           </div>
 
@@ -674,6 +752,72 @@ export default function AudioStudioPanel({
             <button type="button" className="btn btn-outline" onClick={handleDownloadProceduralSfx}>
               <Download size={14} /> Download WAV
             </button>
+          </div>
+        </div>
+
+        {/* Seamless Looping Ambient Soundscape Generator */}
+        <div className="ambient-loop-panel">
+          <div className="ambient-loop-head">
+            <span className="eyebrow-small">SEAMLESS LOOPING AMBIENT SOUNDSCAPES (30–120s)</span>
+            <h3>Generate Continuous Story Background Beds</h3>
+            <p className="sound-meta-line">Built with an equal-power circular crossfade so the loop wraps without clicks behind long stories.</p>
+          </div>
+          <div className="sound-sfx-template-grid">
+            {AMBIENT_SOUNDSCAPE_TEMPLATES.map(amb => (
+              <button
+                key={amb.id}
+                type="button"
+                className={`sound-sfx-template-btn ${ambKind === amb.id ? 'active' : ''}`}
+                onClick={() => {
+                  setAmbKind(amb.id);
+                  setAmbDuration(amb.defaultDurationSec);
+                  setAmbIntensity(amb.defaultIntensity);
+                }}
+              >
+                <strong>{amb.label}</strong>
+                <span>{amb.description}</span>
+              </button>
+            ))}
+          </div>
+          <div className="audio-studio-sfx-controls">
+            <label className="sfx-name-field">
+              Ambient soundscape title (optional)
+              <input
+                type="text"
+                maxLength={90}
+                value={ambTitle}
+                onChange={e => setAmbTitle(e.target.value)}
+                placeholder={`${activeAmbTpl.label} (${ambDuration}s Loop)`}
+              />
+            </label>
+            <div className="story-mix-sliders">
+              <label>
+                <span>Loop length</span>
+                <input type="range" min={30} max={120} step={5} value={ambDuration} onChange={e => setAmbDuration(Number(e.target.value))} />
+                <small className="sound-time-num">{ambDuration}s</small>
+              </label>
+              <label>
+                <span>Texture richness</span>
+                <input type="range" min={0.1} max={1.0} step={0.05} value={ambIntensity} onChange={e => setAmbIntensity(Number(e.target.value))} />
+                <small className="sound-time-num">{Math.round(ambIntensity * 100)}%</small>
+              </label>
+              <label>
+                <span>Output volume</span>
+                <input type="range" min={0.1} max={1.0} step={0.05} value={ambVolume} onChange={e => setAmbVolume(Number(e.target.value))} />
+                <small className="sound-time-num">{Math.round(ambVolume * 100)}%</small>
+              </label>
+            </div>
+            <div className="audio-studio-actions">
+              <button type="button" className="btn btn-dark" onClick={() => void handlePreviewAmbient()}>
+                <Play size={14} /> Preview Loop
+              </button>
+              <button type="button" className="btn btn-outline" onClick={() => { if (sfxPreviewAudioRef.current) { sfxPreviewAudioRef.current.pause(); sfxPreviewAudioRef.current.loop = false; } }}>
+                <Square size={14} /> Stop Preview
+              </button>
+              <button type="button" className="btn btn-outline" disabled={ambSaving} onClick={() => void handleSaveAmbient()}>
+                <Save size={14} /> {ambSaving ? 'Rendering Loop…' : 'Save Ambient Loop to My Audio'}
+              </button>
+            </div>
           </div>
         </div>
 
