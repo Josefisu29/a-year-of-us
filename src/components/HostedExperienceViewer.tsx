@@ -7,6 +7,7 @@ import {
   fetchHostedExperience, fetchHostedMediaBlobUrl, unlockHostedExperience,
   type HostedViewerResponse
 } from '../lib/hostedLinksClient';
+import { subscribeHostedRealtime } from '../lib/countdowns/countdownRealtime';
 import QrCodeModal from './QrCodeModal';
 
 type Props = {
@@ -58,6 +59,40 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
   const [showQr, setShowQr] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
+
+  const refreshHosted = useCallback(
+    async (opts?: { showSpinner?: boolean; tokenOverride?: string }) => {
+      if (opts?.showSpinner) setLoading(true);
+      const tokenToUse = opts?.tokenOverride !== undefined ? opts.tokenOverride : accessTokenRef.current;
+      try {
+        const data = await fetchHostedExperience(shareId, tokenToUse || undefined);
+        // Clear any stale or revoked tab-scoped token if the server asks for password again
+        if (data.requiresPassword && tokenToUse) {
+          writeSessionToken(shareId, '');
+          accessTokenRef.current = '';
+          setAccessToken('');
+        }
+        if (
+          data.requiresPassword ||
+          data.status === 'revoked' ||
+          data.status === 'deleted' ||
+          data.status === 'expired'
+        ) {
+          setIsPlaying(false);
+          setMediaUrls({});
+        }
+        setResponse(data);
+      } catch {
+        setResponse({ requiresPassword: false, status: 'deleted', error: 'Could not reach the hosted link service.' });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [shareId]
+  );
+
   useEffect(() => {
     setAccessToken(readSessionToken(shareId));
     setSceneIndex(0);
@@ -70,10 +105,19 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
     fetchHostedExperience(shareId, accessToken || undefined)
       .then(data => {
         if (!active) return;
-        // Clear any stale or revoked tab-scoped token if the server asks for password again
         if (data.requiresPassword && accessToken) {
           writeSessionToken(shareId, '');
+          accessTokenRef.current = '';
           setAccessToken('');
+        }
+        if (
+          data.requiresPassword ||
+          data.status === 'revoked' ||
+          data.status === 'deleted' ||
+          data.status === 'expired'
+        ) {
+          setIsPlaying(false);
+          setMediaUrls({});
         }
         setResponse(data);
         setLoading(false);
@@ -86,9 +130,56 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
     return () => { active = false; };
   }, [shareId, accessToken]);
 
+  // Real-time hosted link status, media upload, republish, revocation & password rotation sync
+  useEffect(() => {
+    return subscribeHostedRealtime(
+      [shareId],
+      msg => {
+        if (msg.type !== 'hosted:updated' || msg.shareId !== shareId || !msg.hosted) return;
+        const { action, status } = msg.hosted;
+        if (action === 'password_updated') {
+          writeSessionToken(shareId, '');
+          accessTokenRef.current = '';
+          setAccessToken('');
+          setIsPlaying(false);
+          setMediaUrls({});
+          setUnlockError('');
+          void refreshHosted({ showSpinner: false, tokenOverride: '' });
+          return;
+        }
+        if (
+          action === 'revoked' ||
+          action === 'deleted' ||
+          status === 'revoked' ||
+          status === 'deleted' ||
+          status === 'expired'
+        ) {
+          setIsPlaying(false);
+          setMediaUrls({});
+          void refreshHosted({ showSpinner: false });
+          return;
+        }
+        if (action === 'media_uploaded' || action === 'republished' || action === 'published') {
+          void refreshHosted({ showSpinner: false });
+        }
+      },
+      () => {
+        void refreshHosted({ showSpinner: false });
+      }
+    );
+  }, [shareId, refreshHosted]);
+
   // Fetch authenticated hosted media blobs when unlocked
   useEffect(() => {
-    if (!response?.media?.length || response.requiresPassword) return;
+    if (
+      !response?.media?.length ||
+      response.requiresPassword ||
+      response.status === 'revoked' ||
+      response.status === 'deleted' ||
+      response.status === 'expired'
+    ) {
+      return;
+    }
     let active = true;
     const createdUrls: string[] = [];
 

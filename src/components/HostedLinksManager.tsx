@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check, Copy, ExternalLink, KeyRound, LockKeyhole, QrCode, RefreshCw, RotateCcw, ShieldOff, Trash2
 } from 'lucide-react';
-import type { HostedLinkEntry } from '../data/seed';
+import type { HostedLinkEntry, HostedLinkStatus } from '../data/seed';
 import {
   buildHostedLinkUrl, deleteHostedLinkApi, refreshHostedStatuses, republishHostedLinkApi,
   revokeHostedLinkApi, updateHostedLinkPasswordApi
 } from '../lib/hostedLinksClient';
+import { subscribeHostedRealtime } from '../lib/countdowns/countdownRealtime';
 import QrCodeModal from './QrCodeModal';
 
 type Props = {
@@ -23,6 +24,76 @@ export default function HostedLinksManager({ links, onLinksChange, notify }: Pro
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [qrTarget, setQrTarget] = useState<HostedLinkEntry | null>(null);
   const [copiedId, setCopiedId] = useState('');
+  const linksRef = useRef(links);
+  const onLinksChangeRef = useRef(onLinksChange);
+  linksRef.current = links;
+  onLinksChangeRef.current = onLinksChange;
+
+  const shareIdsKey = links.map(l => l.shareId).sort().join(',');
+
+  useEffect(() => {
+    const shareIds = shareIdsKey ? shareIdsKey.split(',').filter(Boolean) : [];
+    if (shareIds.length === 0) return;
+
+    const silentResync = async () => {
+      try {
+        const map = await refreshHostedStatuses(linksRef.current.map(l => l.shareId));
+        onLinksChangeRef.current(
+          linksRef.current.map(item => {
+            const remote = map[item.shareId];
+            if (!remote) return item;
+            return {
+              ...item,
+              status: remote.status,
+              version: remote.version ?? item.version,
+              passwordProtected: remote.passwordProtected ?? item.passwordProtected,
+              expiresAt: remote.expiresAt ?? item.expiresAt,
+              revokedAt: remote.revokedAt ?? (remote.status === 'active' || remote.status === 'password-protected' ? undefined : item.revokedAt),
+              updatedAt: remote.updatedAt ?? item.updatedAt,
+            };
+          })
+        );
+      } catch {
+        // Ignore transient offline errors during background resync
+      }
+    };
+
+    return subscribeHostedRealtime(
+      shareIds,
+      msg => {
+        if (msg.type !== 'hosted:updated' || !msg.shareId || !msg.hosted) return;
+        const update = msg.hosted;
+        const current = linksRef.current;
+        if (!current.some(l => l.shareId === update.shareId)) return;
+
+        if (update.deleted || update.action === 'deleted') {
+          onLinksChangeRef.current(current.filter(l => l.shareId !== update.shareId));
+          return;
+        }
+        onLinksChangeRef.current(
+          current.map(item => {
+            if (item.shareId !== update.shareId) return item;
+            const nextStatus = (update.status || item.status) as HostedLinkStatus;
+            return {
+              ...item,
+              status: nextStatus,
+              version: update.version ?? item.version,
+              passwordProtected: update.passwordProtected ?? item.passwordProtected,
+              expiresAt: update.expiresAt ?? item.expiresAt,
+              revokedAt:
+                update.action === 'republished'
+                  ? undefined
+                  : (update.revokedAt ?? item.revokedAt),
+              updatedAt: update.updatedAt ?? item.updatedAt,
+            };
+          })
+        );
+      },
+      () => {
+        void silentResync();
+      }
+    );
+  }, [shareIdsKey]);
 
   const syncStatuses = async () => {
     if (!links.length) return;

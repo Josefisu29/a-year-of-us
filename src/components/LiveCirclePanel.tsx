@@ -185,7 +185,7 @@ export default function LiveCirclePanel({
   };
 
   const copyInviteLink = async (circleId: string) => {
-    const link = `${window.location.origin}${window.location.pathname}#live-circle=${circleId}`;
+    const link = `${window.location.origin}/#live-circle=${circleId}`;
     try {
       await navigator.clipboard.writeText(link);
       notify('Live Circle invite link copied to clipboard.');

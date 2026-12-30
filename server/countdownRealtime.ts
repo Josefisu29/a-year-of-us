@@ -6,7 +6,7 @@ import type { PublishedAnimationConfig } from '../src/celebration-animations/cor
 import type { CountdownEvent, CountdownWish } from '../src/types/countdown.ts';
 import { type CountdownStore, isValidSafeCountdownId } from './countdownStore.ts';
 
-export type CountdownRealtimeScope = 'catalog' | 'event' | 'mine' | 'animations' | 'admin';
+export type CountdownRealtimeScope = 'catalog' | 'event' | 'mine' | 'animations' | 'admin' | 'hosted';
 
 export interface SocketClientSession {
   socketId: string;
@@ -21,8 +21,24 @@ export interface SocketClientSession {
   subscribedAdmin: boolean;
   subscribedMineId: string | null;
   subscribedEvents: Map<string, string | undefined>; // canonicalEventId -> optional selected groupId
+  subscribedHostedIds: Set<string>;
   alive: boolean;
 }
+
+export interface HostedRealtimeUpdate {
+  shareId: string;
+  status: string;
+  version?: number;
+  passwordProtected?: boolean;
+  expiresAt?: string;
+  revokedAt?: string;
+  updatedAt?: string;
+  mediaCount?: number;
+  deleted?: boolean;
+  action: 'published' | 'media_uploaded' | 'revoked' | 'republished' | 'password_updated' | 'deleted';
+}
+
+const SAFE_HOSTED_SHARE_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
 export interface RealtimeOutboundMessage {
   type: string;
@@ -126,6 +142,7 @@ export class CountdownRealtimeHub {
       subscribedAdmin: false,
       subscribedMineId: null,
       subscribedEvents: new Map(),
+      subscribedHostedIds: new Set(),
       alive: true,
     };
   }
@@ -172,6 +189,7 @@ export class CountdownRealtimeHub {
       this.releaseEventPresence(eventId, session.viewerId);
     }
     session.subscribedEvents.clear();
+    session.subscribedHostedIds.clear();
   }
 
   private acquireEventPresence(eventId: string, viewerId: string): number {
@@ -308,6 +326,13 @@ export class CountdownRealtimeHub {
           session.subscribedEvents.delete(canonicalId);
           this.releaseEventPresence(canonicalId, session.viewerId);
         }
+      } else if (scope === 'hosted') {
+        const rawShareId = typeof msg.shareId === 'string' ? msg.shareId.trim() : '';
+        if (rawShareId) {
+          session.subscribedHostedIds.delete(rawShareId);
+        } else {
+          session.subscribedHostedIds.clear();
+        }
       }
       return;
     }
@@ -402,6 +427,34 @@ export class CountdownRealtimeHub {
           scope: 'event',
           eventId: target.id,
           liveViewers,
+        });
+        return;
+      }
+      if (scope === 'hosted') {
+        const shareId = typeof msg.shareId === 'string' ? msg.shareId.trim() : '';
+        if (!SAFE_HOSTED_SHARE_ID_RE.test(shareId)) {
+          this.send(ws, {
+            type: 'error',
+            scope: 'hosted',
+            code: 'INVALID_SHARE_ID',
+            message: 'A valid hosted shareId is required.',
+          });
+          return;
+        }
+        if (session.subscribedHostedIds.size >= 150 && !session.subscribedHostedIds.has(shareId)) {
+          this.send(ws, {
+            type: 'error',
+            scope: 'hosted',
+            code: 'SUBSCRIPTION_LIMIT',
+            message: 'Too many hosted link subscriptions on this connection.',
+          });
+          return;
+        }
+        session.subscribedHostedIds.add(shareId);
+        this.send(ws, {
+          type: 'subscribed',
+          scope: 'hosted',
+          shareId,
         });
       }
     }
@@ -847,6 +900,40 @@ export class CountdownRealtimeHub {
       if (ws.readyState !== WebSocket.OPEN) continue;
       if (session.participantId === participantId || session.subscribedMineId === participantId) {
         this.send(ws, { ...payload, serverNowMs });
+        delivered += 1;
+      }
+    }
+    return delivered;
+  }
+
+  broadcastHostedUpdated(shareId: string, hosted: HostedRealtimeUpdate): number {
+    if (!SAFE_HOSTED_SHARE_ID_RE.test(shareId)) return 0;
+    const serverNowMs = Date.now();
+    // Explicitly project only non-secret public metadata fields
+    const safeUpdate: HostedRealtimeUpdate = {
+      shareId,
+      status: hosted.status,
+      action: hosted.action,
+      ...(typeof hosted.version === 'number' ? { version: hosted.version } : {}),
+      ...(typeof hosted.passwordProtected === 'boolean'
+        ? { passwordProtected: hosted.passwordProtected }
+        : {}),
+      ...(typeof hosted.expiresAt === 'string' ? { expiresAt: hosted.expiresAt } : {}),
+      ...(typeof hosted.revokedAt === 'string' ? { revokedAt: hosted.revokedAt } : {}),
+      ...(typeof hosted.updatedAt === 'string' ? { updatedAt: hosted.updatedAt } : {}),
+      ...(typeof hosted.mediaCount === 'number' ? { mediaCount: hosted.mediaCount } : {}),
+      ...(hosted.deleted ? { deleted: true } : {}),
+    };
+    let delivered = 0;
+    for (const [ws, session] of this.sessions.entries()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (session.subscribedHostedIds.has(shareId)) {
+        this.send(ws, {
+          type: 'hosted:updated',
+          shareId,
+          hosted: safeUpdate,
+          serverNowMs,
+        });
         delivered += 1;
       }
     }

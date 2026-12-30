@@ -5,7 +5,7 @@ export async function showLocalNotification(title: string, body: string, tag: st
     tag,
     icon: new URL('icon-192.png', document.baseURI).toString(),
     badge: new URL('icon-192.png', document.baseURI).toString(),
-    data: { url: window.location.origin + window.location.pathname },
+    data: { url: `${window.location.origin}/` },
   };
 
   try {

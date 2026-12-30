@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { CalendarDays, CheckCircle2, Clock3, LogIn, MapPin, Sprout } from 'lucide-react';
 import {
-  getHostedCelebration,
   getMyHostedRsvp,
   submitHostedRsvp,
+  subscribeHostedCelebration,
   type HostedCelebrationRecord,
 } from '../lib/cloudSync';
 import { signInWithGoogle } from '../lib/firebase';
@@ -26,40 +26,49 @@ export default function HostedRsvpLanding({ celebrationId, user, onExit }: Props
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    let active = true;
     setLoading(true);
     setError('');
-    getHostedCelebration(celebrationId)
-      .then(data => {
-        if (!active) return;
-        if (!data) setError('This celebration invitation could not be found.');
-        setCelebration(data);
-      })
-      .catch(() => {
-        if (active) setError('Could not load this celebration invitation.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
+    const unsub = subscribeHostedCelebration(
+      celebrationId,
+      data => {
+        if (!data) {
+          setError('This celebration invitation could not be found.');
+          setCelebration(null);
+        } else {
+          setError('');
+          setCelebration(data);
+        }
+        setLoading(false);
+      },
+      () => {
+        setError('Could not load this celebration invitation.');
+        setLoading(false);
+      }
+    );
+    return () => unsub();
   }, [celebrationId]);
 
+  const userUid = user?.uid;
+  const userDisplayName = user?.displayName;
+  const celebrationDocId = celebration?.id;
+
   useEffect(() => {
-    if (!user || !celebration) return;
-    setGuestName(prev => prev || user.displayName || '');
-    getMyHostedRsvp(celebration.id, user.uid)
+    if (!userUid || !celebrationDocId) return;
+    let active = true;
+    setGuestName(prev => prev || userDisplayName || '');
+    getMyHostedRsvp(celebrationDocId, userUid)
       .then(existing => {
-        if (existing) {
-          setGuestName(existing.guestName);
-          setStatus(existing.status);
-          setNote(existing.note);
-          setSaved(true);
-        }
+        if (!active || !existing) return;
+        setGuestName(existing.guestName);
+        setStatus(existing.status);
+        setNote(existing.note);
+        setSaved(true);
       })
       .catch(() => {
         // First time responding
       });
-  }, [user, celebration]);
+    return () => { active = false; };
+  }, [userUid, userDisplayName, celebrationDocId]);
 
   const handleSubmit = async () => {
     if (!user || !celebration) return;

@@ -1386,7 +1386,7 @@ export function SharedWrappedPage({ wrapped }: { wrapped: PublicWrappedPayload }
       <div className="hosted-footer-btns">
         <button onClick={() => void copyLink()}>{copied ? <Check size={14} /> : <Link2 size={14} />} {copied ? 'Link copied' : 'Copy this keepsake link'}</button>
         <button onClick={() => setShowQr(true)}><QrCode size={14} /> QR Code</button>
-        <a href={window.location.pathname}>Create your own Wrapped <ArrowRight size={13} /></a>
+        <a href="/">Create your own Wrapped <ArrowRight size={13} /></a>
       </div>
     </footer>
     <p className="shared-wrapped-disclaimer">This shared link contains the written story only. Photos and videos are not embedded in the link.</p>

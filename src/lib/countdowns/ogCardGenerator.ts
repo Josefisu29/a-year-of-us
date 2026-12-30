@@ -47,7 +47,8 @@ export function buildCountdownShareUrl(
   pathname = '/'
 ): string {
   const safeOrigin = String(origin || 'https://ayearofus.app').replace(/\/+$/, '');
-  const safePath = pathname && pathname.startsWith('/') ? pathname : `/${pathname || ''}`;
+  const rawPath = pathname && pathname.startsWith('/') ? pathname : `/${pathname || ''}`;
+  const safePath = rawPath.startsWith('/e/') ? '/' : rawPath;
   return `${safeOrigin}${safePath}#countdown=${encodeURIComponent(eventId)}`;
 }
 

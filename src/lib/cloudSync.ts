@@ -487,31 +487,56 @@ export async function publishHostedCelebration(uid: string, celebration: Celebra
   }
 }
 
+function mapHostedCelebration(id: string, d: Record<string, unknown>): HostedCelebrationRecord {
+  return {
+    id,
+    ownerId: String(d.ownerId || ''),
+    host: String(d.host || ''),
+    title: String(d.title || ''),
+    type: String(d.type || 'Celebration'),
+    date: String(d.date || ''),
+    endDate: typeof d.endDate === 'string' ? d.endDate : undefined,
+    time: typeof d.time === 'string' ? d.time : undefined,
+    location: typeof d.location === 'string' ? d.location : undefined,
+    description: String(d.description || ''),
+    theme: String(d.theme || 'evergreen'),
+    status: d.status === 'completed' ? 'completed' : d.status === 'ready' ? 'ready' : 'planning',
+    createdAt: timestampToIso(d.createdAt),
+    updatedAt: timestampToIso(d.updatedAt),
+  };
+}
+
 export async function getHostedCelebration(celebrationId: string): Promise<HostedCelebrationRecord | null> {
   const path = `hostedCelebrations/${celebrationId}`;
   try {
     const snap = await getDoc(doc(db, 'hostedCelebrations', celebrationId));
     if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      id: snap.id,
-      ownerId: String(d.ownerId || ''),
-      host: String(d.host || ''),
-      title: String(d.title || ''),
-      type: String(d.type || 'Celebration'),
-      date: String(d.date || ''),
-      endDate: typeof d.endDate === 'string' ? d.endDate : undefined,
-      time: typeof d.time === 'string' ? d.time : undefined,
-      location: typeof d.location === 'string' ? d.location : undefined,
-      description: String(d.description || ''),
-      theme: String(d.theme || 'evergreen'),
-      status: d.status === 'completed' ? 'completed' : d.status === 'ready' ? 'ready' : 'planning',
-      createdAt: timestampToIso(d.createdAt),
-      updatedAt: timestampToIso(d.updatedAt),
-    };
+    return mapHostedCelebration(snap.id, snap.data() as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+export function subscribeHostedCelebration(
+  celebrationId: string,
+  onUpdate: (record: HostedCelebrationRecord | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = `hostedCelebrations/${celebrationId}`;
+  return onSnapshot(
+    doc(db, 'hostedCelebrations', celebrationId),
+    snap => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(mapHostedCelebration(snap.id, snap.data() as Record<string, unknown>));
+    },
+    error => {
+      if (onError) onError(error);
+      else handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
 }
 
 export async function getMyHostedRsvp(celebrationId: string, uid: string): Promise<HostedRsvpRecord | null> {

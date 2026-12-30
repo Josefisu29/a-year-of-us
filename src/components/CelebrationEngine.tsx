@@ -273,7 +273,7 @@ export default function CelebrationEngine({
     try {
       const hostedId = await publishHostedCelebration(user.uid, active);
       updateActive({ hostedId });
-      const link = `${window.location.origin}${window.location.pathname}#rsvp=${hostedId}`;
+      const link = `${window.location.origin}/#rsvp=${hostedId}`;
       try {
         await navigator.clipboard.writeText(link);
         notify('Hosted RSVP invitation published and link copied to clipboard!');
@@ -289,7 +289,7 @@ export default function CelebrationEngine({
 
   const copyLiveRsvpLink = async () => {
     if (!active?.hostedId) return;
-    const link = `${window.location.origin}${window.location.pathname}#rsvp=${active.hostedId}`;
+    const link = `${window.location.origin}/#rsvp=${active.hostedId}`;
     try {
       await navigator.clipboard.writeText(link);
       notify('Live RSVP link copied to clipboard.');

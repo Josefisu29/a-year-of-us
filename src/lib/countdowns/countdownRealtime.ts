@@ -31,11 +31,25 @@ export interface CountdownRealtimeEventMessage {
     | 'celebration:arrived'
     | 'celebration:updated'
     | 'notification:received'
-    | 'participant:updated';
+    | 'participant:updated'
+    | 'hosted:updated';
   serverNowMs?: number;
   clientSentMs?: number;
   scope?: string;
   eventId?: string;
+  shareId?: string;
+  hosted?: {
+    shareId: string;
+    status: string;
+    version?: number;
+    passwordProtected?: boolean;
+    expiresAt?: string;
+    revokedAt?: string;
+    updatedAt?: string;
+    mediaCount?: number;
+    deleted?: boolean;
+    action: 'published' | 'media_uploaded' | 'revoked' | 'republished' | 'password_updated' | 'deleted';
+  };
   wishId?: string;
   liveViewers?: number;
   event?: CountdownEvent;
@@ -113,8 +127,9 @@ let broadcastChannel: BroadcastChannel | null = null;
 let hasCompletedInitialConnect = false;
 
 interface SubscriptionEntry {
-  scope: 'catalog' | 'event' | 'mine' | 'animations' | 'admin';
+  scope: 'catalog' | 'event' | 'mine' | 'animations' | 'admin' | 'hosted';
   eventId?: string;
+  shareId?: string;
   inviteToken?: string;
   passcodeToken?: string;
   groupId?: string;
@@ -199,6 +214,7 @@ function sendSubscribeForEntry(entry: SubscriptionEntry): void {
     type: 'subscribe',
     scope: entry.scope,
     eventId: entry.eventId,
+    shareId: entry.shareId,
     inviteToken: entry.inviteToken,
     passcodeToken: entry.passcodeToken,
     groupId: entry.groupId,
@@ -208,6 +224,15 @@ function sendSubscribeForEntry(entry: SubscriptionEntry): void {
 function hasOtherSubForEvent(eventId: string, excluding?: SubscriptionEntry): boolean {
   for (const entry of activeSubs) {
     if (entry !== excluding && entry.scope === 'event' && entry.eventId === eventId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasOtherSubForHosted(shareId: string, excluding?: SubscriptionEntry): boolean {
+  for (const entry of activeSubs) {
+    if (entry !== excluding && entry.scope === 'hosted' && entry.shareId === shareId) {
       return true;
     }
   }
@@ -296,7 +321,7 @@ async function ensureConnected(): Promise<void> {
 
       const sentScopes = new Set<string>();
       for (const entry of activeSubs) {
-        const key = `${entry.scope}:${entry.eventId || ''}`;
+        const key = `${entry.scope}:${entry.eventId || entry.shareId || ''}`;
         if (!sentScopes.has(key)) {
           sentScopes.add(key);
           sendSubscribeForEntry(entry);
@@ -421,6 +446,10 @@ function addSubscription(entry: SubscriptionEntry): () => void {
         if (!hasOtherSubForEvent(entry.eventId, entry)) {
           sendFrame({ type: 'unsubscribe', scope: 'event', eventId: entry.eventId });
         }
+      } else if (entry.scope === 'hosted' && entry.shareId) {
+        if (!hasOtherSubForHosted(entry.shareId, entry)) {
+          sendFrame({ type: 'unsubscribe', scope: 'hosted', shareId: entry.shareId });
+        }
       } else if (!hasOtherSubForScope(entry.scope, entry)) {
         sendFrame({ type: 'unsubscribe', scope: entry.scope });
       }
@@ -502,4 +531,26 @@ export function subscribeAdminRealtime(
   onResync?: () => void
 ): () => void {
   return addSubscription({ scope: 'admin', onMessage, onResync });
+}
+
+export function subscribeHostedRealtime(
+  shareIds: string[],
+  onMessage: (msg: CountdownRealtimeEventMessage) => void,
+  onResync?: () => void
+): () => void {
+  const uniqueIds = Array.from(
+    new Set(shareIds.map(id => String(id || '').trim()).filter(id => /^[a-zA-Z0-9_-]{4,128}$/.test(id)))
+  );
+  if (uniqueIds.length === 0) return () => {};
+  const unsubs = uniqueIds.map(shareId =>
+    addSubscription({
+      scope: 'hosted',
+      shareId,
+      onMessage,
+      onResync,
+    })
+  );
+  return () => {
+    unsubs.forEach(fn => fn());
+  };
 }

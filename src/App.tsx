@@ -577,7 +577,7 @@ function PublicSharePage({ share }: { share: PublicExperiencePayload }) {
       <p className="public-share-note">A personal keepsake shared through A Year of Us. This page contains only what is in the link; it does not expose the sender’s private workspace.</p>
       <div className="public-share-actions">
         <button className="btn btn-dark" onClick={copyCurrentLink}><Copy size={15} />{copied ? 'Link copied' : 'Copy this link'}</button>
-        <a className="btn btn-outline" href={window.location.pathname}>Explore A Year of Us <ArrowRight size={15} /></a>
+        <a className="btn btn-outline" href="/">Explore A Year of Us <ArrowRight size={15} /></a>
       </div>
       <footer className="public-share-footer">A personal project in collaboration with <strong>The TechSpace</strong></footer>
     </main>
@@ -627,7 +627,7 @@ function InviteLanding({ invite }: { invite: CircleInvitePayload }) {
     setBusy(true);
     try {
       await saveWorkspace(next);
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      window.history.replaceState(null, '', '/');
       window.location.reload();
     } catch {
       setBusy(false);
@@ -654,7 +654,7 @@ function InviteLanding({ invite }: { invite: CircleInvitePayload }) {
         {signatureState === 'legacy' && <p className="signature-status">Older unsigned invitation. Confirm the sender directly before joining.</p>}
         {signatureState === 'invalid' && <p className="signature-status invalid">This invitation signature is invalid. Do not join from this link.</p>}
         <p className="invite-disclaimer"><LockKeyhole size={13} /> A valid signature detects changes and proves control of the included key; it does not verify a real-world identity.</p>
-        <a href={window.location.pathname} className="invite-back">Open my own A Year of Us workspace</a>
+        <a href="/" className="invite-back">Open my own A Year of Us workspace</a>
       </div>
     </main>
   );
@@ -688,6 +688,23 @@ function WorkspaceApp({
   const [adminCreateGeneralMode, setAdminCreateGeneralMode] = useState(false);
   const [explorePresetCategory, setExplorePresetCategory] = useState<string | undefined>(undefined);
   const [modal, setModal] = useState<Modal>(null);
+
+  // Sync browser Back/Forward, deep-link /e/:slug, #countdown=, and #live-circle= changes without reload
+  useEffect(() => {
+    if (initialCountdownId) {
+      setActiveCountdownId(initialCountdownId);
+      setActiveCountdownInvite(initialCountdownInviteToken);
+      setPage('countdown-stage');
+      return;
+    }
+    if (initialLiveCircleId) {
+      setPage('circles');
+      return;
+    }
+    setActiveCountdownId('');
+    setActiveCountdownInvite('');
+    setPage(prev => (prev === 'countdown-stage' ? 'home' : prev));
+  }, [initialCountdownId, initialCountdownInviteToken, initialLiveCircleId]);
   const [active, setActive] = useState<Experience | null>(null);
   const [sfxPickerExp, setSfxPickerExp] = useState<Experience | null>(null);
   const [playingExpSfxId, setPlayingExpSfxId] = useState('');
@@ -1395,13 +1412,15 @@ function WorkspaceApp({
     setMenuOpen(false);
     if (id !== 'countdown-stage' && (window.location.pathname.startsWith('/e/') || window.location.hash.startsWith('#countdown='))) {
       window.history.replaceState(null, '', '/');
+    } else if (id !== 'circles' && window.location.hash.startsWith('#live-circle=')) {
+      onClearLiveCircleHash();
     }
     if (id === 'sound-studio') {
       setOnboardingState(prev =>
         prev.exploredSoundStudio ? prev : saveOnboardingState({ ...prev, exploredSoundStudio: true })
       );
     }
-  }, []);
+  }, [onClearLiveCircleHash]);
 
   const openPassphrasePrompt = (config: PassphraseDialog) => {
     setPassInput('');

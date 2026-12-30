@@ -47,7 +47,7 @@ export type HostedViewerResponse = {
 };
 
 export function buildHostedLinkUrl(shareId: string): string {
-  return `${window.location.origin}${window.location.pathname}#hosted=${encodeURIComponent(shareId)}`;
+  return `${window.location.origin}/#hosted=${encodeURIComponent(shareId)}`;
 }
 
 export async function publishHostedExperience(params: {
@@ -155,6 +155,7 @@ export async function publishHostedExperience(params: {
 
 export async function fetchHostedExperience(shareId: string, accessToken?: string): Promise<HostedViewerResponse> {
   const res = await fetch(`/api/hosted/${encodeURIComponent(shareId)}`, {
+    cache: 'no-store',
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
   });
   const body = (await res.json().catch(() => ({}))) as HostedViewerResponse;
@@ -192,6 +193,7 @@ export async function unlockHostedExperience(shareId: string, password: string):
 
 export async function fetchHostedMediaBlobUrl(shareId: string, mediaId: string, accessToken?: string): Promise<string> {
   const res = await fetch(`/api/hosted/${encodeURIComponent(shareId)}/media/${encodeURIComponent(mediaId)}`, {
+    cache: 'no-store',
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
   });
   if (!res.ok) throw new Error(`Hosted media unavailable (${res.status})`);
@@ -258,7 +260,21 @@ export async function deleteHostedLinkApi(shareId: string, ownerToken: string): 
   }
 }
 
-export async function refreshHostedStatuses(shareIds: string[]): Promise<Record<string, { status: HostedLinkStatus; passwordProtected?: boolean; expiresAt?: string; revokedAt?: string }>> {
+export async function refreshHostedStatuses(
+  shareIds: string[]
+): Promise<
+  Record<
+    string,
+    {
+      status: HostedLinkStatus;
+      version?: number;
+      passwordProtected?: boolean;
+      expiresAt?: string;
+      revokedAt?: string;
+      updatedAt?: string;
+    }
+  >
+> {
   if (!shareIds.length) return {};
   const res = await fetch('/api/hosted/batch-status', {
     method: 'POST',
@@ -266,6 +282,18 @@ export async function refreshHostedStatuses(shareIds: string[]): Promise<Record<
     body: JSON.stringify({ shareIds }),
   });
   if (!res.ok) return {};
-  const body = (await res.json()) as { statuses: Record<string, { status: HostedLinkStatus; passwordProtected?: boolean; expiresAt?: string; revokedAt?: string }> };
+  const body = (await res.json()) as {
+    statuses: Record<
+      string,
+      {
+        status: HostedLinkStatus;
+        version?: number;
+        passwordProtected?: boolean;
+        expiresAt?: string;
+        revokedAt?: string;
+        updatedAt?: string;
+      }
+    >;
+  };
   return body.statuses || {};
 }

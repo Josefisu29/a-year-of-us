@@ -77,7 +77,7 @@ function decodeBase64Url(value: string): string {
 export function buildFragmentLink<T extends Record<string, unknown>>(key: 'share' | 'invite', payload: T): string {
   const token = encodeBase64Url(JSON.stringify(payload));
   if (token.length > MAX_TOKEN_LENGTH) throw new Error('This share is too large for a link. Remove lengthy text and try again.');
-  return `${window.location.origin}${window.location.pathname}#${key}=${token}`;
+  return `${window.location.origin}/#${key}=${token}`;
 }
 
 export function readFragmentPayload<T>(key: 'share' | 'invite'): T | null {

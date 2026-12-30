@@ -230,10 +230,22 @@ export function createApiApp(
         campaignRecipientId: body.campaignRecipientId,
         consentAccepted: Boolean(body.consentAccepted),
       });
+      const meta = store.toPublicMeta(record);
+      countdownRealtime.broadcastHostedUpdated(record.shareId, {
+        shareId: record.shareId,
+        status: meta.status,
+        version: meta.version,
+        passwordProtected: meta.passwordProtected,
+        expiresAt: meta.expiresAt,
+        revokedAt: meta.revokedAt,
+        updatedAt: meta.updatedAt,
+        mediaCount: record.media.length,
+        action: 'published',
+      });
       res.status(201).json({
         shareId: record.shareId,
         ownerToken,
-        meta: store.toPublicMeta(record),
+        meta,
       });
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Could not publish hosted link.' });
@@ -272,6 +284,21 @@ export function createApiApp(
           caption,
           buffer,
         });
+        const updatedRecord = await store.getHostedLink(shareId);
+        if (updatedRecord) {
+          const meta = store.toPublicMeta(updatedRecord);
+          countdownRealtime.broadcastHostedUpdated(shareId, {
+            shareId,
+            status: meta.status,
+            version: meta.version,
+            passwordProtected: meta.passwordProtected,
+            expiresAt: meta.expiresAt,
+            revokedAt: meta.revokedAt,
+            updatedAt: meta.updatedAt,
+            mediaCount: updatedRecord.media.length,
+            action: 'media_uploaded',
+          });
+        }
         res.status(201).json({ entry });
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Hosted media upload failed.';
@@ -281,6 +308,7 @@ export function createApiApp(
   );
 
   app.get('/api/hosted/:shareId', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     const shareId = String(req.params.shareId || '');
     const record = await store.getHostedLink(shareId);
     if (!record) {
@@ -292,7 +320,10 @@ export function createApiApp(
 
     if (effective === 'revoked' || effective === 'deleted') {
       res.status(410).json({
-        error: 'This shared experience has been revoked by its creator and is no longer accessible.',
+        error:
+          effective === 'deleted'
+            ? 'This shared experience has been permanently deleted by its creator.'
+            : 'This shared experience has been revoked by its creator and is no longer accessible.',
         status: effective,
         meta,
       });
@@ -366,7 +397,19 @@ export function createApiApp(
       const shareId = String(req.params.shareId || '');
       const ownerToken = String(req.headers['x-owner-token'] || req.body?.ownerToken || '').trim();
       const record = await store.revokeHostedLink(shareId, ownerToken);
-      res.json({ meta: store.toPublicMeta(record) });
+      const meta = store.toPublicMeta(record);
+      countdownRealtime.broadcastHostedUpdated(shareId, {
+        shareId,
+        status: meta.status,
+        version: meta.version,
+        passwordProtected: meta.passwordProtected,
+        expiresAt: meta.expiresAt,
+        revokedAt: meta.revokedAt,
+        updatedAt: meta.updatedAt,
+        mediaCount: record.media.length,
+        action: 'revoked',
+      });
+      res.json({ meta });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not revoke hosted link.';
       res.status(msg.includes('Unauthorized') ? 403 : 404).json({ error: msg });
@@ -378,7 +421,19 @@ export function createApiApp(
       const shareId = String(req.params.shareId || '');
       const ownerToken = String(req.headers['x-owner-token'] || req.body?.ownerToken || '').trim();
       const record = await store.republishHostedLink(shareId, ownerToken, req.body?.payload, req.body?.retentionDays);
-      res.json({ meta: store.toPublicMeta(record) });
+      const meta = store.toPublicMeta(record);
+      countdownRealtime.broadcastHostedUpdated(shareId, {
+        shareId,
+        status: meta.status,
+        version: meta.version,
+        passwordProtected: meta.passwordProtected,
+        expiresAt: meta.expiresAt,
+        revokedAt: meta.revokedAt,
+        updatedAt: meta.updatedAt,
+        mediaCount: record.media.length,
+        action: 'republished',
+      });
+      res.json({ meta });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not republish hosted link.';
       res.status(msg.includes('Unauthorized') ? 403 : 400).json({ error: msg });
@@ -391,7 +446,19 @@ export function createApiApp(
       const ownerToken = String(req.headers['x-owner-token'] || req.body?.ownerToken || '').trim();
       const newPassword = req.body?.password === null ? null : String(req.body?.password || '');
       const record = await store.updateHostedLinkPassword(shareId, ownerToken, newPassword);
-      res.json({ meta: store.toPublicMeta(record) });
+      const meta = store.toPublicMeta(record);
+      countdownRealtime.broadcastHostedUpdated(shareId, {
+        shareId,
+        status: meta.status,
+        version: meta.version,
+        passwordProtected: meta.passwordProtected,
+        expiresAt: meta.expiresAt,
+        revokedAt: meta.revokedAt,
+        updatedAt: meta.updatedAt,
+        mediaCount: record.media.length,
+        action: 'password_updated',
+      });
+      res.json({ meta });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not update password.';
       res.status(msg.includes('Unauthorized') ? 403 : 400).json({ error: msg });
@@ -403,6 +470,13 @@ export function createApiApp(
       const shareId = String(req.params.shareId || '');
       const ownerToken = String(req.headers['x-owner-token'] || '').trim();
       await store.deleteHostedLink(shareId, ownerToken);
+      countdownRealtime.broadcastHostedUpdated(shareId, {
+        shareId,
+        status: 'deleted',
+        deleted: true,
+        updatedAt: new Date().toISOString(),
+        action: 'deleted',
+      });
       res.json({ deleted: true, shareId });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not delete hosted link.';

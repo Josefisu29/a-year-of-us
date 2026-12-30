@@ -17,7 +17,6 @@ import {
 import type { CountdownEvent, CountdownSnapshot } from '../../types/countdown';
 import { trackCountdownAnalytics } from '../../lib/countdowns/countdownClient';
 import {
-  buildCountdownShareUrl,
   buildOpenGraphMetaData,
   copyOpenGraphCardPng,
   downloadOpenGraphCardPng,
@@ -78,11 +77,8 @@ export default function QuickShareOgDropdown({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [previewOpen]);
 
-  const shareUrl = buildCountdownShareUrl(
-    event.id,
-    typeof window !== 'undefined' ? window.location.origin : 'https://ayearofus.app',
-    typeof window !== 'undefined' ? window.location.pathname : '/'
-  );
+  const origin = (typeof window !== 'undefined' ? window.location.origin : 'https://ayearofus.app').replace(/\/+$/, '');
+  const shareUrl = `${origin}/e/${encodeURIComponent(event.slug || event.id)}`;
   const ogMeta = buildOpenGraphMetaData(event, snapshot, shareUrl);
   const filename = slugifyOgFilename(event.privacy === 'public' ? event.title : 'private-invitation', event.id);
 
