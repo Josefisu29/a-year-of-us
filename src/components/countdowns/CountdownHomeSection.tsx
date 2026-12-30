@@ -28,11 +28,21 @@ import {
   fetchCountdowns,
   fetchMyCountdowns,
   getAuthoritativeNowMs,
+  getOrCreateParticipantId,
   joinCountdown,
   loadSavedEventIds,
+  subscribeAuthoritativeTick,
   syncServerClock,
   toggleSavedEventId,
 } from '../../lib/countdowns/countdownClient';
+import { getBackendMountedHint } from '../../lib/countdowns/countdownClock';
+import {
+  subscribeCatalogRealtime,
+  subscribeLocalSync,
+  subscribeMineRealtime,
+  type CountdownRealtimeEventMessage,
+} from '../../lib/countdowns/countdownRealtime';
+import { subscribeFirestorePublicCountdowns } from '../../lib/countdowns/serverlessCountdownSource';
 
 interface CountdownHomeSectionProps {
   firebaseUid?: string | null;
@@ -50,6 +60,34 @@ function pad2(n: number): string {
 
 function categoryLabel(id: string): string {
   return COUNTDOWN_CATEGORIES.find(c => c.id === id)?.label || id;
+}
+
+function upsertPublicEvent(list: CountdownEvent[], incoming: CountdownEvent): CountdownEvent[] {
+  const isVisiblePublic = incoming.privacy === 'public' && incoming.lifecycleStatus === 'published';
+  if (!isVisiblePublic) {
+    return list.filter(ev => ev.id !== incoming.id);
+  }
+  const idx = list.findIndex(ev => ev.id === incoming.id);
+  if (idx >= 0) {
+    const next = list.slice();
+    next[idx] = incoming;
+    return next;
+  }
+  return [incoming, ...list];
+}
+
+function patchEventMetrics(
+  list: CountdownEvent[],
+  eventId: string,
+  updater: (ev: CountdownEvent) => CountdownEvent
+): CountdownEvent[] {
+  let changed = false;
+  const next = list.map(ev => {
+    if (ev.id !== eventId) return ev;
+    changed = true;
+    return updater(ev);
+  });
+  return changed ? next : list;
 }
 
 export default function CountdownHomeSection({
@@ -72,59 +110,180 @@ export default function CountdownHomeSection({
   const [heroAtmosphereOn, setHeroAtmosphereOn] = useState<boolean>(() => !prefersReducedMotionDefault());
   const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
   const toggleCardAtmosphere = (eventId: string) => {
     setCardAtmosphereMap(prev => ({ ...prev, [eventId]: !prev[eventId] }));
   };
 
-  const loadHomeData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await syncServerClock();
-      const [catalog, mine] = await Promise.all([
-        fetchCountdowns({ sort: 'featured', pageSize: 24 }, firebaseUid),
-        fetchMyCountdowns(firebaseUid).catch(() => ({ created: [], joined: [] })),
-      ]);
-      setEvents(Array.isArray(catalog.events) ? catalog.events : []);
-      setJoinedIds(
-        Array.from(
-          new Set([
-            ...(Array.isArray(catalog.joinedIds) ? catalog.joinedIds : []),
-            ...(Array.isArray(mine.joined) ? mine.joined.map(e => e.id) : []),
-          ])
-        )
-      );
-      setPersonalEvents(Array.isArray(mine.created) ? mine.created : []);
-      setNowMs(getAuthoritativeNowMs());
-    } catch (err) {
-      setEvents([]);
-      setPersonalEvents([]);
-      setError(err instanceof Error ? err.message : 'Could not load celebrations right now.');
-    } finally {
-      setLoading(false);
-    }
-  }, [firebaseUid]);
+  const loadHomeData = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        await syncServerClock();
+        const [catalog, mine] = await Promise.all([
+          fetchCountdowns({ sort: 'featured', pageSize: 24 }, firebaseUid),
+          fetchMyCountdowns(firebaseUid).catch(() => ({ created: [], joined: [] })),
+        ]);
+        setEvents(Array.isArray(catalog.events) ? catalog.events : []);
+        setJoinedIds(
+          Array.from(
+            new Set([
+              ...(Array.isArray(catalog.joinedIds) ? catalog.joinedIds : []),
+              ...(Array.isArray(mine.joined) ? mine.joined.map(e => e.id) : []),
+            ])
+          )
+        );
+        setPersonalEvents(Array.isArray(mine.created) ? mine.created : []);
+        setNowMs(getAuthoritativeNowMs());
+      } catch (err) {
+        if (!silent) {
+          setEvents([]);
+          setPersonalEvents([]);
+          setError(err instanceof Error ? err.message : 'Could not load celebrations right now.');
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [firebaseUid]
+  );
 
   useEffect(() => {
-    void loadHomeData();
+    void loadHomeData(false);
   }, [loadHomeData]);
 
+  // Shared phase-aligned authoritative UTC ticker + visibility clock resync
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(getAuthoritativeNowMs());
-    }, 1000);
+    const unsubTick = subscribeAuthoritativeTick(setNowMs);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void syncServerClock().then(() => setNowMs(getAuthoritativeNowMs()));
+        void syncServerClock(true).then(() => setNowMs(getAuthoritativeNowMs()));
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(timer);
+      unsubTick();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
+
+  // Real-time catalog, personal, and cross-tab sync
+  useEffect(() => {
+    const applyRealtimeMessage = (msg: CountdownRealtimeEventMessage) => {
+      if ((msg.type === 'catalog:upsert' || msg.type === 'event:updated') && msg.event) {
+        const incoming = msg.event;
+        setEvents(prev => upsertPublicEvent(prev, incoming));
+        setPersonalEvents(prev => {
+          const exists = prev.some(e => e.id === incoming.id);
+          const isMinePersonal = incoming.kind === 'personal' && incoming.ownerId === participantId;
+          if (!exists && !isMinePersonal) return prev;
+          if (incoming.lifecycleStatus === 'archived' && !exists) return prev;
+          const idx = prev.findIndex(e => e.id === incoming.id);
+          if (idx >= 0) {
+            const next = prev.slice();
+            next[idx] = incoming;
+            return next;
+          }
+          return [incoming, ...prev];
+        });
+        if (msg.membershipChangedFor?.participantId === participantId) {
+          const action = msg.membershipChangedFor.action;
+          setJoinedIds(prev =>
+            action === 'joined'
+              ? prev.includes(incoming.id)
+                ? prev
+                : [...prev, incoming.id]
+              : prev.filter(id => id !== incoming.id)
+          );
+        }
+        return;
+      }
+
+      if ((msg.type === 'catalog:remove' || msg.type === 'event:deleted') && msg.eventId) {
+        const removedId = msg.eventId;
+        setEvents(prev => prev.filter(e => e.id !== removedId));
+        setPersonalEvents(prev => prev.filter(e => e.id !== removedId));
+        setJoinedIds(prev => prev.filter(id => id !== removedId));
+        return;
+      }
+
+      if (msg.type === 'event:presence' && msg.eventId && typeof msg.liveViewers === 'number') {
+        const live = msg.liveViewers;
+        const targetId = msg.eventId;
+        const updater = (ev: CountdownEvent) => ({
+          ...ev,
+          metrics: { ...ev.metrics, liveViewers: live },
+        });
+        setEvents(prev => patchEventMetrics(prev, targetId, updater));
+        setPersonalEvents(prev => patchEventMetrics(prev, targetId, updater));
+        return;
+      }
+
+      if (
+        (msg.type === 'wish:added' ||
+          msg.type === 'wish:updated' ||
+          msg.type === 'wish:deleted' ||
+          msg.type === 'event:reaction') &&
+        msg.eventId &&
+        msg.metrics
+      ) {
+        const nextMetrics = msg.metrics;
+        const targetId = msg.eventId;
+        const updater = (ev: CountdownEvent) => ({ ...ev, metrics: { ...ev.metrics, ...nextMetrics } });
+        setEvents(prev => patchEventMetrics(prev, targetId, updater));
+        setPersonalEvents(prev => patchEventMetrics(prev, targetId, updater));
+        return;
+      }
+
+      if (msg.type === 'catalog:synced') {
+        void loadHomeData(true);
+      }
+    };
+
+    const unsubCatalog = subscribeCatalogRealtime(applyRealtimeMessage, () => {
+      void loadHomeData(true);
+    });
+    const unsubMine = subscribeMineRealtime(participantId, applyRealtimeMessage, () => {
+      void loadHomeData(true);
+    });
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (sig.kind === 'saved-ids') {
+        setSavedIds(sig.savedIds);
+      } else if (sig.kind === 'catalog-upsert') {
+        applyRealtimeMessage({ type: 'catalog:upsert', event: sig.event });
+      } else if (sig.kind === 'catalog-remove' || sig.kind === 'event-deleted') {
+        applyRealtimeMessage({ type: 'event:deleted', eventId: sig.eventId });
+      } else if (sig.kind === 'event-updated') {
+        applyRealtimeMessage({
+          type: 'event:updated',
+          event: sig.event,
+          membershipChangedFor: sig.membershipChangedFor,
+        });
+      } else if (sig.kind === 'mine-dirty') {
+        void loadHomeData(true);
+      }
+    });
+
+    let unsubFirestore = () => {};
+    if (getBackendMountedHint()?.available === false) {
+      unsubFirestore = subscribeFirestorePublicCountdowns(() => {
+        void loadHomeData(true);
+      });
+    }
+
+    return () => {
+      unsubCatalog();
+      unsubMine();
+      unsubLocal();
+      unsubFirestore();
+    };
+  }, [participantId, loadHomeData]);
 
   const snapshots = useMemo(() => {
     const map = new Map<string, CountdownSnapshot>();

@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import type { CountdownRealtimeHub } from '../countdownRealtime.ts';
 import { CountdownStore, isValidSafeCountdownId } from '../countdownStore.ts';
 import { SlidingWindowRateLimiter } from '../musicDiscoveryService.ts';
 import type { CountdownCategory, CountdownListQuery } from '../../src/types/countdown.ts';
@@ -6,10 +7,11 @@ import type { CountdownCategory, CountdownListQuery } from '../../src/types/coun
 export interface CountdownRoutesDependencies {
   store: CountdownStore;
   getClientIp: (req: Request) => string;
+  realtimeHub?: CountdownRealtimeHub;
 }
 
 export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDependencies): void {
-  const { store, getClientIp } = deps;
+  const { store, getClientIp, realtimeHub } = deps;
   const writeRateLimiter = new SlidingWindowRateLimiter(45, 10 * 60 * 1000);
   const wishRateLimiter = new SlidingWindowRateLimiter(15, 10 * 60 * 1000);
   const adminLoginRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60 * 1000);
@@ -136,6 +138,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         decision,
         admin
       );
+      realtimeHub?.broadcastWishUpdated(wish, store.getHydratedEventById(wish.eventId));
       res.json({ wish });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -158,6 +161,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
     try {
       const config = await store.savePublishedAnimationConfig(req.body?.config, admin);
+      realtimeHub?.broadcastAnimationsUpdated(config);
       res.json({ config });
     } catch (error) {
       res.status(400).json({
@@ -176,6 +180,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     try {
       const payload = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
       const event = await store.updateEventStory(String(req.params.id || ''), payload, admin);
+      realtimeHub?.broadcastEventUpdated(event);
       res.json({ event });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -196,6 +201,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         return;
       }
       const event = await store.restoreEventStoryVersion(String(req.params.id || ''), versionId, admin);
+      realtimeHub?.broadcastEventUpdated(event);
       res.json({ event });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -212,6 +218,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
     try {
       const result = await store.seedOfficialCatalog(admin);
+      realtimeHub?.broadcastCatalogSynced(result);
       res.json(result);
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Catalog sync failed.' });
@@ -287,6 +294,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
           actorLabel: admin?.actorLabel,
         }
       );
+      realtimeHub?.broadcastEventCreated(created.event);
       res.status(201).json(created);
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -354,6 +362,8 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
           actorLabel: admin?.actorLabel,
         }
       );
+      const summary = store.getParticipantSummary(event.id);
+      realtimeHub?.broadcastEventUpdated(event, summary);
       res.json({ event });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -365,12 +375,18 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
   app.delete('/api/countdowns/:id', async (req: Request, res: Response) => {
     const admin = store.verifyAdminBearerToken(getBearer(req));
     try {
+      await store.init();
+      const target = store.resolveEventRecord(String(req.params.id || ''));
+      const memberIds = target ? store.getEventMemberIds(target.id) : [];
       await store.deleteEvent(String(req.params.id || ''), {
         participantId: getParticipantId(req),
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
         actorLabel: admin?.actorLabel,
       });
+      if (target) {
+        realtimeHub?.broadcastEventDeleted(target.id, target.ownerId, memberIds);
+      }
       res.json({ deleted: true, id: req.params.id });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -400,6 +416,11 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
       });
+      const summary = store.getParticipantSummary(result.event.id);
+      realtimeHub?.broadcastEventUpdated(result.event, {
+        ...summary,
+        membershipChangedFor: { participantId, action: 'joined' },
+      });
       res.json(result);
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -416,6 +437,14 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
     try {
       const result = await store.leaveEvent(String(req.params.id || ''), participantId);
+      if (result.removed) {
+        const summary = store.getParticipantSummary(result.event.id);
+        realtimeHub?.broadcastEventUpdated(result.event, {
+          ...summary,
+          memberIds: [...store.getEventMemberIds(result.event.id), participantId],
+          membershipChangedFor: { participantId, action: 'left' },
+        });
+      }
       res.json(result);
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -426,9 +455,13 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
   // Ephemeral live viewer presence heartbeat
   app.post('/api/countdowns/:id/heartbeat', (req: Request, res: Response) => {
     const participantId = getParticipantId(req);
-    const liveViewers = participantId
-      ? store.recordHeartbeat(String(req.params.id || ''), participantId)
-      : 0;
+    const rawId = String(req.params.id || '');
+    const canonicalId = store.resolveEventRecord(rawId)?.id || rawId;
+    const before = store.getHydratedEventById(canonicalId)?.metrics.liveViewers ?? 0;
+    const liveViewers = participantId ? store.recordHeartbeat(canonicalId, participantId) : 0;
+    if (participantId && liveViewers !== before) {
+      realtimeHub?.broadcastPresenceUpdate(canonicalId, liveViewers);
+    }
     res.json({ liveViewers });
   });
 
@@ -475,6 +508,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
       });
+      realtimeHub?.broadcastWishAdded(wish, store.getHydratedEventById(wish.eventId));
       res.status(201).json({ wish });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -485,16 +519,15 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
   app.delete('/api/countdowns/:id/wishes/:wishId', async (req: Request, res: Response) => {
     const admin = store.verifyAdminBearerToken(getBearer(req));
     try {
-      const result = await store.deleteWish(
-        String(req.params.id || ''),
-        String(req.params.wishId || ''),
-        {
-          participantId: getParticipantId(req),
-          ownerSecret: getOwnerSecret(req),
-          isAdmin: Boolean(admin),
-          actorLabel: admin?.actorLabel,
-        }
-      );
+      const rawId = String(req.params.id || '');
+      const result = await store.deleteWish(rawId, String(req.params.wishId || ''), {
+        participantId: getParticipantId(req),
+        ownerSecret: getOwnerSecret(req),
+        isAdmin: Boolean(admin),
+        actorLabel: admin?.actorLabel,
+      });
+      const canonicalId = store.resolveEventRecord(rawId)?.id || rawId;
+      realtimeHub?.broadcastWishDeleted(canonicalId, result.wishId, store.getHydratedEventById(canonicalId));
       res.json(result);
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 403;
@@ -532,6 +565,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
       });
+      realtimeHub?.broadcastGroupUpdated(group.eventId, group.id);
       res.status(201).json({ group });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -552,6 +586,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         String(req.body?.joinCode || ''),
         participantId
       );
+      realtimeHub?.broadcastGroupUpdated(group.eventId, group.id);
       res.json({ group });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -568,16 +603,21 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
     const admin = store.verifyAdminBearerToken(getBearer(req));
     try {
-      const result = await store.recordStageReaction(
-        String(req.params.id || ''),
-        participantId,
-        String(req.body?.emoji || ''),
-        {
-          inviteToken: typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : undefined,
-          passcodeToken: getPasscodeToken(req),
-          ownerSecret: getOwnerSecret(req),
-          isAdmin: Boolean(admin),
-        }
+      const rawId = String(req.params.id || '');
+      const emoji = String(req.body?.emoji || '');
+      const result = await store.recordStageReaction(rawId, participantId, emoji, {
+        inviteToken: typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : undefined,
+        passcodeToken: getPasscodeToken(req),
+        ownerSecret: getOwnerSecret(req),
+        isAdmin: Boolean(admin),
+      });
+      const canonicalId = store.resolveEventRecord(rawId)?.id || rawId;
+      realtimeHub?.broadcastStageReaction(
+        canonicalId,
+        emoji,
+        result.reactionCounts,
+        result.totalReactions,
+        store.getHydratedEventById(canonicalId)
       );
       res.json(result);
     } catch (error) {
@@ -599,6 +639,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         participantId,
         String(req.body?.emoji || '')
       );
+      realtimeHub?.broadcastWishUpdated(wish, store.getHydratedEventById(wish.eventId));
       res.json({ wish });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -620,6 +661,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         participantId,
         String(req.body?.reason || '')
       );
+      realtimeHub?.broadcastAdminOverviewDirty(store.getHydratedEventById(report.eventId));
       res.status(201).json({ report });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
@@ -656,6 +698,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
       });
+      realtimeHub?.broadcastInvitationsUpdated(invitation.eventId);
       res.status(201).json({ invitation });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 403;
@@ -676,6 +719,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
           actorLabel: admin?.actorLabel,
         }
       );
+      realtimeHub?.broadcastInvitationsUpdated(invitation.eventId);
       res.json({ invitation });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 403;
@@ -696,7 +740,11 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
       res.status(400).json({ error: 'Invalid analytics action.' });
       return;
     }
-    await store.recordAnalytics(String(req.params.id || ''), action);
+    const eventId = String(req.params.id || '');
+    await store.recordAnalytics(eventId, action);
+    realtimeHub?.broadcastAdminOverviewDirty(
+      action === 'share' || action === 'completion' ? store.getHydratedEventById(eventId) : null
+    );
     res.json({ ok: true });
   });
 }

@@ -502,7 +502,7 @@ export class CountdownStore {
     return { created, joined };
   }
 
-  private isEventOwner(event: CountdownEvent, participantId?: string, ownerSecret?: string): boolean {
+  isEventOwner(event: CountdownEvent, participantId?: string, ownerSecret?: string): boolean {
     if (ownerSecret && this.db.ownerSecrets[event.id]) {
       const expected = Buffer.from(this.db.ownerSecrets[event.id], 'hex');
       const actual = Buffer.from(sha256(ownerSecret), 'hex');
@@ -511,6 +511,71 @@ export class CountdownStore {
       }
     }
     return Boolean(participantId && event.ownerId === participantId && event.kind === 'personal');
+  }
+
+  resolveEventRecord(eventIdOrSlug: string): CountdownEvent | null {
+    if (!isValidSafeCountdownId(eventIdOrSlug)) return null;
+    return this.db.events.find(e => e.id === eventIdOrSlug || e.slug === eventIdOrSlug) || null;
+  }
+
+  getHydratedEventById(eventIdOrSlug: string): CountdownEvent | null {
+    const raw = this.resolveEventRecord(eventIdOrSlug);
+    return raw ? this.hydrateEventMetrics(raw) : null;
+  }
+
+  isPasscodeProtected(eventId: string): boolean {
+    return Boolean(this.db.passcodeSecrets?.[eventId]?.hash);
+  }
+
+  getEventMemberIds(eventId: string): string[] {
+    return Object.keys(this.db.members[eventId] || {});
+  }
+
+  canAccessPrivateGroup(
+    eventId: string,
+    groupId: string,
+    context: { participantId?: string; ownerSecret?: string; isAdmin?: boolean } = {}
+  ): boolean {
+    const event = this.resolveEventRecord(eventId);
+    if (!event) return false;
+    if (context.isAdmin) return true;
+    if (this.isEventOwner(event, context.participantId, context.ownerSecret)) return true;
+    if (!context.participantId) return false;
+    return (this.db.groupMembers?.[groupId] || []).includes(context.participantId);
+  }
+
+  getParticipantSummary(eventId: string): {
+    countryBreakdown: { countryCode: string; count: number }[];
+    recentParticipants: { displayName: string; countryCode?: string; joinedAt: string }[];
+  } {
+    const found = this.resolveEventRecord(eventId);
+    if (!found) {
+      return { countryBreakdown: [], recentParticipants: [] };
+    }
+    const memberMap = this.db.members[found.id] || {};
+    const countryCounts = new Map<string, number>();
+    const recentParticipants: { displayName: string; countryCode?: string; joinedAt: string }[] = [];
+    for (const member of Object.values(memberMap)) {
+      if (member.countryCode) {
+        countryCounts.set(member.countryCode, (countryCounts.get(member.countryCode) || 0) + 1);
+      }
+      if (member.showDisplayName && found.participation.showParticipantList) {
+        recentParticipants.push({
+          displayName: member.displayName,
+          countryCode: member.countryCode,
+          joinedAt: member.joinedAt,
+        });
+      }
+    }
+    recentParticipants.sort((a, b) => Date.parse(b.joinedAt) - Date.parse(a.joinedAt));
+    const countryBreakdown = Array.from(countryCounts.entries())
+      .map(([countryCode, count]) => ({ countryCode, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+    return {
+      countryBreakdown,
+      recentParticipants: recentParticipants.slice(0, 16),
+    };
   }
 
   private hasValidInvite(eventId: string, inviteToken?: string): boolean {
@@ -1276,13 +1341,39 @@ export class CountdownStore {
 
   recordHeartbeat(eventId: string, viewerId: string): number {
     if (!isValidSafeCountdownId(eventId) || !isValidSafeCountdownId(viewerId)) return 0;
-    let map = this.livePresence.get(eventId);
+    const canonicalId = this.resolveEventRecord(eventId)?.id || eventId;
+    let map = this.livePresence.get(canonicalId);
     if (!map) {
       map = new Map();
-      this.livePresence.set(eventId, map);
+      this.livePresence.set(canonicalId, map);
     }
     map.set(viewerId, Date.now());
-    return this.countLiveViewers(eventId);
+    return this.countLiveViewers(canonicalId);
+  }
+
+  removeLiveViewer(
+    eventIdOrSlug: string,
+    viewerId: string
+  ): { eventId: string; liveViewers: number; removed: boolean } | null {
+    if (!isValidSafeCountdownId(eventIdOrSlug) || !isValidSafeCountdownId(viewerId)) return null;
+    const canonicalId = this.resolveEventRecord(eventIdOrSlug)?.id || eventIdOrSlug;
+    const map = this.livePresence.get(canonicalId);
+    if (!map) return { eventId: canonicalId, liveViewers: 0, removed: false };
+    const removed = map.delete(viewerId);
+    const liveViewers = this.countLiveViewers(canonicalId);
+    return { eventId: canonicalId, liveViewers, removed };
+  }
+
+  sweepExpiredLivePresence(nowMs = Date.now()): { eventId: string; liveViewers: number }[] {
+    const changed: { eventId: string; liveViewers: number }[] = [];
+    for (const [eventId, map] of this.livePresence.entries()) {
+      const before = map.size;
+      const after = this.countLiveViewers(eventId, nowMs);
+      if (after !== before) {
+        changed.push({ eventId, liveViewers: after });
+      }
+    }
+    return changed;
   }
 
   // ---------------------------------------------------------------------------

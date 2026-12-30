@@ -23,7 +23,15 @@ import type {
   CountdownThemeId,
 } from '../../types/countdown';
 import { COUNTDOWN_THEMES } from '../../lib/countdowns/countdownEngine';
-import { fetchCountdowns } from '../../lib/countdowns/countdownClient';
+import {
+  fetchCountdowns,
+  subscribeAuthoritativeTick,
+} from '../../lib/countdowns/countdownClient';
+import {
+  subscribeAnimationsRealtime,
+  subscribeCatalogRealtime,
+  subscribeLocalSync,
+} from '../../lib/countdowns/countdownRealtime';
 import { CelebrationAnimationRenderer } from '../../celebration-animations/CelebrationAnimationEngine';
 import {
   ANIMATION_GROUP_META,
@@ -334,9 +342,9 @@ export default function CelebrationMotionStudio({
   const previewPanelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (providedEvents && providedEvents.length > 0) {
+    if (providedEvents) {
       setEvents(providedEvents);
-      return;
+      if (providedEvents.length > 0) return;
     }
     void fetchCountdowns({ sort: 'featured', pageSize: 24 })
       .then(res => setEvents(res.events))
@@ -382,10 +390,66 @@ export default function CelebrationMotionStudio({
   }, [isAdminMode, draftConfig, publishedConfig]);
 
   useEffect(() => {
+    const applyPublishedConfig = (cfg: PublishedAnimationConfig) => {
+      setPublishedConfig(cfg);
+      if (!isAdminMode || !hasDraftChanges) {
+        setDraftConfig(isAdminMode ? loadAdminDraftAnimationConfig(cfg) : cfg);
+      }
+    };
+
+    const unsubAnim = subscribeAnimationsRealtime(
+      msg => {
+        if (msg.type === 'animations:updated' && msg.config) {
+          applyPublishedConfig(msg.config);
+        }
+      },
+      () => {
+        void fetchPublishedAnimationConfig().then(applyPublishedConfig).catch(() => {});
+      }
+    );
+
+    const unsubCatalog = subscribeCatalogRealtime(msg => {
+      if ((msg.type === 'catalog:upsert' || msg.type === 'event:updated') && msg.event) {
+        const incoming = msg.event;
+        setEvents(prev => {
+          const idx = prev.findIndex(e => e.id === incoming.id);
+          if (idx >= 0) {
+            const next = prev.slice();
+            next[idx] = incoming;
+            return next;
+          }
+          if (incoming.privacy === 'public' && incoming.lifecycleStatus === 'published') {
+            return [incoming, ...prev];
+          }
+          return prev;
+        });
+      } else if ((msg.type === 'catalog:remove' || msg.type === 'event:deleted') && msg.eventId) {
+        setEvents(prev => prev.filter(e => e.id !== msg.eventId));
+      } else if (msg.type === 'catalog:synced') {
+        void fetchCountdowns({ sort: 'featured', pageSize: 24 })
+          .then(res => setEvents(res.events))
+          .catch(() => {});
+      }
+    });
+
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (sig.kind === 'animations-updated') {
+        applyPublishedConfig(sig.config);
+      }
+    });
+
+    return () => {
+      unsubAnim();
+      unsubCatalog();
+      unsubLocal();
+    };
+  }, [isAdminMode, hasDraftChanges]);
+
+  useEffect(() => {
     if (!isPlaying) return;
-    const secTimer = window.setInterval(() => {
+    const unsubTick = subscribeAuthoritativeTick(() => {
       setTickSec(t => t + 1);
-    }, 1000);
+    });
     const progTimer = window.setInterval(() => {
       setProgressDisplay(p => {
         const step = 0.025 * Math.max(0.3, liveConfig.speed);
@@ -393,7 +457,7 @@ export default function CelebrationMotionStudio({
       });
     }, 120);
     return () => {
-      window.clearInterval(secTimer);
+      unsubTick();
       window.clearInterval(progTimer);
     };
   }, [isPlaying, liveConfig.speed]);

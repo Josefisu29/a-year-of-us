@@ -27,6 +27,7 @@ import type {
   CountdownWishReport,
 } from '../../types/countdown';
 import {
+  CountdownApiError,
   claimAdminPasscode,
   deleteCountdown,
   fetchAdminOverview,
@@ -37,6 +38,10 @@ import {
   triggerAdminCatalogSeed,
   updateCountdown,
 } from '../../lib/countdowns/countdownClient';
+import {
+  subscribeAdminRealtime,
+  subscribeLocalSync,
+} from '../../lib/countdowns/countdownRealtime';
 
 interface EventAdminConsoleProps {
   onCreateGeneralEvent: () => void;
@@ -84,19 +89,24 @@ export default function EventAdminConsole({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [seedingCatalog, setSeedingCatalog] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    try {
-      const data = await fetchAdminOverview();
-      setEvents(data.events);
-      setTotals(data.totals);
-      setPendingWishes(data.pendingWishes);
-      setOpenReports(data.openReports);
-      setRegionalBreakdown(data.regionalBreakdown);
-      setAuditLogs(data.auditLogs);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to fetch admin overview.');
-    }
-  }, [onToast]);
+  const loadOverview = useCallback(
+    async (silent = false) => {
+      try {
+        const data = await fetchAdminOverview();
+        setEvents(data.events);
+        setTotals(data.totals);
+        setPendingWishes(data.pendingWishes);
+        setOpenReports(data.openReports);
+        setRegionalBreakdown(data.regionalBreakdown);
+        setAuditLogs(data.auditLogs);
+      } catch (err) {
+        if (!silent) {
+          onToast(err instanceof Error ? err.message : 'Unable to fetch admin overview.');
+        }
+      }
+    },
+    [onToast]
+  );
 
   const checkStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -110,7 +120,11 @@ export default function EventAdminConsole({
         await loadOverview();
       }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Could not verify admin status.');
+      if (err instanceof CountdownApiError && err.isNonApiHtml) {
+        setAuthError('Event Admin Console requires the Express backend server.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Could not verify admin status.');
+      }
     } finally {
       setStatusLoading(false);
     }
@@ -119,6 +133,57 @@ export default function EventAdminConsole({
   useEffect(() => {
     void checkStatus();
   }, [checkStatus]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void loadOverview(true);
+      }, 250);
+    };
+    const unsubAdmin = subscribeAdminRealtime(
+      msg => {
+        if (
+          msg.type === 'admin:overview_dirty' ||
+          msg.type === 'catalog:synced' ||
+          msg.type === 'animations:updated' ||
+          msg.type === 'event:updated' ||
+          msg.type === 'event:deleted' ||
+          msg.type === 'wish:added' ||
+          msg.type === 'wish:updated' ||
+          msg.type === 'wish:deleted' ||
+          msg.type === 'event:reaction'
+        ) {
+          scheduleRefresh();
+        }
+      },
+      () => {
+        void loadOverview(true);
+      }
+    );
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (
+        sig.kind === 'event-updated' ||
+        sig.kind === 'event-deleted' ||
+        sig.kind === 'wish-added' ||
+        sig.kind === 'wish-updated' ||
+        sig.kind === 'wish-deleted' ||
+        sig.kind === 'animations-updated'
+      ) {
+        scheduleRefresh();
+      }
+    });
+    return () => {
+      unsubAdmin();
+      unsubLocal();
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+      }
+    };
+  }, [isAdmin, loadOverview]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

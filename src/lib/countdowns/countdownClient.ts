@@ -11,10 +11,21 @@ import type {
   CountdownWish,
   CountdownWishReport,
 } from '../../types/countdown';
+import {
+  getAuthoritativeNowMs,
+  getBackendMountedHint,
+  resetClockCachesForTest,
+  setBackendMountedHint,
+  subscribeAuthoritativeTick,
+  syncServerClock,
+} from './countdownClock';
+import { emitLocalSyncSignal, updateRealtimeCredentials } from './countdownRealtime';
 import { createDefaultNotificationPrefs } from './notificationEngine';
 import { normalizeCountdownEvent } from './officialCatalog';
 import {
   createServerlessPersonalCountdown,
+  deleteServerlessCountdown,
+  deleteServerlessWish,
   getServerlessCountdownDetail,
   joinServerlessCountdown,
   leaveServerlessCountdown,
@@ -22,7 +33,13 @@ import {
   listServerlessPersonalAndJoined,
   listServerlessWishes,
   postServerlessWish,
+  reactToServerlessWish,
+  reportServerlessWish,
+  sendServerlessStageReaction,
+  updateServerlessCountdown,
 } from './serverlessCountdownSource';
+
+export { getAuthoritativeNowMs, subscribeAuthoritativeTick, syncServerClock };
 
 const PARTICIPANT_KEY = 'ayou_countdown_participant_id_v1';
 const OWNER_SECRETS_KEY = 'ayou_countdown_owner_secrets_v1';
@@ -33,18 +50,14 @@ const NOTIF_LOG_KEY = 'ayou_countdown_notif_log_v1';
 // Admin & passcode unlock tokens live strictly in JS memory (never localStorage/sessionStorage)
 let inMemoryAdminToken = '';
 const inMemoryPasscodeTokens = new Map<string, string>();
-let cachedServerOffsetMs = 0;
-let lastTimeSyncAt = 0;
-let cachedBackendAvailable: { checkedAtMs: number; available: boolean } | null = null;
 
 export function resetCountdownClientCachesForTest(): void {
-  cachedBackendAvailable = null;
-  lastTimeSyncAt = 0;
-  cachedServerOffsetMs = 0;
+  resetClockCachesForTest();
 }
 
 export function setAdminSessionToken(token: string): void {
   inMemoryAdminToken = token;
+  updateRealtimeCredentials({ adminToken: token });
 }
 
 export function getAdminSessionToken(): string {
@@ -53,6 +66,7 @@ export function getAdminSessionToken(): string {
 
 export function setEventPasscodeToken(eventIdOrSlug: string, token: string): void {
   inMemoryPasscodeTokens.set(eventIdOrSlug, token);
+  updateRealtimeCredentials({ passcodeTokens: { [eventIdOrSlug]: token } });
 }
 
 export function getEventPasscodeToken(eventIdOrSlug?: string): string {
@@ -61,18 +75,25 @@ export function getEventPasscodeToken(eventIdOrSlug?: string): string {
 }
 
 export function getOrCreateParticipantId(firebaseUid?: string | null): string {
+  let resolved = '';
   if (firebaseUid && /^[a-zA-Z0-9_-]{4,128}$/.test(firebaseUid)) {
-    return `uid_${firebaseUid}`;
+    resolved = `uid_${firebaseUid}`;
+  } else {
+    try {
+      const existing = window.localStorage.getItem(PARTICIPANT_KEY);
+      if (existing && /^[a-zA-Z0-9_-]{6,96}$/.test(existing)) {
+        resolved = existing;
+      } else {
+        const fresh = `guest_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+        window.localStorage.setItem(PARTICIPANT_KEY, fresh);
+        resolved = fresh;
+      }
+    } catch {
+      resolved = `guest_ephemeral_${Date.now().toString(36)}`;
+    }
   }
-  try {
-    const existing = window.localStorage.getItem(PARTICIPANT_KEY);
-    if (existing && /^[a-zA-Z0-9_-]{6,96}$/.test(existing)) return existing;
-    const fresh = `guest_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
-    window.localStorage.setItem(PARTICIPANT_KEY, fresh);
-    return fresh;
-  } catch {
-    return `guest_ephemeral_${Date.now().toString(36)}`;
-  }
+  updateRealtimeCredentials({ participantId: resolved, ownerMap: loadOwnerSecrets() });
+  return resolved;
 }
 
 export function loadOwnerSecrets(): Record<string, string> {
@@ -91,6 +112,7 @@ export function saveOwnerSecret(eventId: string, secret: string): void {
     const map = loadOwnerSecrets();
     map[eventId] = secret;
     window.localStorage.setItem(OWNER_SECRETS_KEY, JSON.stringify(map));
+    updateRealtimeCredentials({ ownerMap: map });
   } catch {
     // Ignore storage quota errors
   }
@@ -116,6 +138,7 @@ export function toggleSavedEventId(eventId: string): string[] {
   } catch {
     // ignore
   }
+  emitLocalSyncSignal({ kind: 'saved-ids', savedIds: next });
   return next;
 }
 
@@ -135,6 +158,7 @@ export function saveNotificationPrefs(prefs: CountdownNotificationPrefs): void {
   } catch {
     // ignore
   }
+  emitLocalSyncSignal({ kind: 'notif-prefs', prefs });
 }
 
 export function loadNotificationLog(): CountdownNotificationRecord[] {
@@ -148,11 +172,13 @@ export function loadNotificationLog(): CountdownNotificationRecord[] {
 }
 
 export function saveNotificationLog(records: CountdownNotificationRecord[]): void {
+  const trimmed = records.slice(0, 120);
   try {
-    window.localStorage.setItem(NOTIF_LOG_KEY, JSON.stringify(records.slice(0, 120)));
+    window.localStorage.setItem(NOTIF_LOG_KEY, JSON.stringify(trimmed));
   } catch {
     // ignore
   }
+  emitLocalSyncSignal({ kind: 'notif-log', records: trimmed });
 }
 
 function buildHeaders(options?: {
@@ -335,8 +361,9 @@ export function validateCountdownListPayload(raw: unknown): {
  * Only static/serverless builds lacking /api/health return false; real backend outages/5xx return true.
  */
 async function checkBackendApiMounted(fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  if (cachedBackendAvailable && Date.now() - cachedBackendAvailable.checkedAtMs < 30_000) {
-    return cachedBackendAvailable.available;
+  const hint = getBackendMountedHint();
+  if (hint && Date.now() - hint.checkedAtMs < 30_000) {
+    return hint.available;
   }
   try {
     const res = await fetchImpl('/api/health', { cache: 'no-store' });
@@ -355,7 +382,7 @@ async function checkBackendApiMounted(fetchImpl: typeof fetch = fetch): Promise<
       // Backend exists but is unhealthy — surface real errors instead of masking with static fallback
       available = true;
     }
-    cachedBackendAvailable = { checkedAtMs: Date.now(), available };
+    setBackendMountedHint(available, Date.now());
     return available;
   } catch {
     return true;
@@ -376,42 +403,6 @@ async function shouldUseServerlessFallback(
   }
   const backendMounted = await checkBackendApiMounted(fetchImpl);
   return !backendMounted;
-}
-
-/**
- * Synchronises with the authoritative backend UTC clock to compute server offset without drift.
- */
-export async function syncServerClock(force = false): Promise<{ serverOffsetMs: number; synced: boolean }> {
-  if (!force && lastTimeSyncAt && Date.now() - lastTimeSyncAt < 60_000) {
-    return { serverOffsetMs: cachedServerOffsetMs, synced: true };
-  }
-  if (cachedBackendAvailable && !cachedBackendAvailable.available && !force) {
-    return { serverOffsetMs: cachedServerOffsetMs, synced: false };
-  }
-  try {
-    const t0 = Date.now();
-    const res = await fetch('/api/countdowns/time', { cache: 'no-store' });
-    const t1 = Date.now();
-    const contentType = res.headers?.get?.('content-type') || '';
-    if (!res.ok || contentType.toLowerCase().includes('text/html')) {
-      return { serverOffsetMs: cachedServerOffsetMs, synced: false };
-    }
-    const data = (await res.json()) as { serverNowMs?: number };
-    if (typeof data.serverNowMs === 'number' && Number.isFinite(data.serverNowMs)) {
-      const rttHalf = Math.round((t1 - t0) / 2);
-      cachedServerOffsetMs = data.serverNowMs + rttHalf - t1;
-      lastTimeSyncAt = t1;
-      cachedBackendAvailable = { checkedAtMs: t1, available: true };
-      return { serverOffsetMs: cachedServerOffsetMs, synced: true };
-    }
-    return { serverOffsetMs: cachedServerOffsetMs, synced: false };
-  } catch {
-    return { serverOffsetMs: cachedServerOffsetMs, synced: false };
-  }
-}
-
-export function getAuthoritativeNowMs(): number {
-  return Date.now() + cachedServerOffsetMs;
 }
 
 export async function fetchCountdownsFromApi(
@@ -542,6 +533,10 @@ export async function createCountdown(
     if (created.ownerSecret) {
       saveOwnerSecret(created.event.id, created.ownerSecret);
     }
+    if (created.event.privacy === 'public' && created.event.lifecycleStatus === 'published') {
+      emitLocalSyncSignal({ kind: 'catalog-upsert', event: created.event }, { broadcast: false });
+    }
+    emitLocalSyncSignal({ kind: 'mine-dirty' }, { broadcast: false });
     return created;
   } catch (err) {
     if (await shouldUseServerlessFallback(err)) {
@@ -561,31 +556,49 @@ export async function updateCountdown(
   patch: Record<string, unknown>,
   options?: { firebaseUid?: string | null; asAdmin?: boolean }
 ): Promise<{ event: CountdownEvent }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}`, {
-    method: 'PATCH',
-    headers: buildHeaders({
-      firebaseUid: options?.firebaseUid,
-      eventIdForOwner: eventId,
-      includeAdmin: options?.asAdmin,
-    }),
-    body: JSON.stringify(patch),
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}`, {
+      method: 'PATCH',
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: options?.asAdmin,
+      }),
+      body: JSON.stringify(patch),
+    });
+    const data = await parseJsonOrThrow<{ event: CountdownEvent }>(res);
+    emitLocalSyncSignal({ kind: 'event-updated', event: data.event }, { broadcast: false });
+    return data;
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return updateServerlessCountdown(eventId, patch, getOrCreateParticipantId(options?.firebaseUid));
+    }
+    throw err;
+  }
 }
 
 export async function deleteCountdown(
   eventId: string,
   options?: { firebaseUid?: string | null; asAdmin?: boolean }
 ): Promise<void> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}`, {
-    method: 'DELETE',
-    headers: buildHeaders({
-      firebaseUid: options?.firebaseUid,
-      eventIdForOwner: eventId,
-      includeAdmin: options?.asAdmin,
-    }),
-  });
-  await parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}`, {
+      method: 'DELETE',
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: options?.asAdmin,
+      }),
+    });
+    await parseJsonOrThrow(res);
+    emitLocalSyncSignal({ kind: 'event-deleted', eventId }, { broadcast: false });
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      deleteServerlessCountdown(eventId, getOrCreateParticipantId(options?.firebaseUid));
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function joinCountdown(
@@ -599,16 +612,30 @@ export async function joinCountdown(
   },
   firebaseUid?: string | null
 ): Promise<{ event: CountdownEvent; membership: CountdownMemberRecord; alreadyJoined: boolean }> {
+  const participantId = getOrCreateParticipantId(firebaseUid);
   try {
     const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/join`, {
       method: 'POST',
       headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
       body: JSON.stringify(body),
     });
-    return await parseJsonOrThrow(res);
+    const result = await parseJsonOrThrow<{
+      event: CountdownEvent;
+      membership: CountdownMemberRecord;
+      alreadyJoined: boolean;
+    }>(res);
+    emitLocalSyncSignal(
+      {
+        kind: 'event-updated',
+        event: result.event,
+        membershipChangedFor: { participantId, action: 'joined' },
+      },
+      { broadcast: false }
+    );
+    return result;
   } catch (err) {
     if (await shouldUseServerlessFallback(err)) {
-      return joinServerlessCountdown(eventId, getOrCreateParticipantId(firebaseUid), body);
+      return joinServerlessCountdown(eventId, participantId, body);
     }
     throw err;
   }
@@ -618,23 +645,36 @@ export async function leaveCountdown(
   eventId: string,
   firebaseUid?: string | null
 ): Promise<{ event: CountdownEvent; removed: boolean }> {
+  const participantId = getOrCreateParticipantId(firebaseUid);
   try {
     const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/leave`, {
       method: 'POST',
       headers: buildHeaders({ firebaseUid }),
       body: JSON.stringify({}),
     });
-    return await parseJsonOrThrow(res);
+    const result = await parseJsonOrThrow<{ event: CountdownEvent; removed: boolean }>(res);
+    if (result.removed) {
+      emitLocalSyncSignal(
+        {
+          kind: 'event-updated',
+          event: result.event,
+          membershipChangedFor: { participantId, action: 'left' },
+        },
+        { broadcast: false }
+      );
+    }
+    return result;
   } catch (err) {
     if (await shouldUseServerlessFallback(err)) {
-      return leaveServerlessCountdown(eventId, getOrCreateParticipantId(firebaseUid));
+      return leaveServerlessCountdown(eventId, participantId);
     }
     throw err;
   }
 }
 
 export async function sendLiveHeartbeat(eventId: string, firebaseUid?: string | null): Promise<number> {
-  if (cachedBackendAvailable && !cachedBackendAvailable.available) {
+  const hint = getBackendMountedHint();
+  if (hint && !hint.available) {
     return 0;
   }
   try {
@@ -678,7 +718,7 @@ export async function fetchWishes(
     return await parseJsonOrThrow(res);
   } catch (err) {
     if (await shouldUseServerlessFallback(err)) {
-      return listServerlessWishes(eventId);
+      return listServerlessWishes(eventId, getOrCreateParticipantId(options?.firebaseUid));
     }
     throw err;
   }
@@ -701,7 +741,9 @@ export async function postWish(
       headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
       body: JSON.stringify(body),
     });
-    return await parseJsonOrThrow(res);
+    const data = await parseJsonOrThrow<{ wish: CountdownWish }>(res);
+    emitLocalSyncSignal({ kind: 'wish-added', eventId, wish: data.wish }, { broadcast: false });
+    return data;
   } catch (err) {
     if (await shouldUseServerlessFallback(err)) {
       return postServerlessWish(eventId, getOrCreateParticipantId(firebaseUid), body);
@@ -715,18 +757,27 @@ export async function deleteWish(
   wishId: string,
   options?: { firebaseUid?: string | null; asAdmin?: boolean }
 ): Promise<{ deleted: true; wishId: string }> {
-  const res = await fetch(
-    `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}`,
-    {
-      method: 'DELETE',
-      headers: buildHeaders({
-        firebaseUid: options?.firebaseUid,
-        eventIdForOwner: eventId,
-        includeAdmin: options?.asAdmin,
-      }),
+  try {
+    const res = await fetch(
+      `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}`,
+      {
+        method: 'DELETE',
+        headers: buildHeaders({
+          firebaseUid: options?.firebaseUid,
+          eventIdForOwner: eventId,
+          includeAdmin: options?.asAdmin,
+        }),
+      }
+    );
+    const data = await parseJsonOrThrow<{ deleted: true; wishId: string }>(res);
+    emitLocalSyncSignal({ kind: 'wish-deleted', eventId, wishId }, { broadcast: false });
+    return data;
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return deleteServerlessWish(eventId, wishId, getOrCreateParticipantId(options?.firebaseUid));
     }
-  );
-  return parseJsonOrThrow(res);
+    throw err;
+  }
 }
 
 export async function fetchPrivateGroups(
@@ -778,12 +829,30 @@ export async function sendStageReaction(
   emoji: string,
   options?: { inviteToken?: string; firebaseUid?: string | null }
 ): Promise<{ reactionCounts: Record<string, number>; totalReactions: number }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/reactions`, {
-    method: 'POST',
-    headers: buildHeaders({ firebaseUid: options?.firebaseUid, eventIdForOwner: eventId }),
-    body: JSON.stringify({ emoji, inviteToken: options?.inviteToken }),
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/reactions`, {
+      method: 'POST',
+      headers: buildHeaders({ firebaseUid: options?.firebaseUid, eventIdForOwner: eventId }),
+      body: JSON.stringify({ emoji, inviteToken: options?.inviteToken }),
+    });
+    const data = await parseJsonOrThrow<{ reactionCounts: Record<string, number>; totalReactions: number }>(res);
+    emitLocalSyncSignal(
+      {
+        kind: 'stage-reaction',
+        eventId,
+        emoji,
+        reactionCounts: data.reactionCounts,
+        totalReactions: data.totalReactions,
+      },
+      { broadcast: false }
+    );
+    return data;
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return sendServerlessStageReaction(eventId, emoji);
+    }
+    throw err;
+  }
 }
 
 export async function reactToWish(
@@ -792,15 +861,24 @@ export async function reactToWish(
   emoji: string,
   firebaseUid?: string | null
 ): Promise<{ wish: CountdownWish }> {
-  const res = await fetch(
-    `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}/react`,
-    {
-      method: 'POST',
-      headers: buildHeaders({ firebaseUid }),
-      body: JSON.stringify({ emoji }),
+  try {
+    const res = await fetch(
+      `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}/react`,
+      {
+        method: 'POST',
+        headers: buildHeaders({ firebaseUid }),
+        body: JSON.stringify({ emoji }),
+      }
+    );
+    const data = await parseJsonOrThrow<{ wish: CountdownWish }>(res);
+    emitLocalSyncSignal({ kind: 'wish-updated', eventId, wish: data.wish }, { broadcast: false });
+    return data;
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return reactToServerlessWish(eventId, wishId, getOrCreateParticipantId(firebaseUid), emoji);
     }
-  );
-  return parseJsonOrThrow(res);
+    throw err;
+  }
 }
 
 export async function reportWish(
@@ -809,15 +887,22 @@ export async function reportWish(
   reason: string,
   firebaseUid?: string | null
 ): Promise<{ report: CountdownWishReport }> {
-  const res = await fetch(
-    `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}/report`,
-    {
-      method: 'POST',
-      headers: buildHeaders({ firebaseUid }),
-      body: JSON.stringify({ reason }),
+  try {
+    const res = await fetch(
+      `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}/report`,
+      {
+        method: 'POST',
+        headers: buildHeaders({ firebaseUid }),
+        body: JSON.stringify({ reason }),
+      }
+    );
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return reportServerlessWish(eventId, wishId, getOrCreateParticipantId(firebaseUid), reason);
     }
-  );
-  return parseJsonOrThrow(res);
+    throw err;
+  }
 }
 
 export async function listCountdownInvitations(
@@ -882,7 +967,8 @@ export async function trackCountdownAnalytics(
   eventId: string,
   action: 'impression' | 'visit' | 'share' | 'stage_visit' | 'completion'
 ): Promise<void> {
-  if (cachedBackendAvailable && !cachedBackendAvailable.available) {
+  const hint = getBackendMountedHint();
+  if (hint && !hint.available) {
     return;
   }
   try {
@@ -978,7 +1064,9 @@ export async function moderateAdminWish(
       body: JSON.stringify({ decision }),
     }
   );
-  return parseJsonOrThrow(res);
+  const data = await parseJsonOrThrow<{ wish: CountdownWish }>(res);
+  emitLocalSyncSignal({ kind: 'wish-updated', eventId, wish: data.wish }, { broadcast: false });
+  return data;
 }
 
 export async function saveAdminEventStory(
@@ -990,7 +1078,9 @@ export async function saveAdminEventStory(
     headers: buildHeaders({ includeAdmin: true }),
     body: JSON.stringify(story),
   });
-  return parseJsonOrThrow(res);
+  const data = await parseJsonOrThrow<{ event: CountdownEvent }>(res);
+  emitLocalSyncSignal({ kind: 'event-updated', event: data.event }, { broadcast: false });
+  return data;
 }
 
 export async function restoreAdminEventStoryVersion(
@@ -1005,7 +1095,9 @@ export async function restoreAdminEventStoryVersion(
       body: JSON.stringify({ versionId }),
     }
   );
-  return parseJsonOrThrow(res);
+  const data = await parseJsonOrThrow<{ event: CountdownEvent }>(res);
+  emitLocalSyncSignal({ kind: 'event-updated', event: data.event }, { broadcast: false });
+  return data;
 }
 
 export async function triggerAdminCatalogSeed(): Promise<{

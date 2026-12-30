@@ -15,7 +15,9 @@ import {
 } from './server/ffmpegAudioExtractor.ts';
 import { UniversalAudioService } from './server/universalAudioService.ts';
 import { registerAudioDiscoveryRoutes, type AudioRoutesDependencies } from './server/routes/audio.routes.ts';
+import type { Server as HttpServer } from 'node:http';
 import { CountdownStore } from './server/countdownStore.ts';
+import { CountdownRealtimeHub } from './server/countdownRealtime.ts';
 import { registerCountdownRoutes } from './server/routes/countdowns.routes.ts';
 import type { AcquisitionConfirmationPayload, UniversalSearchCategory } from './src/types/universalAudio.ts';
 
@@ -24,6 +26,16 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+export function attachCountdownWebSocketServer(
+  server: HttpServer,
+  app: express.Express
+): CountdownRealtimeHub | null {
+  const hub = (app.locals?.countdownRealtime as CountdownRealtimeHub | undefined) || null;
+  if (!hub) return null;
+  hub.attachToServer(server);
+  return hub;
+}
 
 export function createApiApp(
   store = new HostedStore(),
@@ -35,6 +47,7 @@ export function createApiApp(
     universalAudioService?: UniversalAudioService;
     audioDiscovery?: Omit<AudioRoutesDependencies, 'getClientIp'>;
     countdownStore?: CountdownStore;
+    countdownRealtime?: CountdownRealtimeHub;
   }
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
@@ -43,7 +56,9 @@ export function createApiApp(
     options?.universalAudioService ??
     new UniversalAudioService({ musicDiscovery: musicService, ffmpegExtractor });
   const countdownStore = options?.countdownStore ?? new CountdownStore();
+  const countdownRealtime = options?.countdownRealtime ?? new CountdownRealtimeHub(countdownStore);
   const app = express();
+  app.locals.countdownRealtime = countdownRealtime;
   app.set('trust proxy', 1);
 
   // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly;
@@ -632,6 +647,7 @@ export function createApiApp(
   registerCountdownRoutes(app, {
     store: countdownStore,
     getClientIp,
+    realtimeHub: countdownRealtime,
   });
 
   app.get('/api/audio/universal/status', (_req: Request, res: Response) => {
@@ -1052,9 +1068,11 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`A Year of Us v3.4.0 server listening on http://localhost:${PORT}`);
   });
+  const countdownHub = attachCountdownWebSocketServer(server, app);
 
   const shutdown = (signal: string) => {
     clearInterval(sweepTimer);
+    countdownHub?.close();
     console.log(`Received ${signal}; shutting down gracefully...`);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();

@@ -37,6 +37,7 @@ import { ARTWORK_PRESET_OPTIONS, isSafeMediaUrl, resolveEventArtworkUrl } from '
 import {
   createCountdown,
   getAuthoritativeNowMs,
+  subscribeAuthoritativeTick,
   updateCountdown,
 } from '../../lib/countdowns/countdownClient';
 import { DEFAULT_CHOREOGRAPHY_PRESETS } from '../../celebration-animations/presets/choreographyPresets';
@@ -215,8 +216,7 @@ export default function CountdownCreationStudio({
   );
 
   useEffect(() => {
-    const t = window.setInterval(() => setNowMs(getAuthoritativeNowMs()), 1000);
-    return () => window.clearInterval(t);
+    return subscribeAuthoritativeTick(setNowMs);
   }, []);
 
   const applyTemplate = (templateId: string) => {

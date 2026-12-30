@@ -29,16 +29,24 @@ import {
   fetchCountdowns,
   fetchMyCountdowns,
   getAuthoritativeNowMs,
+  getOrCreateParticipantId,
   leaveCountdown,
   loadNotificationLog,
   loadNotificationPrefs,
   loadSavedEventIds,
   saveNotificationLog,
   saveNotificationPrefs,
+  subscribeAuthoritativeTick,
   syncServerClock,
   toggleSavedEventId,
   updateCountdown,
 } from '../../lib/countdowns/countdownClient';
+import {
+  subscribeCatalogRealtime,
+  subscribeLocalSync,
+  subscribeMineRealtime,
+  type CountdownRealtimeEventMessage,
+} from '../../lib/countdowns/countdownRealtime';
 import { requestLocalNotificationPermission } from '../../lib/localNotifications';
 
 interface MyCountdownsDashboardProps {
@@ -85,42 +93,163 @@ export default function MyCountdownsDashboard({
   const [prefs, setPrefs] = useState<CountdownNotificationPrefs>(() => loadNotificationPrefs());
   const [notifLog, setNotifLog] = useState<CountdownNotificationRecord[]>(() => loadNotificationLog());
   const browserTz = useMemo(() => getBrowserTimeZone(), []);
+  const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await syncServerClock();
-      const [mine, catalog] = await Promise.all([
-        fetchMyCountdowns(firebaseUid),
-        fetchCountdowns({ pageSize: 50 }, firebaseUid),
-      ]);
-      setCreated(Array.isArray(mine.created) ? mine.created : []);
-      setJoined(Array.isArray(mine.joined) ? mine.joined : []);
-      const currentSaved = loadSavedEventIds();
-      setSavedIds(currentSaved);
-      const byId = new Map<string, CountdownEvent>();
-      for (const e of [...catalog.events, ...mine.created, ...mine.joined]) byId.set(e.id, e);
-      setSavedEvents(currentSaved.map(id => byId.get(id)).filter((e): e is CountdownEvent => Boolean(e)));
-      setNowMs(getAuthoritativeNowMs());
-      setNotifLog(loadNotificationLog());
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to load your countdowns.';
-      setError(msg);
-      onToast(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [firebaseUid, onToast]);
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        await syncServerClock();
+        const [mine, catalog] = await Promise.all([
+          fetchMyCountdowns(firebaseUid),
+          fetchCountdowns({ pageSize: 50 }, firebaseUid),
+        ]);
+        setCreated(Array.isArray(mine.created) ? mine.created : []);
+        setJoined(Array.isArray(mine.joined) ? mine.joined : []);
+        const currentSaved = loadSavedEventIds();
+        setSavedIds(currentSaved);
+        const byId = new Map<string, CountdownEvent>();
+        for (const e of [...catalog.events, ...mine.created, ...mine.joined]) byId.set(e.id, e);
+        setSavedEvents(currentSaved.map(id => byId.get(id)).filter((e): e is CountdownEvent => Boolean(e)));
+        setNowMs(getAuthoritativeNowMs());
+        setNotifLog(loadNotificationLog());
+      } catch (err) {
+        if (!silent) {
+          const msg = err instanceof Error ? err.message : 'Unable to load your countdowns.';
+          setError(msg);
+          onToast(msg);
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [firebaseUid, onToast]
+  );
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
 
   useEffect(() => {
-    const t = window.setInterval(() => setNowMs(getAuthoritativeNowMs()), 1000);
-    return () => window.clearInterval(t);
+    return subscribeAuthoritativeTick(setNowMs);
   }, []);
+
+  useEffect(() => {
+    const patchListEvent = (list: CountdownEvent[], ev: CountdownEvent) =>
+      list.some(x => x.id === ev.id) ? list.map(x => (x.id === ev.id ? ev : x)) : list;
+
+    const patchListMetrics = (list: CountdownEvent[], eventId: string, metrics: CountdownEvent['metrics']) =>
+      list.some(x => x.id === eventId)
+        ? list.map(x => (x.id === eventId ? { ...x, metrics: { ...x.metrics, ...metrics } } : x))
+        : list;
+
+    const handleMsg = (msg: CountdownRealtimeEventMessage) => {
+      if ((msg.type === 'event:updated' || msg.type === 'catalog:upsert') && msg.event) {
+        const incoming = msg.event;
+        setCreated(prev => {
+          const idx = prev.findIndex(e => e.id === incoming.id);
+          if (idx >= 0) return prev.map(e => (e.id === incoming.id ? incoming : e));
+          if (incoming.kind === 'personal' && incoming.ownerId === participantId) {
+            return [incoming, ...prev];
+          }
+          return prev;
+        });
+        setSavedEvents(prev => patchListEvent(prev, incoming));
+        if (msg.membershipChangedFor?.participantId === participantId) {
+          const action = msg.membershipChangedFor.action;
+          setJoined(prev =>
+            action === 'joined'
+              ? prev.some(e => e.id === incoming.id)
+                ? prev.map(e => (e.id === incoming.id ? incoming : e))
+                : [incoming, ...prev]
+              : prev.filter(e => e.id !== incoming.id)
+          );
+        } else {
+          setJoined(prev => patchListEvent(prev, incoming));
+        }
+        return;
+      }
+
+      if ((msg.type === 'event:deleted' || msg.type === 'catalog:remove') && msg.eventId) {
+        const removedId = msg.eventId;
+        setCreated(prev => prev.filter(e => e.id !== removedId));
+        setJoined(prev => prev.filter(e => e.id !== removedId));
+        setSavedEvents(prev => prev.filter(e => e.id !== removedId));
+        return;
+      }
+
+      if (msg.type === 'event:presence' && msg.eventId && typeof msg.liveViewers === 'number') {
+        const live = msg.liveViewers;
+        const targetId = msg.eventId;
+        const applyPresence = (list: CountdownEvent[]) =>
+          list.map(ev =>
+            ev.id === targetId ? { ...ev, metrics: { ...ev.metrics, liveViewers: live } } : ev
+          );
+        setCreated(applyPresence);
+        setJoined(applyPresence);
+        setSavedEvents(applyPresence);
+        return;
+      }
+
+      if (
+        (msg.type === 'wish:added' ||
+          msg.type === 'wish:updated' ||
+          msg.type === 'wish:deleted' ||
+          msg.type === 'event:reaction') &&
+        msg.eventId &&
+        msg.metrics
+      ) {
+        const nextMetrics = msg.metrics;
+        const targetId = msg.eventId;
+        setCreated(prev => patchListMetrics(prev, targetId, nextMetrics));
+        setJoined(prev => patchListMetrics(prev, targetId, nextMetrics));
+        setSavedEvents(prev => patchListMetrics(prev, targetId, nextMetrics));
+        return;
+      }
+
+      if (msg.type === 'catalog:synced') {
+        void loadAll(true);
+      }
+    };
+
+    const unsubMine = subscribeMineRealtime(participantId, handleMsg, () => {
+      void loadAll(true);
+    });
+    const unsubCatalog = subscribeCatalogRealtime(handleMsg);
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (sig.kind === 'saved-ids') {
+        setSavedIds(sig.savedIds);
+        void loadAll(true);
+      } else if (sig.kind === 'notif-prefs') {
+        setPrefs(sig.prefs);
+      } else if (sig.kind === 'notif-log') {
+        setNotifLog(sig.records);
+      } else if (sig.kind === 'catalog-upsert') {
+        handleMsg({ type: 'catalog:upsert', event: sig.event });
+      } else if (sig.kind === 'catalog-remove' || sig.kind === 'event-deleted') {
+        handleMsg({ type: 'event:deleted', eventId: sig.eventId });
+      } else if (sig.kind === 'event-updated') {
+        handleMsg({
+          type: 'event:updated',
+          event: sig.event,
+          membershipChangedFor: sig.membershipChangedFor,
+        });
+      } else if (sig.kind === 'mine-dirty') {
+        void loadAll(true);
+      }
+    });
+
+    return () => {
+      unsubMine();
+      unsubCatalog();
+      unsubLocal();
+    };
+  }, [participantId, loadAll]);
 
   const allUpcoming = useMemo(() => {
     const map = new Map<string, CountdownEvent>();

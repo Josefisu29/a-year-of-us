@@ -1,9 +1,10 @@
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import type {
   CountdownEvent,
   CountdownListQuery,
   CountdownMemberRecord,
   CountdownWish,
+  CountdownWishReport,
 } from '../../types/countdown';
 import { db } from '../firebase';
 import {
@@ -11,6 +12,7 @@ import {
   normalizeCountdownEvent,
   queryCountdownEvents,
 } from './officialCatalog';
+import { emitLocalSyncSignal } from './countdownRealtime';
 
 const SERVERLESS_STATE_KEY = 'ayou_serverless_countdowns_v1';
 
@@ -18,6 +20,9 @@ interface ServerlessState {
   personalEvents: CountdownEvent[];
   joinedByEvent: Record<string, Record<string, CountdownMemberRecord>>;
   wishesByEvent: Record<string, CountdownWish[]>;
+  wishReactionsByEvent?: Record<string, Record<string, Record<string, string[]>>>; // eventId -> wishId -> participantId -> emojis
+  stageReactionsByEvent?: Record<string, Record<string, number>>;
+  reports?: CountdownWishReport[];
 }
 
 function emptyState(): ServerlessState {
@@ -25,6 +30,9 @@ function emptyState(): ServerlessState {
     personalEvents: [],
     joinedByEvent: {},
     wishesByEvent: {},
+    wishReactionsByEvent: {},
+    stageReactionsByEvent: {},
+    reports: [],
   };
 }
 
@@ -44,6 +52,15 @@ function loadServerlessState(): ServerlessState {
         parsed.joinedByEvent && typeof parsed.joinedByEvent === 'object' ? parsed.joinedByEvent : {},
       wishesByEvent:
         parsed.wishesByEvent && typeof parsed.wishesByEvent === 'object' ? parsed.wishesByEvent : {},
+      wishReactionsByEvent:
+        parsed.wishReactionsByEvent && typeof parsed.wishReactionsByEvent === 'object'
+          ? parsed.wishReactionsByEvent
+          : {},
+      stageReactionsByEvent:
+        parsed.stageReactionsByEvent && typeof parsed.stageReactionsByEvent === 'object'
+          ? parsed.stageReactionsByEvent
+          : {},
+      reports: Array.isArray(parsed.reports) ? parsed.reports : [],
     };
   } catch {
     return emptyState();
@@ -100,9 +117,99 @@ export async function fetchPublicFirestoreCountdowns(): Promise<CountdownEvent[]
   }
 }
 
+/**
+ * Live Firestore onSnapshot listener for public Countdown events when operating without Express.
+ */
+export function subscribeFirestorePublicCountdowns(
+  onUpdate: (events: CountdownEvent[]) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  try {
+    const q = query(
+      collection(db, 'countdownEvents'),
+      where('privacy', '==', 'public'),
+      where('lifecycleStatus', '==', 'published')
+    );
+    return onSnapshot(
+      q,
+      snap => {
+        const events: CountdownEvent[] = [];
+        snap.forEach(docSnap => {
+          const normalized = normalizeCountdownEvent({ id: docSnap.id, ...docSnap.data() }, docSnap.id);
+          if (normalized && normalized.privacy === 'public' && normalized.lifecycleStatus === 'published') {
+            events.push(normalized);
+          }
+        });
+        cachedFirestorePublicEvents = { fetchedAtMs: Date.now(), events };
+        onUpdate(events);
+      },
+      () => {
+        // Offline / unconfigured Firestore degrades gracefully without throwing
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Live Firestore onSnapshot listener for approved wishes on a public Countdown event.
+ */
+export function subscribeFirestoreEventWishes(
+  eventId: string,
+  onUpdate: (wishes: CountdownWish[]) => void
+): () => void {
+  if (typeof window === 'undefined' || !eventId) return () => {};
+  try {
+    const q = query(
+      collection(db, 'countdownEvents', eventId, 'wishes'),
+      where('moderationStatus', '==', 'approved')
+    );
+    return onSnapshot(
+      q,
+      snap => {
+        const wishes: CountdownWish[] = [];
+        snap.forEach(docSnap => {
+          const d = docSnap.data() as Partial<CountdownWish>;
+          wishes.push({
+            id: docSnap.id,
+            eventId,
+            authorId: String(d.authorId || 'guest'),
+            authorName: String(d.authorName || 'Community Member'),
+            countryCode: typeof d.countryCode === 'string' ? d.countryCode : undefined,
+            message: String(d.message || ''),
+            groupScope: d.groupScope === 'group' ? 'group' : 'global',
+            groupId: typeof d.groupId === 'string' ? d.groupId : undefined,
+            moderationStatus: 'approved',
+            reactionCounts:
+              d.reactionCounts && typeof d.reactionCounts === 'object' ? d.reactionCounts : {},
+            reportCount: Number(d.reportCount || 0),
+            createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+          });
+        });
+        wishes.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        onUpdate(wishes);
+      },
+      () => {
+        // Graceful degradation if unauthenticated/blocked/offline
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
 function hydrateServerlessMetrics(ev: CountdownEvent, state: ServerlessState): CountdownEvent {
   const members = Object.values(state.joinedByEvent[ev.id] || {});
   const wishes = (state.wishesByEvent[ev.id] || []).filter(w => w.moderationStatus === 'approved');
+  const wishReactions = wishes.reduce(
+    (sum, w) => sum + Object.values(w.reactionCounts || {}).reduce((a, b) => a + b, 0),
+    0
+  );
+  const stageReactions = Object.values(state.stageReactionsByEvent?.[ev.id] || {}).reduce(
+    (a, b) => a + b,
+    0
+  );
   return {
     ...ev,
     metrics: {
@@ -110,8 +217,30 @@ function hydrateServerlessMetrics(ev: CountdownEvent, state: ServerlessState): C
       verifiedParticipants: Math.max(ev.metrics.verifiedParticipants, members.length),
       activeMembers: Math.max(ev.metrics.activeMembers, members.length),
       wishCount: Math.max(ev.metrics.wishCount, wishes.length),
+      reactionCount: Math.max(ev.metrics.reactionCount, wishReactions + stageReactions),
     },
   };
+}
+
+function buildServerlessParticipantSummary(evId: string, state: ServerlessState) {
+  const membersMap = state.joinedByEvent[evId] || {};
+  const recentParticipants = Object.values(membersMap)
+    .filter(m => m.showDisplayName)
+    .sort((a, b) => Date.parse(b.joinedAt) - Date.parse(a.joinedAt))
+    .slice(0, 16)
+    .map(m => ({ displayName: m.displayName, countryCode: m.countryCode, joinedAt: m.joinedAt }));
+
+  const countryMap = new Map<string, number>();
+  for (const m of Object.values(membersMap)) {
+    if (m.countryCode) {
+      countryMap.set(m.countryCode, (countryMap.get(m.countryCode) || 0) + 1);
+    }
+  }
+  const countryBreakdown = Array.from(countryMap.entries())
+    .map(([countryCode, count]) => ({ countryCode, count }))
+    .sort((a, b) => b.count - a.count);
+
+  return { countryBreakdown, recentParticipants };
 }
 
 async function getMergedServerlessCatalog(
@@ -208,29 +337,16 @@ export async function getServerlessCountdownDetail(
 
   const membersMap = state.joinedByEvent[found.id] || {};
   const myMembership = participantId ? membersMap[participantId] || null : null;
-  const recentParticipants = Object.values(membersMap)
-    .filter(m => m.showDisplayName)
-    .slice(0, 20)
-    .map(m => ({ displayName: m.displayName, countryCode: m.countryCode, joinedAt: m.joinedAt }));
-
-  const countryMap = new Map<string, number>();
-  for (const m of Object.values(membersMap)) {
-    if (m.countryCode) {
-      countryMap.set(m.countryCode, (countryMap.get(m.countryCode) || 0) + 1);
-    }
-  }
+  const { countryBreakdown, recentParticipants } = buildServerlessParticipantSummary(found.id, state);
 
   return {
     event: found,
     joined: Boolean(myMembership),
     myMembership,
     isOwner,
-    countryBreakdown: Array.from(countryMap.entries()).map(([countryCode, count]) => ({
-      countryCode,
-      count,
-    })),
+    countryBreakdown,
     recentParticipants,
-    stageReactions: {},
+    stageReactions: { ...(state.stageReactionsByEvent?.[found.id] || {}) },
   };
 }
 
@@ -268,8 +384,16 @@ export async function joinServerlessCountdown(
     };
     saveServerlessState(state);
   }
+  const hydrated = hydrateServerlessMetrics(target, state);
+  const summary = buildServerlessParticipantSummary(target.id, state);
+  emitLocalSyncSignal({
+    kind: 'event-updated',
+    event: hydrated,
+    ...summary,
+    membershipChangedFor: { participantId, action: 'joined' },
+  });
   return {
-    event: hydrateServerlessMetrics(target, state),
+    event: hydrated,
     membership,
     alreadyJoined: Boolean(existing),
   };
@@ -289,20 +413,38 @@ export async function leaveServerlessCountdown(
     delete state.joinedByEvent[target.id][participantId];
     saveServerlessState(state);
   }
+  const hydrated = hydrateServerlessMetrics(target, state);
+  if (had) {
+    const summary = buildServerlessParticipantSummary(target.id, state);
+    emitLocalSyncSignal({
+      kind: 'event-updated',
+      event: hydrated,
+      ...summary,
+      membershipChangedFor: { participantId, action: 'left' },
+    });
+  }
   return {
-    event: hydrateServerlessMetrics(target, state),
+    event: hydrated,
     removed: had,
   };
 }
 
-export function listServerlessWishes(eventId: string): {
+export function listServerlessWishes(
+  eventId: string,
+  participantId?: string
+): {
   wishes: CountdownWish[];
   total: number;
   page: number;
   pageSize: number;
 } {
   const state = loadServerlessState();
-  const wishes = (state.wishesByEvent[eventId] || []).filter(w => w.moderationStatus === 'approved');
+  const wishes = (state.wishesByEvent[eventId] || [])
+    .filter(w => w.moderationStatus === 'approved')
+    .map(w => ({
+      ...w,
+      reactedByMe: participantId ? state.wishReactionsByEvent?.[eventId]?.[w.id]?.[participantId] || [] : [],
+    }));
   return { wishes, total: wishes.length, page: 1, pageSize: 24 };
 }
 
@@ -330,7 +472,100 @@ export function postServerlessWish(
   };
   state.wishesByEvent[eventId] = [wish, ...(state.wishesByEvent[eventId] || [])].slice(0, 100);
   saveServerlessState(state);
-  return { wish };
+  emitLocalSyncSignal({ kind: 'wish-added', eventId, wish });
+  return { wish: { ...wish, reactedByMe: [] } };
+}
+
+export function deleteServerlessWish(
+  eventId: string,
+  wishId: string,
+  participantId: string
+): { deleted: true; wishId: string } {
+  const state = loadServerlessState();
+  const list = state.wishesByEvent[eventId] || [];
+  const idx = list.findIndex(w => w.id === wishId);
+  if (idx === -1) throw new Error('Wish not found.');
+  const ownerMatch = state.personalEvents.some(e => e.id === eventId && e.ownerId === participantId);
+  if (list[idx].authorId !== participantId && !ownerMatch) {
+    throw new Error('You can only delete your own wishes.');
+  }
+  list.splice(idx, 1);
+  saveServerlessState(state);
+  emitLocalSyncSignal({ kind: 'wish-deleted', eventId, wishId });
+  return { deleted: true, wishId };
+}
+
+export function reactToServerlessWish(
+  eventId: string,
+  wishId: string,
+  participantId: string,
+  emoji: string
+): { wish: CountdownWish } {
+  const state = loadServerlessState();
+  const wish = (state.wishesByEvent[eventId] || []).find(w => w.id === wishId);
+  if (!wish) throw new Error('Wish not found.');
+  if (!state.wishReactionsByEvent) state.wishReactionsByEvent = {};
+  if (!state.wishReactionsByEvent[eventId]) state.wishReactionsByEvent[eventId] = {};
+  if (!state.wishReactionsByEvent[eventId][wishId]) state.wishReactionsByEvent[eventId][wishId] = {};
+  const mine = new Set(state.wishReactionsByEvent[eventId][wishId][participantId] || []);
+  if (mine.has(emoji)) {
+    mine.delete(emoji);
+    wish.reactionCounts[emoji] = Math.max(0, (wish.reactionCounts[emoji] || 1) - 1);
+  } else {
+    mine.add(emoji);
+    wish.reactionCounts[emoji] = (wish.reactionCounts[emoji] || 0) + 1;
+  }
+  state.wishReactionsByEvent[eventId][wishId][participantId] = Array.from(mine);
+  saveServerlessState(state);
+  const broadcastWish: CountdownWish = { ...wish, reactedByMe: undefined };
+  emitLocalSyncSignal({ kind: 'wish-updated', eventId, wish: broadcastWish });
+  return { wish: { ...wish, reactedByMe: Array.from(mine) } };
+}
+
+export function reportServerlessWish(
+  eventId: string,
+  wishId: string,
+  reporterId: string,
+  reason: string
+): { report: CountdownWishReport } {
+  const state = loadServerlessState();
+  const wish = (state.wishesByEvent[eventId] || []).find(w => w.id === wishId);
+  if (!wish) throw new Error('Wish not found.');
+  wish.reportCount += 1;
+  const report: CountdownWishReport = {
+    id: `rep_${Date.now().toString(36)}`,
+    eventId,
+    wishId,
+    reporterId,
+    reason: reason.trim().slice(0, 200) || 'Inappropriate content',
+    status: 'open',
+    createdAt: new Date().toISOString(),
+  };
+  state.reports = [report, ...(state.reports || [])].slice(0, 50);
+  saveServerlessState(state);
+  emitLocalSyncSignal({ kind: 'wish-updated', eventId, wish: { ...wish, reactedByMe: undefined } });
+  return { report };
+}
+
+export function sendServerlessStageReaction(
+  eventId: string,
+  emoji: string
+): { reactionCounts: Record<string, number>; totalReactions: number } {
+  const state = loadServerlessState();
+  if (!state.stageReactionsByEvent) state.stageReactionsByEvent = {};
+  if (!state.stageReactionsByEvent[eventId]) state.stageReactionsByEvent[eventId] = {};
+  state.stageReactionsByEvent[eventId][emoji] = (state.stageReactionsByEvent[eventId][emoji] || 0) + 1;
+  saveServerlessState(state);
+  const reactionCounts = { ...state.stageReactionsByEvent[eventId] };
+  const totalReactions = Object.values(reactionCounts).reduce((a, b) => a + b, 0);
+  emitLocalSyncSignal({
+    kind: 'stage-reaction',
+    eventId,
+    emoji,
+    reactionCounts,
+    totalReactions,
+  });
+  return { reactionCounts, totalReactions };
 }
 
 export function createServerlessPersonalCountdown(
@@ -359,5 +594,64 @@ export function createServerlessPersonalCountdown(
   }
   state.personalEvents.unshift(normalized);
   saveServerlessState(state);
+  emitLocalSyncSignal({ kind: 'catalog-upsert', event: normalized });
+  emitLocalSyncSignal({ kind: 'mine-dirty' });
   return { event: normalized, ownerSecret: `local_${id}` };
+}
+
+export function updateServerlessCountdown(
+  eventId: string,
+  patch: Record<string, unknown>,
+  participantId: string
+): { event: CountdownEvent } {
+  const state = loadServerlessState();
+  const idx = state.personalEvents.findIndex(e => e.id === eventId && e.ownerId === participantId);
+  if (idx === -1) {
+    throw new Error('You do not have permission to edit this countdown offline.');
+  }
+  const existing = state.personalEvents[idx];
+  const merged = normalizeCountdownEvent(
+    {
+      ...existing,
+      ...patch,
+      visual:
+        patch.visual && typeof patch.visual === 'object'
+          ? { ...existing.visual, ...(patch.visual as Record<string, unknown>) }
+          : existing.visual,
+      audio:
+        patch.audio && typeof patch.audio === 'object'
+          ? { ...existing.audio, ...(patch.audio as Record<string, unknown>) }
+          : existing.audio,
+      afterglow:
+        patch.afterglow && typeof patch.afterglow === 'object'
+          ? { ...existing.afterglow, ...(patch.afterglow as Record<string, unknown>) }
+          : existing.afterglow,
+      id: existing.id,
+      slug: existing.slug,
+      kind: existing.kind,
+      ownerId: existing.ownerId,
+      updatedAt: new Date().toISOString(),
+    },
+    existing.id
+  );
+  if (!merged) throw new Error('Invalid countdown update.');
+  state.personalEvents[idx] = merged;
+  saveServerlessState(state);
+  const hydrated = hydrateServerlessMetrics(merged, state);
+  const summary = buildServerlessParticipantSummary(merged.id, state);
+  emitLocalSyncSignal({ kind: 'event-updated', event: hydrated, ...summary });
+  return { event: hydrated };
+}
+
+export function deleteServerlessCountdown(eventId: string, participantId: string): void {
+  const state = loadServerlessState();
+  const idx = state.personalEvents.findIndex(e => e.id === eventId && e.ownerId === participantId);
+  if (idx === -1) {
+    throw new Error('You do not have permission to delete this countdown.');
+  }
+  state.personalEvents.splice(idx, 1);
+  delete state.joinedByEvent[eventId];
+  delete state.wishesByEvent[eventId];
+  saveServerlessState(state);
+  emitLocalSyncSignal({ kind: 'event-deleted', eventId });
 }

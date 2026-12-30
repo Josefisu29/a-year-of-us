@@ -27,11 +27,20 @@ import { resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
 import {
   fetchCountdowns,
   getAuthoritativeNowMs,
+  getOrCreateParticipantId,
   joinCountdown,
   loadSavedEventIds,
+  subscribeAuthoritativeTick,
   syncServerClock,
   toggleSavedEventId,
 } from '../../lib/countdowns/countdownClient';
+import { getBackendMountedHint } from '../../lib/countdowns/countdownClock';
+import {
+  subscribeCatalogRealtime,
+  subscribeLocalSync,
+  type CountdownRealtimeEventMessage,
+} from '../../lib/countdowns/countdownRealtime';
+import { subscribeFirestorePublicCountdowns } from '../../lib/countdowns/serverlessCountdownSource';
 
 interface ExploreEventsViewProps {
   firebaseUid?: string | null;
@@ -71,7 +80,9 @@ export default function ExploreEventsView({
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
   const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
   const requestSeqRef = useRef(0);
+  const resyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pageSize = 12;
 
   useEffect(() => {
@@ -93,53 +104,180 @@ export default function ExploreEventsView({
     return () => window.clearTimeout(t);
   }, [search]);
 
-  const loadCatalog = useCallback(async () => {
-    const reqId = ++requestSeqRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      await syncServerClock();
-      const res = await fetchCountdowns(
-        {
-          search: debouncedSearch || undefined,
-          category,
-          region,
-          dateFilter,
-          kind,
-          sort,
-          page,
-          pageSize,
-        },
-        firebaseUid
-      );
-      if (reqId !== requestSeqRef.current) return;
-      setEvents(Array.isArray(res.events) ? res.events : []);
-      setTotal(typeof res.total === 'number' ? res.total : 0);
-      setJoinedIds(Array.isArray(res.joinedIds) ? res.joinedIds : []);
-      setNowMs(getAuthoritativeNowMs());
-    } catch (err) {
-      if (reqId !== requestSeqRef.current) return;
-      setEvents([]);
-      setTotal(0);
-      setError(err instanceof Error ? err.message : 'Unable to load the Event Universe right now.');
-    } finally {
-      if (reqId === requestSeqRef.current) {
-        setLoading(false);
+  const loadCatalog = useCallback(
+    async (silent = false) => {
+      const reqId = ++requestSeqRef.current;
+      if (!silent) {
+        setLoading(true);
+        setError(null);
       }
-    }
-  }, [debouncedSearch, category, region, dateFilter, kind, sort, page, firebaseUid]);
+      try {
+        await syncServerClock();
+        const res = await fetchCountdowns(
+          {
+            search: debouncedSearch || undefined,
+            category,
+            region,
+            dateFilter,
+            kind,
+            sort,
+            page,
+            pageSize,
+          },
+          firebaseUid
+        );
+        if (reqId !== requestSeqRef.current) return;
+        setEvents(Array.isArray(res.events) ? res.events : []);
+        setTotal(typeof res.total === 'number' ? res.total : 0);
+        setJoinedIds(Array.isArray(res.joinedIds) ? res.joinedIds : []);
+        setNowMs(getAuthoritativeNowMs());
+      } catch (err) {
+        if (reqId !== requestSeqRef.current) return;
+        if (!silent) {
+          setEvents([]);
+          setTotal(0);
+          setError(err instanceof Error ? err.message : 'Unable to load the Event Universe right now.');
+        }
+      } finally {
+        if (!silent && reqId === requestSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [debouncedSearch, category, region, dateFilter, kind, sort, page, firebaseUid]
+  );
 
   useEffect(() => {
-    void loadCatalog();
+    void loadCatalog(false);
     return () => {
       requestSeqRef.current += 1;
     };
   }, [loadCatalog]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(getAuthoritativeNowMs()), 1000);
-    return () => window.clearInterval(timer);
+    return subscribeAuthoritativeTick(setNowMs);
   }, []);
+
+  useEffect(() => {
+    const scheduleSilentResync = () => {
+      if (resyncTimerRef.current !== null) return;
+      resyncTimerRef.current = setTimeout(() => {
+        resyncTimerRef.current = null;
+        void loadCatalog(true);
+      }, 250);
+    };
+
+    const handleRealtimeMsg = (msg: CountdownRealtimeEventMessage) => {
+      if ((msg.type === 'catalog:upsert' || msg.type === 'event:updated') && msg.event) {
+        const incoming = msg.event;
+        if (msg.membershipChangedFor?.participantId === participantId) {
+          const action = msg.membershipChangedFor.action;
+          setJoinedIds(prev =>
+            action === 'joined'
+              ? prev.includes(incoming.id)
+                ? prev
+                : [...prev, incoming.id]
+              : prev.filter(id => id !== incoming.id)
+          );
+        }
+        const stillPublic = incoming.privacy === 'public' && incoming.lifecycleStatus === 'published';
+        setEvents(prev => {
+          const idx = prev.findIndex(e => e.id === incoming.id);
+          if (idx >= 0) {
+            if (!stillPublic) {
+              scheduleSilentResync();
+              return prev.filter(e => e.id !== incoming.id);
+            }
+            const next = prev.slice();
+            next[idx] = incoming;
+            return next;
+          }
+          if (stillPublic) {
+            scheduleSilentResync();
+          }
+          return prev;
+        });
+        return;
+      }
+
+      if ((msg.type === 'catalog:remove' || msg.type === 'event:deleted') && msg.eventId) {
+        const removedId = msg.eventId;
+        setEvents(prev => prev.filter(e => e.id !== removedId));
+        setJoinedIds(prev => prev.filter(id => id !== removedId));
+        scheduleSilentResync();
+        return;
+      }
+
+      if (msg.type === 'event:presence' && msg.eventId && typeof msg.liveViewers === 'number') {
+        const live = msg.liveViewers;
+        const targetId = msg.eventId;
+        setEvents(prev =>
+          prev.map(ev =>
+            ev.id === targetId ? { ...ev, metrics: { ...ev.metrics, liveViewers: live } } : ev
+          )
+        );
+        return;
+      }
+
+      if (
+        (msg.type === 'wish:added' ||
+          msg.type === 'wish:updated' ||
+          msg.type === 'wish:deleted' ||
+          msg.type === 'event:reaction') &&
+        msg.eventId &&
+        msg.metrics
+      ) {
+        const nextMetrics = msg.metrics;
+        const targetId = msg.eventId;
+        setEvents(prev =>
+          prev.map(ev =>
+            ev.id === targetId ? { ...ev, metrics: { ...ev.metrics, ...nextMetrics } } : ev
+          )
+        );
+        return;
+      }
+
+      if (msg.type === 'catalog:synced') {
+        void loadCatalog(true);
+      }
+    };
+
+    const unsubCatalog = subscribeCatalogRealtime(handleRealtimeMsg, () => {
+      void loadCatalog(true);
+    });
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (sig.kind === 'saved-ids') {
+        setSavedIds(sig.savedIds);
+      } else if (sig.kind === 'catalog-upsert') {
+        handleRealtimeMsg({ type: 'catalog:upsert', event: sig.event });
+      } else if (sig.kind === 'catalog-remove' || sig.kind === 'event-deleted') {
+        handleRealtimeMsg({ type: 'event:deleted', eventId: sig.eventId });
+      } else if (sig.kind === 'event-updated') {
+        handleRealtimeMsg({
+          type: 'event:updated',
+          event: sig.event,
+          membershipChangedFor: sig.membershipChangedFor,
+        });
+      }
+    });
+
+    let unsubFirestore = () => {};
+    if (getBackendMountedHint()?.available === false) {
+      unsubFirestore = subscribeFirestorePublicCountdowns(() => {
+        scheduleSilentResync();
+      });
+    }
+
+    return () => {
+      unsubCatalog();
+      unsubLocal();
+      unsubFirestore();
+      if (resyncTimerRef.current !== null) {
+        clearTimeout(resyncTimerRef.current);
+        resyncTimerRef.current = null;
+      }
+    };
+  }, [participantId, loadCatalog]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 

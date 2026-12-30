@@ -104,7 +104,7 @@
         "shareCount": 1,
         "impressions": 0,
         "visits": 0,
-        "stageVisits": 34,
+        "stageVisits": 46,
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
@@ -772,8 +772,35 @@
       "updatedAt": "2026-12-30T10:16:45.682Z"
     }
   ],
-  "members": {},
-  "wishes": {},
+  "members": {
+    "gen-new-year-2027": {
+      "guest_u50fetpdmyadhnif": {
+        "eventId": "gen-new-year-2027",
+        "participantId": "guest_u50fetpdmyadhnif",
+        "displayName": "Tab1 Guest",
+        "showDisplayName": true,
+        "notificationsEnabled": true,
+        "joinedAt": "2026-12-30T16:54:39.705Z",
+        "updatedAt": "2026-12-30T16:54:39.705Z"
+      }
+    }
+  },
+  "wishes": {
+    "gen-new-year-2027": [
+      {
+        "id": "wish-956220825b33",
+        "eventId": "gen-new-year-2027",
+        "authorId": "guest_u50fetpdmyadhnif",
+        "authorName": "Tab1 Guest",
+        "message": "Hello from Tab 1 realtime!",
+        "groupScope": "global",
+        "moderationStatus": "approved",
+        "reactionCounts": {},
+        "reportCount": 0,
+        "createdAt": "2026-12-30T16:54:50.497Z"
+      }
+    ]
+  },
   "wishReactions": {},
   "reports": [],
   "invitations": {},
@@ -783,7 +810,8 @@
   "groupMembers": {},
   "stageReactions": {
     "gen-new-year-2027": {
-      "❤️": 1
+      "❤️": 1,
+      "🎉": 1
     }
   },
   "auditLogs": []

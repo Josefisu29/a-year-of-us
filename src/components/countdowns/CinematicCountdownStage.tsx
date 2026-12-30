@@ -60,6 +60,7 @@ import {
   fetchPrivateGroups,
   fetchWishes,
   getAuthoritativeNowMs,
+  getEventPasscodeToken,
   getOrCreateParticipantId,
   joinCountdown,
   joinPrivateGroup,
@@ -72,11 +73,20 @@ import {
   revokeCountdownInvitation,
   sendLiveHeartbeat,
   sendStageReaction,
+  subscribeAuthoritativeTick,
   syncServerClock,
   toggleSavedEventId,
   trackCountdownAnalytics,
   unlockCountdownPasscode,
 } from '../../lib/countdowns/countdownClient';
+import { getBackendMountedHint } from '../../lib/countdowns/countdownClock';
+import {
+  subscribeAnimationsRealtime,
+  subscribeEventRealtime,
+  subscribeLocalSync,
+  type CountdownRealtimeEventMessage,
+} from '../../lib/countdowns/countdownRealtime';
+import { subscribeFirestoreEventWishes } from '../../lib/countdowns/serverlessCountdownSource';
 import { findHardcodedSoundById } from '../../lib/sound/hardcodedSoundLibrary';
 import { resolvePreviewUrlForHardcodedSound } from '../SoundEffectsPickerModal';
 import {
@@ -229,6 +239,12 @@ export default function CinematicCountdownStage({
   const staticCardCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const wishPageRef = useRef(wishPage);
+  wishPageRef.current = wishPage;
+  const shareOpenRef = useRef(shareOpen);
+  shareOpenRef.current = shareOpen;
+  const isOwnerRef = useRef(isOwner);
+  isOwnerRef.current = isOwner;
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
   const currentParticipantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
@@ -244,41 +260,52 @@ export default function CinematicCountdownStage({
     [firebaseUid]
   );
 
-  const loadDetail = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setPasscodeLocked(false);
-    setPasscodeError(null);
-    try {
-      await syncServerClock();
-      const detail = await fetchCountdownDetail(eventId, { inviteToken, firebaseUid });
-      setEvent(detail.event);
-      setJoined(detail.joined);
-      setIsOwner(detail.isOwner);
-      setCountryBreakdown(detail.countryBreakdown);
-      setRecentParticipants(detail.recentParticipants);
-      setLiveViewers(detail.event.metrics.liveViewers || 0);
-      setStageReactions(detail.stageReactions || {});
-      setAudioVolume(detail.event.audio.defaultVolume ?? 0.45);
-      if (detail.myMembership) {
-        setDisplayName(detail.myMembership.displayName);
-        setShowDisplayName(detail.myMembership.showDisplayName);
-        setCountryCode(detail.myMembership.countryCode || '');
-      }
-      setNowMs(getAuthoritativeNowMs());
-      void trackCountdownAnalytics(detail.event.id, 'stage_visit');
-      void loadGroups(detail.event.id);
-    } catch (err) {
-      if (err instanceof CountdownApiError && err.passcodeProtected) {
-        setPasscodeLocked(true);
+  const loadDetail = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
         setError(null);
-      } else {
-        setError(err instanceof Error ? err.message : 'Unable to open this countdown stage.');
+        setPasscodeLocked(false);
+        setPasscodeError(null);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [eventId, inviteToken, firebaseUid, loadGroups]);
+      try {
+        await syncServerClock();
+        const detail = await fetchCountdownDetail(eventId, { inviteToken, firebaseUid });
+        setEvent(detail.event);
+        setJoined(detail.joined);
+        setIsOwner(detail.isOwner);
+        setCountryBreakdown(detail.countryBreakdown);
+        setRecentParticipants(detail.recentParticipants);
+        setLiveViewers(detail.event.metrics.liveViewers || 0);
+        setStageReactions(detail.stageReactions || {});
+        if (!silent) {
+          setAudioVolume(detail.event.audio.defaultVolume ?? 0.45);
+        }
+        if (detail.myMembership) {
+          setDisplayName(detail.myMembership.displayName);
+          setShowDisplayName(detail.myMembership.showDisplayName);
+          setCountryCode(detail.myMembership.countryCode || '');
+        }
+        setNowMs(getAuthoritativeNowMs());
+        if (!silent) {
+          void trackCountdownAnalytics(detail.event.id, 'stage_visit');
+        }
+        void loadGroups(detail.event.id);
+      } catch (err) {
+        if (err instanceof CountdownApiError && err.passcodeProtected) {
+          setPasscodeLocked(true);
+          setError(null);
+        } else if (!silent) {
+          setError(err instanceof Error ? err.message : 'Unable to open this countdown stage.');
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [eventId, inviteToken, firebaseUid, loadGroups]
+  );
 
   const loadWishList = useCallback(
     async (pageNum = 1, groupIdOverride?: string) => {
@@ -305,7 +332,7 @@ export default function CinematicCountdownStage({
   useEffect(() => {
     setActiveGroupId('');
     setStoryLocale('');
-    void loadDetail();
+    void loadDetail(false);
     void fetchPublishedAnimationConfig()
       .then(cfg => setPublishedAnimConfig(cfg))
       .catch(() => {
@@ -328,14 +355,12 @@ export default function CinematicCountdownStage({
       .catch(() => setOwnerInvitations([]));
   }, [shareOpen, isOwner, event?.id, firebaseUid]);
 
-  // Live clock ticking with visibility resync
+  // Shared phase-aligned authoritative UTC ticker with visibility resync
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(getAuthoritativeNowMs());
-    }, 1000);
+    const unsubTick = subscribeAuthoritativeTick(setNowMs);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void syncServerClock().then(() => {
+        void syncServerClock(true).then(() => {
           const syncedNow = getAuthoritativeNowMs();
           setNowMs(syncedNow);
           schedulerRef.current?.reconnect(syncedNow);
@@ -344,21 +369,257 @@ export default function CinematicCountdownStage({
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(timer);
+      unsubTick();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
-  // Live viewers ephemeral heartbeat
+  // Real-time bidirectional sync for this countdown stage (WebSocket + BroadcastChannel + Firestore)
+  useEffect(() => {
+    if (!event?.id) return;
+    const targetId = event.id;
+    const passcodeToken = getEventPasscodeToken(targetId) || getEventPasscodeToken(eventId);
+
+    const mergeIncomingWish = (incoming: CountdownWish, existing?: CountdownWish): CountdownWish => ({
+      ...incoming,
+      // Broadcast wish:updated omits per-viewer reactedByMe; preserve ours unless incoming carries it explicitly
+      reactedByMe: incoming.reactedByMe !== undefined ? incoming.reactedByMe : existing?.reactedByMe,
+    });
+
+    const handleStageMessage = (msg: CountdownRealtimeEventMessage) => {
+      if (msg.eventId && msg.eventId !== targetId && msg.type !== 'animations:updated') {
+        return;
+      }
+
+      if (msg.type === 'animations:updated' && msg.config) {
+        setPublishedAnimConfig(msg.config);
+        return;
+      }
+
+      if (msg.type === 'event:presence' && typeof msg.liveViewers === 'number') {
+        const nextLive = msg.liveViewers;
+        setLiveViewers(nextLive);
+        setEvent(prev =>
+          prev ? { ...prev, metrics: { ...prev.metrics, liveViewers: nextLive } } : prev
+        );
+        return;
+      }
+
+      if (msg.type === 'event:reaction' && msg.reactionCounts) {
+        setStageReactions(msg.reactionCounts);
+        if (msg.metrics) {
+          setEvent(prev =>
+            prev ? { ...prev, metrics: { ...prev.metrics, ...msg.metrics } } : prev
+          );
+        }
+        return;
+      }
+
+      if (msg.type === 'event:updated' && msg.event) {
+        const updatedEvent = msg.event;
+        setEvent(updatedEvent);
+        setLiveViewers(updatedEvent.metrics?.liveViewers ?? 0);
+        if (Array.isArray(msg.countryBreakdown)) setCountryBreakdown(msg.countryBreakdown);
+        if (Array.isArray(msg.recentParticipants)) setRecentParticipants(msg.recentParticipants);
+        if (msg.stageReactions) setStageReactions(msg.stageReactions);
+        if (msg.membershipChangedFor?.participantId === currentParticipantId) {
+          setJoined(msg.membershipChangedFor.action === 'joined');
+        }
+        return;
+      }
+
+      if (msg.type === 'event:deleted') {
+        setError('This countdown has been deleted.');
+        setEvent(null);
+        return;
+      }
+
+      if (msg.type === 'event:revoked') {
+        if (msg.passcodeProtected) {
+          setPasscodeLocked(true);
+        } else {
+          void loadDetail(true);
+        }
+        return;
+      }
+
+      if (msg.type === 'wish:added' && msg.wish) {
+        const incomingWish = msg.wish;
+        const matchesScope =
+          incomingWish.groupScope === 'group'
+            ? incomingWish.groupId === activeGroupId
+            : !activeGroupId;
+        if (msg.metrics) {
+          setEvent(prev =>
+            prev ? { ...prev, metrics: { ...prev.metrics, ...msg.metrics } } : prev
+          );
+        }
+        if (matchesScope && incomingWish.moderationStatus === 'approved') {
+          let incremented = false;
+          setWishes(prev => {
+            if (prev.some(w => w.id === incomingWish.id)) {
+              return prev.map(w =>
+                w.id === incomingWish.id ? mergeIncomingWish(incomingWish, w) : w
+              );
+            }
+            incremented = true;
+            if (wishPageRef.current !== 1) return prev;
+            return [incomingWish, ...prev].slice(0, 12);
+          });
+          if (incremented) {
+            setWishTotal(prev => prev + 1);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'wish:updated' && msg.wish) {
+        const incomingWish = msg.wish;
+        if (msg.metrics) {
+          setEvent(prev =>
+            prev ? { ...prev, metrics: { ...prev.metrics, ...msg.metrics } } : prev
+          );
+        }
+        const matchesScope =
+          incomingWish.groupScope === 'group'
+            ? incomingWish.groupId === activeGroupId
+            : !activeGroupId;
+        if (!matchesScope) return;
+        if (incomingWish.moderationStatus !== 'approved') {
+          setWishes(prev => {
+            if (!prev.some(w => w.id === incomingWish.id)) return prev;
+            setWishTotal(t => Math.max(0, t - 1));
+            return prev.filter(w => w.id !== incomingWish.id);
+          });
+          return;
+        }
+        setWishes(prev => {
+          const exists = prev.some(w => w.id === incomingWish.id);
+          if (exists) {
+            return prev.map(w =>
+              w.id === incomingWish.id ? mergeIncomingWish(incomingWish, w) : w
+            );
+          }
+          if (wishPageRef.current === 1) {
+            setWishTotal(t => t + 1);
+            return [incomingWish, ...prev].slice(0, 12);
+          }
+          return prev;
+        });
+        return;
+      }
+
+      if (msg.type === 'wish:deleted' && msg.wishId) {
+        const deadId = msg.wishId;
+        if (msg.metrics) {
+          setEvent(prev =>
+            prev ? { ...prev, metrics: { ...prev.metrics, ...msg.metrics } } : prev
+          );
+        }
+        setWishes(prev => {
+          if (!prev.some(w => w.id === deadId)) return prev;
+          setWishTotal(t => Math.max(0, t - 1));
+          return prev.filter(w => w.id !== deadId);
+        });
+        return;
+      }
+
+      if (msg.type === 'group:updated') {
+        void loadGroups(targetId);
+        return;
+      }
+
+      if (msg.type === 'invitations:updated' && shareOpenRef.current && isOwnerRef.current) {
+        void listCountdownInvitations(targetId, { firebaseUid, asAdmin: true })
+          .then(res => setOwnerInvitations(res.invitations))
+          .catch(() => {});
+      }
+    };
+
+    const unsubEvent = subscribeEventRealtime(targetId, {
+      inviteToken,
+      passcodeToken: passcodeToken || undefined,
+      groupId: activeGroupId || undefined,
+      onMessage: handleStageMessage,
+      onResync: () => {
+        void loadDetail(true);
+        void loadWishList(wishPageRef.current, activeGroupId);
+      },
+    });
+
+    const unsubAnims = subscribeAnimationsRealtime(handleStageMessage);
+
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (sig.kind === 'saved-ids') {
+        setSavedIds(sig.savedIds);
+      } else if (sig.kind === 'animations-updated') {
+        setPublishedAnimConfig(sig.config);
+      } else if (sig.kind === 'event-updated' && sig.event.id === targetId) {
+        handleStageMessage({
+          type: 'event:updated',
+          eventId: targetId,
+          event: sig.event,
+          countryBreakdown: sig.countryBreakdown,
+          recentParticipants: sig.recentParticipants,
+          membershipChangedFor: sig.membershipChangedFor,
+        });
+      } else if (sig.kind === 'event-deleted' && sig.eventId === targetId) {
+        handleStageMessage({ type: 'event:deleted', eventId: targetId });
+      } else if (sig.kind === 'wish-added' && sig.eventId === targetId) {
+        handleStageMessage({ type: 'wish:added', eventId: targetId, wish: sig.wish, metrics: sig.metrics });
+      } else if (sig.kind === 'wish-updated' && sig.eventId === targetId) {
+        handleStageMessage({ type: 'wish:updated', eventId: targetId, wish: sig.wish, metrics: sig.metrics });
+      } else if (sig.kind === 'wish-deleted' && sig.eventId === targetId) {
+        handleStageMessage({ type: 'wish:deleted', eventId: targetId, wishId: sig.wishId, metrics: sig.metrics });
+      } else if (sig.kind === 'stage-reaction' && sig.eventId === targetId) {
+        handleStageMessage({
+          type: 'event:reaction',
+          eventId: targetId,
+          emoji: sig.emoji,
+          reactionCounts: sig.reactionCounts,
+          totalReactions: sig.totalReactions,
+          metrics: sig.metrics,
+        });
+      }
+    });
+
+    let unsubFirestoreWishes = () => {};
+    if (getBackendMountedHint()?.available === false && !activeGroupId && event.privacy === 'public') {
+      unsubFirestoreWishes = subscribeFirestoreEventWishes(targetId, fsWishes => {
+        if (wishPageRef.current !== 1) return;
+        setWishes(fsWishes.slice(0, 12));
+        setWishTotal(fsWishes.length);
+      });
+    }
+
+    return () => {
+      unsubEvent();
+      unsubAnims();
+      unsubLocal();
+      unsubFirestoreWishes();
+    };
+  }, [
+    event?.id,
+    event?.privacy,
+    eventId,
+    inviteToken,
+    activeGroupId,
+    firebaseUid,
+    currentParticipantId,
+    loadDetail,
+    loadWishList,
+    loadGroups,
+  ]);
+
+  // Live viewers HTTP keepalive fallback (WS handles instant presence + disconnect cleanup)
   useEffect(() => {
     if (!event) return;
     let active = true;
     const ping = async () => {
       const count = await sendLiveHeartbeat(event.id, firebaseUid);
-      if (active && count >= 0) setLiveViewers(count);
+      if (active && count > 0) setLiveViewers(count);
     };
-    void ping();
-    const interval = window.setInterval(() => void ping(), 25_000);
+    const interval = window.setInterval(() => void ping(), 45_000);
     return () => {
       active = false;
       window.clearInterval(interval);
@@ -682,7 +943,7 @@ export default function CinematicCountdownStage({
       setEvent(res.event);
       setJoined(true);
       setShowJoinOptions(false);
-      await loadDetail();
+      await loadDetail(true);
       onToast(res.alreadyJoined ? 'Your gathering preferences were updated.' : `You joined ${event.title}.`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Unable to join right now.');
@@ -698,7 +959,7 @@ export default function CinematicCountdownStage({
       const res = await leaveCountdown(event.id, firebaseUid);
       setEvent(res.event);
       setJoined(false);
-      await loadDetail();
+      await loadDetail(true);
       onToast(`Left ${event.title}.`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Unable to leave countdown.');
@@ -733,7 +994,7 @@ export default function CinematicCountdownStage({
       } else {
         onToast(activeGroupId ? 'Posted to your private group wall.' : 'Your wish is live on the Wish Wall.');
         await loadWishList(1, activeGroupId);
-        await loadDetail();
+        await loadDetail(true);
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not post your wish.');

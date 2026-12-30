@@ -109,11 +109,14 @@ import { evaluateDueNotifications } from './lib/countdowns/notificationEngine';
 import {
   fetchMyCountdowns,
   getAuthoritativeNowMs,
+  getOrCreateParticipantId,
   loadNotificationLog,
   loadNotificationPrefs,
   saveNotificationLog,
+  subscribeAuthoritativeTick,
   syncServerClock,
 } from './lib/countdowns/countdownClient';
+import { subscribeLocalSync, subscribeMineRealtime } from './lib/countdowns/countdownRealtime';
 
 const ViewFallback = () => (
   <div className="loading-state" role="status" aria-live="polite">
@@ -827,9 +830,12 @@ function WorkspaceApp({
     }
   }, [initialCountdownId, initialCountdownInviteToken]);
 
-  // Background Countdown Moments Milestone Notification Evaluator
+  // Background Countdown Moments Milestone Notification Evaluator (synchronized & event-reactive)
   useEffect(() => {
     let active = true;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let tickCount = 0;
+
     const evaluate = async () => {
       try {
         const prefs = loadNotificationPrefs();
@@ -868,11 +874,57 @@ function WorkspaceApp({
         // Non-blocking background evaluator
       }
     };
+
+    const scheduleEvaluate = (delayMs = 250) => {
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (active) void evaluate();
+      }, delayMs);
+    };
+
     void evaluate();
-    const interval = window.setInterval(() => void evaluate(), 60_000);
+
+    const unsubTick = subscribeAuthoritativeTick(() => {
+      tickCount += 1;
+      if (tickCount >= 60) {
+        tickCount = 0;
+        void evaluate();
+      }
+    });
+
+    const participantId = getOrCreateParticipantId(user?.uid || null);
+    const unsubMine = subscribeMineRealtime(
+      participantId,
+      msg => {
+        if (
+          msg.type === 'event:updated' ||
+          msg.type === 'event:deleted' ||
+          msg.type === 'catalog:synced'
+        ) {
+          scheduleEvaluate(250);
+        }
+      },
+      () => scheduleEvaluate(250)
+    );
+
+    const unsubLocal = subscribeLocalSync(sig => {
+      if (
+        sig.kind === 'notif-prefs' ||
+        sig.kind === 'mine-dirty' ||
+        sig.kind === 'event-updated' ||
+        sig.kind === 'event-deleted'
+      ) {
+        scheduleEvaluate(250);
+      }
+    });
+
     return () => {
       active = false;
-      window.clearInterval(interval);
+      unsubTick();
+      unsubMine();
+      unsubLocal();
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
     };
   }, [user?.uid, notify]);
 

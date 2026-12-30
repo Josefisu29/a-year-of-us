@@ -1,4 +1,5 @@
 import { getAdminSessionToken } from '../../lib/countdowns/countdownClient';
+import { emitLocalSyncSignal } from '../../lib/countdowns/countdownRealtime';
 import { createInitialPublishedConfig } from '../presets/choreographyPresets';
 import type {
   MotionPreference,
@@ -179,5 +180,6 @@ export async function publishAdminAnimationConfig(
   }
   saveCachedPublishedAnimationConfig(data.config);
   clearAdminDraftAnimationConfig();
+  emitLocalSyncSignal({ kind: 'animations-updated', config: data.config }, { broadcast: false });
   return data.config;
 }
