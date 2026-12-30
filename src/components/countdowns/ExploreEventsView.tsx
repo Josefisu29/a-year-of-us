@@ -1,0 +1,471 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Bookmark,
+  CalendarClock,
+  Check,
+  Globe,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Users,
+} from 'lucide-react';
+import type { CountdownCategory, CountdownEvent, CountdownListQuery } from '../../types/countdown';
+import {
+  COUNTDOWN_CATEGORIES,
+  COUNTDOWN_THEMES,
+  REGION_OPTIONS,
+  computeCountdownSnapshot,
+  formatCountdownCompact,
+  getBrowserTimeZone,
+  getStageLabel,
+} from '../../lib/countdowns/countdownEngine';
+import { resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
+import {
+  fetchCountdowns,
+  getAuthoritativeNowMs,
+  joinCountdown,
+  loadSavedEventIds,
+  syncServerClock,
+  toggleSavedEventId,
+} from '../../lib/countdowns/countdownClient';
+
+interface ExploreEventsViewProps {
+  firebaseUid?: string | null;
+  defaultDisplayName?: string;
+  initialCategory?: string;
+  onOpenStage: (eventId: string) => void;
+  onOpenCreate: () => void;
+  onToast: (message: string) => void;
+}
+
+export default function ExploreEventsView({
+  firebaseUid,
+  defaultDisplayName,
+  initialCategory,
+  onOpenStage,
+  onOpenCreate,
+  onToast,
+}: ExploreEventsViewProps) {
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [category, setCategory] = useState<CountdownCategory | 'all'>(
+    (initialCategory as CountdownCategory) || 'all'
+  );
+  const [region, setRegion] = useState('ALL');
+  const [dateFilter, setDateFilter] = useState<CountdownListQuery['dateFilter']>('all');
+  const [kind, setKind] = useState<'all' | 'general' | 'personal'>('all');
+  const [sort, setSort] = useState<CountdownListQuery['sort']>('featured');
+  const [page, setPage] = useState(1);
+
+  const [events, setEvents] = useState<CountdownEvent[]>([]);
+  const [total, setTotal] = useState(0);
+  const [joinedIds, setJoinedIds] = useState<string[]>([]);
+  const [savedIds, setSavedIds] = useState<string[]>(() => loadSavedEventIds());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
+  const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const pageSize = 12;
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 220);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  const loadCatalog = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await syncServerClock();
+      const res = await fetchCountdowns(
+        {
+          search: debouncedSearch || undefined,
+          category,
+          region,
+          dateFilter,
+          kind,
+          sort,
+          page,
+          pageSize,
+        },
+        firebaseUid
+      );
+      setEvents(res.events);
+      setTotal(res.total);
+      setJoinedIds(res.joinedIds);
+      setNowMs(getAuthoritativeNowMs());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load the Event Universe right now.');
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedSearch, category, region, dateFilter, kind, sort, page, firebaseUid]);
+
+  useEffect(() => {
+    void loadCatalog();
+  }, [loadCatalog]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(getAuthoritativeNowMs()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setDebouncedSearch('');
+    setCategory('all');
+    setRegion('ALL');
+    setDateFilter('all');
+    setKind('all');
+    setSort('featured');
+    setPage(1);
+  };
+
+  const handleJoin = async (ev: CountdownEvent) => {
+    if (joiningId) return;
+    setJoiningId(ev.id);
+    try {
+      const res = await joinCountdown(
+        ev.id,
+        {
+          displayName: defaultDisplayName || 'Community Member',
+          showDisplayName: true,
+        },
+        firebaseUid
+      );
+      setJoinedIds(prev => (prev.includes(ev.id) ? prev : [...prev, ev.id]));
+      setEvents(prev => prev.map(item => (item.id === ev.id ? res.event : item)));
+      onToast(res.alreadyJoined ? `Already counting down to ${ev.title}.` : `Joined ${ev.title}.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not join countdown.');
+    } finally {
+      setJoiningId(null);
+    }
+  };
+
+  const handleSave = (ev: CountdownEvent) => {
+    const next = toggleSavedEventId(ev.id);
+    setSavedIds(next);
+    onToast(next.includes(ev.id) ? `Saved ${ev.title}.` : `Removed ${ev.title} from saved.`);
+  };
+
+  return (
+    <div className="cd-explore-page">
+      <header className="cd-page-header">
+        <div>
+          <p className="eyebrow">THE EVENT UNIVERSE</p>
+          <h2>Explore celebrations around the world</h2>
+          <p className="muted">
+            Discover worldwide milestones, national holidays, cultural festivals, seasonal transitions, and shared gatherings—every clock synced to authoritative time.
+          </p>
+        </div>
+        <button type="button" className="btn btn-primary" onClick={onOpenCreate}>
+          <Plus size={16} /> Create personal countdown
+        </button>
+      </header>
+
+      {/* Search & Filter Controls */}
+      <div className="cd-filter-bar">
+        <div className="cd-search-box">
+          <Search size={16} />
+          <input
+            type="search"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Search New Year, Christmas, Independence Day, Eid, birthdays…"
+            aria-label="Search countdown celebrations"
+          />
+        </div>
+
+        <div className="cd-filter-selects">
+          <label className="cd-select-wrap">
+            <span>Region</span>
+            <select
+              value={region}
+              onChange={e => {
+                setRegion(e.target.value);
+                setPage(1);
+              }}
+            >
+              {REGION_OPTIONS.map(r => (
+                <option key={r.code} value={r.code}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="cd-select-wrap">
+            <span>When</span>
+            <select
+              value={dateFilter}
+              onChange={e => {
+                setDateFilter(e.target.value as CountdownListQuery['dateFilter']);
+                setPage(1);
+              }}
+            >
+              <option value="all">All dates</option>
+              <option value="upcoming">Upcoming</option>
+              <option value="today">Today</option>
+              <option value="week">Within 7 days</option>
+              <option value="month">Within 30 days</option>
+              <option value="live">Happening now</option>
+              <option value="celebrated">Celebrated / Afterglow</option>
+            </select>
+          </label>
+
+          <label className="cd-select-wrap">
+            <span>Collection</span>
+            <select
+              value={kind}
+              onChange={e => {
+                setKind(e.target.value as 'all' | 'general' | 'personal');
+                setPage(1);
+              }}
+            >
+              <option value="all">All public events</option>
+              <option value="general">Official celebrations</option>
+              <option value="personal">Community personal</option>
+            </select>
+          </label>
+
+          <label className="cd-select-wrap">
+            <span>Sort</span>
+            <select
+              value={sort}
+              onChange={e => {
+                setSort(e.target.value as CountdownListQuery['sort']);
+                setPage(1);
+              }}
+            >
+              <option value="featured">Featured first</option>
+              <option value="upcoming">Soonest upcoming</option>
+              <option value="popular">Most joined</option>
+              <option value="newest">Newest added</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      {/* Category Filter Strip */}
+      <div className="cd-category-strip" role="tablist" aria-label="Celebration categories">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={category === 'all'}
+          className={`cd-cat-btn ${category === 'all' ? 'active' : ''}`}
+          onClick={() => {
+            setCategory('all');
+            setPage(1);
+          }}
+        >
+          All categories
+        </button>
+        {COUNTDOWN_CATEGORIES.map(c => (
+          <button
+            key={c.id}
+            type="button"
+            role="tab"
+            aria-selected={category === c.id}
+            className={`cd-cat-btn ${category === c.id ? 'active' : ''}`}
+            onClick={() => {
+              setCategory(c.id);
+              setPage(1);
+            }}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Result Summary */}
+      <div className="cd-result-meta">
+        <span>
+          {loading ? 'Loading celebrations…' : `${total} ${total === 1 ? 'celebration' : 'celebrations'} found`}
+        </span>
+        {(debouncedSearch || category !== 'all' || region !== 'ALL' || dateFilter !== 'all' || kind !== 'all') && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={handleResetFilters}>
+            Reset filters
+          </button>
+        )}
+      </div>
+
+      {/* Loading State */}
+      {loading && (
+        <div className="cd-card-grid" aria-busy="true">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="cd-card-skeleton">
+              <div className="cd-skeleton-media" />
+              <div className="cd-skeleton-line wide" />
+              <div className="cd-skeleton-line medium" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Error State */}
+      {!loading && error && (
+        <div className="cd-empty-panel">
+          <h3>Could not load celebrations</h3>
+          <p className="muted">{error}</p>
+          <button type="button" className="btn btn-primary" onClick={() => void loadCatalog()}>
+            <RefreshCw size={15} /> Try again
+          </button>
+        </div>
+      )}
+
+      {/* Empty / No Results State */}
+      {!loading && !error && events.length === 0 && (
+        <div className="cd-empty-panel">
+          <Sparkles size={28} />
+          <h3>No celebrations match those filters</h3>
+          <p className="muted">
+            Try clearing your search or region filter, or create your own personal countdown for a date that matters to you.
+          </p>
+          <div className="row gap-sm">
+            <button type="button" className="btn btn-soft" onClick={handleResetFilters}>
+              Show all celebrations
+            </button>
+            <button type="button" className="btn btn-primary" onClick={onOpenCreate}>
+              <Plus size={15} /> Create personal countdown
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Event Cards Grid */}
+      {!loading && !error && events.length > 0 && (
+        <>
+          <div className="cd-card-grid">
+            {events.map(ev => {
+              const snap = computeCountdownSnapshot(ev, nowMs, viewerTimeZone);
+              const theme = COUNTDOWN_THEMES[ev.visual.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
+              const art = resolveEventArtworkUrl(ev);
+              const isJoined = joinedIds.includes(ev.id);
+              const isSaved = savedIds.includes(ev.id);
+              const catName = COUNTDOWN_CATEGORIES.find(c => c.id === ev.category)?.label || ev.category;
+
+              return (
+                <article key={ev.id} className="cd-event-card">
+                  <div
+                    className="cd-event-card-media"
+                    style={{ background: theme.surfaceBg }}
+                    onClick={() => onOpenStage(ev.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenStage(ev.id);
+                      }
+                    }}
+                  >
+                    {art && (
+                      <img
+                        src={art}
+                        alt=""
+                        aria-hidden="true"
+                        className="cd-event-card-img"
+                        referrerPolicy="no-referrer"
+                      />
+                    )}
+                    <div className="cd-event-card-scrim" />
+                    <div className="cd-event-card-top">
+                      <span className="cd-event-cat">{catName}</span>
+                      <span className="cd-event-clock-chip">{formatCountdownCompact(snap)}</span>
+                    </div>
+                    <div className="cd-event-card-bottom">
+                      <h4>{ev.title}</h4>
+                      <p>
+                        <CalendarClock size={12} /> {snap.targetDateFormatted}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="cd-event-card-body">
+                    <p className="cd-event-desc">{ev.subtitle || ev.description}</p>
+                    <div className="cd-event-card-meta">
+                      <span>
+                        <Globe size={13} /> {ev.locationLabel}
+                      </span>
+                      <span>·</span>
+                      <span>{getStageLabel(snap.stage)}</span>
+                    </div>
+                    <div className="cd-event-card-meta">
+                      <span>
+                        <Users size={13} />{' '}
+                        {ev.metrics.verifiedParticipants > 0
+                          ? `${ev.metrics.verifiedParticipants} counting down`
+                          : 'Be first to join'}
+                      </span>
+                      <span>·</span>
+                      <span>{ev.metrics.wishCount} wishes</span>
+                    </div>
+                    <div className="cd-event-card-actions">
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenStage(ev.id)}>
+                        Enter stage <ArrowRight size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${isJoined ? 'btn-soft' : 'btn-ghost'}`}
+                        disabled={joiningId === ev.id}
+                        onClick={() => handleJoin(ev)}
+                      >
+                        {isJoined ? (
+                          <>
+                            <Check size={14} /> Joined
+                          </>
+                        ) : (
+                          'Join'
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleSave(ev)}
+                        aria-label={isSaved ? 'Remove saved countdown' : 'Save countdown'}
+                      >
+                        <Bookmark size={14} fill={isSaved ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {totalPages > 1 && (
+            <div className="cd-pagination">
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                disabled={page <= 1}
+                onClick={() => setPage(p => Math.max(1, p - 1))}
+              >
+                Previous
+              </button>
+              <span>
+                Page {page} of {totalPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                disabled={page >= totalPages}
+                onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

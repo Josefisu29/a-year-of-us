@@ -588,5 +588,225 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if false;
     }
+
+    // -------------------------------------------------------------------------
+    // 5. Living Countdown Platform (RBAC Admin, Events, Members, Wishes, Prefs)
+    // -------------------------------------------------------------------------
+    function isCountdownAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'isahjoseph20030429@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCountdownEvent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'kind', 'title', 'category', 'timingMode', 'targetUtc',
+          'timeZone', 'privacy', 'lifecycleStatus', 'featured', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'kind', 'title', 'subtitle', 'category', 'timingMode', 'targetUtc',
+          'timeZone', 'privacy', 'lifecycleStatus', 'featured', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.kind is string && data.kind in ['general', 'personal']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 180))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.timingMode is string && data.timingMode in ['fixed-global', 'local-time', 'selected-location', 'multi-day', 'recurring']
+        && data.targetUtc is string && data.targetUtc.size() >= 10 && data.targetUtc.size() <= 40
+        && data.timeZone is string && data.timeZone.size() >= 2 && data.timeZone.size() <= 80
+        && data.privacy is string && data.privacy in ['private', 'unlisted', 'public']
+        && data.lifecycleStatus is string && data.lifecycleStatus in ['draft', 'published', 'archived']
+        && data.featured is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCountdownMember(data, eventId, memberId) {
+      return data.keys().hasAll(['eventId', 'uid', 'displayName', 'showDisplayName', 'joinedAt'])
+        && data.keys().hasOnly(['eventId', 'uid', 'displayName', 'showDisplayName', 'countryCode', 'joinedAt'])
+        && isValidId(data.eventId) && data.eventId == eventId
+        && isValidId(data.uid) && data.uid == memberId && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.showDisplayName is bool
+        && (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 8))
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidCountdownWish(data, eventId) {
+      return data.keys().hasAll(['eventId', 'authorId', 'authorName', 'message', 'moderationStatus', 'createdAt'])
+        && data.keys().hasOnly(['eventId', 'authorId', 'authorName', 'message', 'moderationStatus', 'createdAt'])
+        && isValidId(data.eventId) && data.eventId == eventId
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.message is string && data.message.size() >= 3 && data.message.size() <= 280
+        && data.moderationStatus is string && data.moderationStatus in ['approved', 'pending', 'hidden', 'removed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCountdownPrefs(data) {
+      return data.keys().hasAll(['ownerId', 'enabled', 'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'frequency', 'timeZone', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'enabled', 'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'frequency', 'timeZone', 'updatedAt'])
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.enabled is bool
+        && data.quietHoursEnabled is bool
+        && data.quietHoursStart is int && data.quietHoursStart >= 0 && data.quietHoursStart <= 23
+        && data.quietHoursEnd is int && data.quietHoursEnd >= 0 && data.quietHoursEnd <= 23
+        && data.frequency is string && data.frequency in ['all', 'key-only', 'arrival-only']
+        && data.timeZone is string && data.timeZone.size() >= 2 && data.timeZone.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
+    function isCountdownEventOwner(eventId) {
+      return exists(/databases/$(database)/documents/countdownEvents/$(eventId))
+        && get(/databases/$(database)/documents/countdownEvents/$(eventId)).data.ownerId == request.auth.uid;
+    }
+
+    function isCountdownEventPublic(eventId) {
+      return exists(/databases/$(database)/documents/countdownEvents/$(eventId))
+        && get(/databases/$(database)/documents/countdownEvents/$(eventId)).data.privacy == 'public'
+        && get(/databases/$(database)/documents/countdownEvents/$(eventId)).data.lifecycleStatus == 'published';
+    }
+
+    match /users/{userId}/countdownPrefs/{prefId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isValidId(prefId) && request.auth.uid == userId;
+      allow list: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isVerifiedUser() && isValidId(userId) && isValidId(prefId) && request.auth.uid == userId
+        && isValidCountdownPrefs(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidId(prefId) && request.auth.uid == userId
+        && isValidCountdownPrefs(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'frequency', 'timeZone', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(prefId) && request.auth.uid == userId;
+    }
+
+    match /countdownEvents/{eventId} {
+      allow get: if isValidId(eventId) && (
+        (resource.data.privacy in ['public', 'unlisted'] && resource.data.lifecycleStatus == 'published')
+        || (isVerifiedUser() && resource.data.ownerId == request.auth.uid)
+        || isCountdownAdmin()
+      );
+
+      allow list: if (resource.data.privacy == 'public' && resource.data.lifecycleStatus == 'published')
+        || (isVerifiedUser() && resource.data.ownerId == request.auth.uid)
+        || isCountdownAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && isValidCountdownEvent(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().kind == 'personal' && incoming().featured == false)
+          || isCountdownAdmin()
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(eventId)
+        && isValidCountdownEvent(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().kind == existing().kind
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isCountdownAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().kind == 'personal'
+            && existing().lifecycleStatus != 'archived'
+            && incoming().featured == existing().featured
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'category', 'timingMode', 'targetUtc', 'timeZone', 'privacy', 'lifecycleStatus', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(eventId)
+        && (
+          isCountdownAdmin()
+          || (existing().ownerId == request.auth.uid && existing().kind == 'personal')
+        );
+
+      match /members/{memberId} {
+        allow get: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(memberId)
+          && (request.auth.uid == memberId || isCountdownEventOwner(eventId) || isCountdownAdmin());
+
+        allow list: if isVerifiedUser()
+          && isValidId(eventId)
+          && (isCountdownEventOwner(eventId) || isCountdownAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(memberId)
+          && isValidCountdownMember(incoming(), eventId, memberId)
+          && incoming().joinedAt == request.time
+          && (isCountdownEventPublic(eventId) || isCountdownEventOwner(eventId) || isCountdownAdmin());
+
+        allow update: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(memberId)
+          && isValidCountdownMember(incoming(), eventId, memberId)
+          && existing().uid == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().eventId == existing().eventId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'showDisplayName', 'countryCode']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(memberId)
+          && (existing().uid == request.auth.uid || isCountdownEventOwner(eventId) || isCountdownAdmin());
+      }
+
+      match /wishes/{wishId} {
+        allow get: if isValidId(eventId)
+          && isValidId(wishId)
+          && (
+            (resource.data.moderationStatus == 'approved' && isCountdownEventPublic(eventId))
+            || (isVerifiedUser() && resource.data.authorId == request.auth.uid)
+            || isCountdownEventOwner(eventId)
+            || isCountdownAdmin()
+          );
+
+        allow list: if isValidId(eventId)
+          && (
+            (resource.data.moderationStatus == 'approved' && isCountdownEventPublic(eventId))
+            || (isVerifiedUser() && resource.data.authorId == request.auth.uid)
+            || isCountdownEventOwner(eventId)
+            || isCountdownAdmin()
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(wishId)
+          && isValidCountdownWish(incoming(), eventId)
+          && incoming().authorId == request.auth.uid
+          && incoming().moderationStatus in ['approved', 'pending']
+          && incoming().createdAt == request.time
+          && (isCountdownEventPublic(eventId) || isCountdownEventOwner(eventId) || isCountdownAdmin());
+
+        allow update: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(wishId)
+          && isValidCountdownWish(incoming(), eventId)
+          && incoming().eventId == existing().eventId
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && (
+            (isCountdownAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['moderationStatus']))
+            || (isCountdownEventOwner(eventId) && incoming().diff(existing()).affectedKeys().hasOnly(['moderationStatus']))
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(eventId)
+          && isValidId(wishId)
+          && (existing().authorId == request.auth.uid || isCountdownEventOwner(eventId) || isCountdownAdmin());
+      }
+    }
   }
 }

@@ -15,6 +15,8 @@ import {
 } from './server/ffmpegAudioExtractor.ts';
 import { UniversalAudioService } from './server/universalAudioService.ts';
 import { registerAudioDiscoveryRoutes, type AudioRoutesDependencies } from './server/routes/audio.routes.ts';
+import { CountdownStore } from './server/countdownStore.ts';
+import { registerCountdownRoutes } from './server/routes/countdowns.routes.ts';
 import type { AcquisitionConfirmationPayload, UniversalSearchCategory } from './src/types/universalAudio.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,6 +34,7 @@ export function createApiApp(
     publishRateLimiter?: SlidingWindowRateLimiter;
     universalAudioService?: UniversalAudioService;
     audioDiscovery?: Omit<AudioRoutesDependencies, 'getClientIp'>;
+    countdownStore?: CountdownStore;
   }
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
@@ -39,6 +42,7 @@ export function createApiApp(
   const universalAudio =
     options?.universalAudioService ??
     new UniversalAudioService({ musicDiscovery: musicService, ffmpegExtractor });
+  const countdownStore = options?.countdownStore ?? new CountdownStore();
   const app = express();
   app.set('trust proxy', 1);
 
@@ -621,6 +625,12 @@ export function createApiApp(
   // ---------------------------------------------------------------------------
   registerAudioDiscoveryRoutes(app, {
     ...options?.audioDiscovery,
+    getClientIp,
+  });
+
+  // Living Countdown Platform Routes (/api/countdowns/*)
+  registerCountdownRoutes(app, {
+    store: countdownStore,
     getClientIp,
   });
 

@@ -96,6 +96,23 @@ const HostedLinksManager = lazy(() => import('./components/HostedLinksManager'))
 const SoundStudio = lazy(() => import('./components/SoundStudio'));
 const PublicUsageTracker = lazy(() => import('./components/PublicUsageTracker'));
 const MyProjectsHub = lazy(() => import('./components/MyProjectsHub'));
+const CountdownHomeSection = lazy(() => import('./components/countdowns/CountdownHomeSection'));
+const ExploreEventsView = lazy(() => import('./components/countdowns/ExploreEventsView'));
+const CinematicCountdownStage = lazy(() => import('./components/countdowns/CinematicCountdownStage'));
+const CountdownCreationStudio = lazy(() => import('./components/countdowns/CountdownCreationStudio'));
+const MyCountdownsDashboard = lazy(() => import('./components/countdowns/MyCountdownsDashboard'));
+const EventAdminConsole = lazy(() => import('./components/countdowns/EventAdminConsole'));
+import type { CountdownEvent } from './types/countdown';
+import { computeCountdownSnapshot, getBrowserTimeZone } from './lib/countdowns/countdownEngine';
+import { evaluateDueNotifications } from './lib/countdowns/notificationEngine';
+import {
+  fetchMyCountdowns,
+  getAuthoritativeNowMs,
+  loadNotificationLog,
+  loadNotificationPrefs,
+  saveNotificationLog,
+  syncServerClock,
+} from './lib/countdowns/countdownClient';
 
 const ViewFallback = () => (
   <div className="loading-state" role="status" aria-live="polite">
@@ -104,7 +121,33 @@ const ViewFallback = () => (
   </div>
 );
 
-type Page = 'home' | 'projects' | 'wrapped' | 'sound-studio' | 'appreciation-campaigns' | 'create' | 'appreciation' | 'greetings' | 'design' | 'people' | 'calendar' | 'memories' | 'circles' | 'letters' | 'inbox' | 'business' | 'space' | 'admin' | 'usage' | 'celebrations' | 'yearbook';
+type Page =
+  | 'home'
+  | 'explore'
+  | 'my-countdowns'
+  | 'create-countdown'
+  | 'countdown-stage'
+  | 'countdown-admin'
+  | 'projects'
+  | 'wrapped'
+  | 'sound-studio'
+  | 'appreciation-campaigns'
+  | 'create'
+  | 'appreciation'
+  | 'greetings'
+  | 'design'
+  | 'people'
+  | 'calendar'
+  | 'memories'
+  | 'circles'
+  | 'letters'
+  | 'inbox'
+  | 'business'
+  | 'space'
+  | 'admin'
+  | 'usage'
+  | 'celebrations'
+  | 'yearbook';
 type Modal = 'experience' | 'person' | 'memory' | 'occasion' | 'circle' | 'letter' | 'campaign' | 'preview' | null;
 type FormState = {
   type: string; title: string; recipient: string; message: string; theme: string; date: string;
@@ -122,9 +165,12 @@ type PassphraseDialog = {
 
 const navGroups: { label: string; items: { id: Page; label: string; icon: LucideIcon }[] }[] = [
   {
-    label: 'HOME',
+    label: 'MOMENTS TOGETHER',
     items: [
-      { id: 'home', label: 'Overview', icon: LayoutDashboard },
+      { id: 'home', label: 'Home & discovery', icon: LayoutDashboard },
+      { id: 'explore', label: 'Explore universe', icon: Compass },
+      { id: 'my-countdowns', label: 'My countdowns', icon: Clock3 },
+      { id: 'create-countdown', label: 'New countdown', icon: CalendarHeart },
       { id: 'inbox', label: 'Inbox', icon: Inbox },
       { id: 'usage', label: 'Public usage', icon: Activity },
     ],
@@ -164,13 +210,20 @@ const navGroups: { label: string; items: { id: Page; label: string; icon: Lucide
       { id: 'circles', label: 'Our Circle', icon: UsersRound },
       { id: 'people', label: 'My people', icon: Users },
       { id: 'space', label: 'My space & settings', icon: Settings },
+      { id: 'countdown-admin', label: 'Event admin', icon: Crown },
       { id: 'admin', label: 'Workspace overview', icon: ShieldCheck },
     ],
   },
 ];
 
 const pageTitles: Record<Page, string> = {
-  home: 'Home', projects: 'My projects', wrapped: '2026 Wrapped Studio', 'sound-studio': 'Sound Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
+  home: 'Moments We Count Together',
+  explore: 'Explore the Event Universe',
+  'my-countdowns': 'My Countdowns',
+  'create-countdown': 'Personal Countdown Studio',
+  'countdown-stage': 'Celebration Stage',
+  'countdown-admin': 'Event Experience Administration',
+  projects: 'My projects', wrapped: '2026 Wrapped Studio', 'sound-studio': 'Sound Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
   greetings: 'Greeting studio', design: 'Design studio', people: 'The people who matter',
   calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'My Circle',
   letters: 'Letters to tomorrow', inbox: 'A little something for you', business: 'Business appreciation',
@@ -253,7 +306,16 @@ function App() {
     const rsvpId = readSimpleHashParam('rsvp');
     if (rsvpId && /^[a-zA-Z0-9_-]{3,128}$/.test(rsvpId)) return { kind: 'rsvp' as const, rsvpId };
     const liveCircleId = readSimpleHashParam('live-circle');
-    return { kind: 'app' as const, liveCircleId };
+    const countdownHashId = readSimpleHashParam('countdown');
+    const rawHash = window.location.hash.replace(/^#/, '');
+    const inviteMatch = rawHash.match(/(?:^|&)invite=([^&]+)/);
+    const countdownInviteToken = inviteMatch ? decodeURIComponent(inviteMatch[1]) : '';
+    return {
+      kind: 'app' as const,
+      liveCircleId,
+      countdownId: countdownHashId && /^[a-zA-Z0-9_-]{3,128}$/.test(countdownHashId) ? countdownHashId : '',
+      countdownInviteToken,
+    };
   }, [hashTick]);
 
   const clearHash = () => {
@@ -266,7 +328,15 @@ function App() {
   if (route.kind === 'share') return <PublicSharePage share={route.share} />;
   if (route.kind === 'invite') return <InviteLanding invite={route.invite} />;
   if (route.kind === 'rsvp') return <ErrorBoundary><Suspense fallback={<ViewFallback />}><HostedRsvpLanding celebrationId={route.rsvpId} user={user} onExit={clearHash} /></Suspense></ErrorBoundary>;
-  return <WorkspaceApp user={user} initialLiveCircleId={route.liveCircleId} onClearLiveCircleHash={clearHash} />;
+  return (
+    <WorkspaceApp
+      user={user}
+      initialLiveCircleId={route.liveCircleId}
+      initialCountdownId={route.countdownId}
+      initialCountdownInviteToken={route.countdownInviteToken}
+      onClearLiveCircleHash={clearHash}
+    />
+  );
 }
 
 function PublicSharePage({ share }: { share: PublicExperiencePayload }) {
@@ -557,10 +627,14 @@ function InviteLanding({ invite }: { invite: CircleInvitePayload }) {
 function WorkspaceApp({
   user,
   initialLiveCircleId,
+  initialCountdownId,
+  initialCountdownInviteToken,
   onClearLiveCircleHash,
 }: {
   user: User | null;
   initialLiveCircleId: string;
+  initialCountdownId: string;
+  initialCountdownInviteToken: string;
   onClearLiveCircleHash: () => void;
 }) {
   const [data, setData] = useState<Workspace | null>(null);
@@ -569,7 +643,14 @@ function WorkspaceApp({
   const [editingExperienceId, setEditingExperienceId] = useState('');
   const [detailPersonId, setDetailPersonId] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [page, setPage] = useState<Page>(initialLiveCircleId ? 'circles' : 'home');
+  const [page, setPage] = useState<Page>(
+    initialCountdownId ? 'countdown-stage' : initialLiveCircleId ? 'circles' : 'home'
+  );
+  const [activeCountdownId, setActiveCountdownId] = useState<string>(initialCountdownId);
+  const [activeCountdownInvite, setActiveCountdownInvite] = useState<string>(initialCountdownInviteToken);
+  const [editingCountdown, setEditingCountdown] = useState<CountdownEvent | null>(null);
+  const [adminCreateGeneralMode, setAdminCreateGeneralMode] = useState(false);
+  const [explorePresetCategory, setExplorePresetCategory] = useState<string | undefined>(undefined);
   const [modal, setModal] = useState<Modal>(null);
   const [active, setActive] = useState<Experience | null>(null);
   const [sfxPickerExp, setSfxPickerExp] = useState<Experience | null>(null);
@@ -717,6 +798,95 @@ function WorkspaceApp({
   useEffect(() => {
     if (initialLiveCircleId) setPage('circles');
   }, [initialLiveCircleId]);
+
+  useEffect(() => {
+    if (initialCountdownId) {
+      setActiveCountdownId(initialCountdownId);
+      setActiveCountdownInvite(initialCountdownInviteToken);
+      setPage('countdown-stage');
+    }
+  }, [initialCountdownId, initialCountdownInviteToken]);
+
+  // Background Countdown Moments Milestone Notification Evaluator
+  useEffect(() => {
+    let active = true;
+    const evaluate = async () => {
+      try {
+        const prefs = loadNotificationPrefs();
+        if (!prefs.enabled) return;
+        await syncServerClock();
+        const mine = await fetchMyCountdowns(user?.uid || null);
+        if (!active) return;
+        const tracked = [...mine.created, ...mine.joined];
+        if (tracked.length === 0) return;
+        const now = getAuthoritativeNowMs();
+        const tz = getBrowserTimeZone();
+        const existingLog = loadNotificationLog();
+        const existingKeys = new Set(existingLog.map(n => n.deliveryKey));
+        const newlyDue = tracked.flatMap(ev => {
+          const snap = computeCountdownSnapshot(ev, now, tz);
+          return evaluateDueNotifications({
+            event: ev,
+            snapshot: snap,
+            prefs,
+            existingDeliveryKeys: existingKeys,
+            nowMs: now,
+          });
+        });
+        if (newlyDue.length > 0) {
+          saveNotificationLog([...newlyDue, ...existingLog]);
+          for (const rec of newlyDue) {
+            if (rec.status === 'delivered') {
+              if (prefs.channels.browserPush) {
+                void showLocalNotification(rec.headline, rec.body, rec.deliveryKey);
+              }
+              notify(`${rec.headline} — ${rec.body}`);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking background evaluator
+      }
+    };
+    void evaluate();
+    const interval = window.setInterval(() => void evaluate(), 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [user?.uid, notify]);
+
+  const openCountdownStage = useCallback((eventId: string, invite = '') => {
+    setActiveCountdownId(eventId);
+    setActiveCountdownInvite(invite);
+    setPage('countdown-stage');
+    setMenuOpen(false);
+    const nextHash = invite
+      ? `#countdown=${encodeURIComponent(eventId)}&invite=${encodeURIComponent(invite)}`
+      : `#countdown=${encodeURIComponent(eventId)}`;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search + nextHash);
+  }, []);
+
+  const handleSaveAfterglowMemory = useCallback(
+    (payload: { title: string; note: string; category: string; date: string }) => {
+      setData(prev => {
+        if (!prev) return prev;
+        const newMem: Memory = {
+          id: uid('mem'),
+          title: payload.title,
+          date: payload.date,
+          category: payload.category,
+          caption: payload.note,
+          people: [prev.ownerDisplayName || 'Community'],
+          theme: 'evergreen',
+          demo: false,
+        };
+        return { ...prev, memories: [newMem, ...prev.memories] };
+      });
+      notify('Saved celebration keepsake to your Memory Library.');
+    },
+    [notify]
+  );
 
   useEffect(() => {
     const onBeforeInstall = (event: Event) => {
@@ -1070,6 +1240,9 @@ function WorkspaceApp({
     setSearch('');
     setFilter('All');
     setMenuOpen(false);
+    if (id !== 'countdown-stage' && window.location.hash.startsWith('#countdown=')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     if (id === 'sound-studio') {
       setOnboardingState(prev =>
         prev.exploredSoundStudio ? prev : saveOnboardingState({ ...prev, exploredSoundStudio: true })
@@ -2424,6 +2597,25 @@ function WorkspaceApp({
 
   const renderHome = () => (
     <>
+      <Suspense fallback={<ViewFallback />}>
+        <CountdownHomeSection
+          firebaseUid={user?.uid || null}
+          defaultDisplayName={data?.ownerDisplayName || user?.displayName || ''}
+          onOpenStage={id => openCountdownStage(id)}
+          onOpenExplore={cat => {
+            setExplorePresetCategory(cat);
+            setNav('explore');
+          }}
+          onOpenCreate={() => {
+            setEditingCountdown(null);
+            setAdminCreateGeneralMode(false);
+            setNav('create-countdown');
+          }}
+          onOpenMyCountdowns={() => setNav('my-countdowns')}
+          onToast={notify}
+        />
+      </Suspense>
+
       <section className="hero-panel">
         <div className="hero-copy">
           <span className="hero-kicker"><Sparkles size={13} /> A SPACE FOR WHAT MATTERS</span>
@@ -3432,6 +3624,108 @@ function WorkspaceApp({
     if (!data) return <div className="loading-state"><div className="loader-orbit" /><p>Preparing your space...</p></div>;
     switch (page) {
       case 'home': return renderHome();
+      case 'explore':
+        return (
+          <Suspense fallback={<ViewFallback />}>
+            <ExploreEventsView
+              firebaseUid={user?.uid || null}
+              defaultDisplayName={data.ownerDisplayName || user?.displayName || ''}
+              initialCategory={explorePresetCategory}
+              onOpenStage={id => openCountdownStage(id)}
+              onOpenCreate={() => {
+                setEditingCountdown(null);
+                setAdminCreateGeneralMode(false);
+                setNav('create-countdown');
+              }}
+              onToast={notify}
+            />
+          </Suspense>
+        );
+      case 'countdown-stage':
+        return (
+          <Suspense fallback={<ViewFallback />}>
+            <CinematicCountdownStage
+              eventId={activeCountdownId}
+              inviteToken={activeCountdownInvite || undefined}
+              firebaseUid={user?.uid || null}
+              defaultDisplayName={data.ownerDisplayName || user?.displayName || ''}
+              onBack={() => {
+                onClearLiveCircleHash();
+                setNav('explore');
+              }}
+              onOpenStage={id => openCountdownStage(id)}
+              onEditEvent={ev => {
+                setEditingCountdown(ev);
+                setAdminCreateGeneralMode(ev.kind === 'general');
+                setNav('create-countdown');
+              }}
+              onSaveAfterglowMemory={handleSaveAfterglowMemory}
+              onToast={notify}
+            />
+          </Suspense>
+        );
+      case 'create-countdown':
+        return (
+          <Suspense fallback={<ViewFallback />}>
+            <CountdownCreationStudio
+              firebaseUid={user?.uid || null}
+              defaultDisplayName={data.ownerDisplayName || user?.displayName || ''}
+              editingEvent={editingCountdown}
+              adminGeneralMode={adminCreateGeneralMode}
+              onCancel={() => {
+                setEditingCountdown(null);
+                setAdminCreateGeneralMode(false);
+                setNav('my-countdowns');
+              }}
+              onSaved={saved => {
+                setEditingCountdown(null);
+                setAdminCreateGeneralMode(false);
+                openCountdownStage(saved.id);
+              }}
+              onToast={notify}
+            />
+          </Suspense>
+        );
+      case 'my-countdowns':
+        return (
+          <Suspense fallback={<ViewFallback />}>
+            <MyCountdownsDashboard
+              firebaseUid={user?.uid || null}
+              onOpenStage={id => openCountdownStage(id)}
+              onOpenCreate={() => {
+                setEditingCountdown(null);
+                setAdminCreateGeneralMode(false);
+                setNav('create-countdown');
+              }}
+              onEditEvent={ev => {
+                setEditingCountdown(ev);
+                setAdminCreateGeneralMode(ev.kind === 'general');
+                setNav('create-countdown');
+              }}
+              onOpenExplore={() => setNav('explore')}
+              onToast={notify}
+            />
+          </Suspense>
+        );
+      case 'countdown-admin':
+        return (
+          <Suspense fallback={<ViewFallback />}>
+            <EventAdminConsole
+              onCreateGeneralEvent={() => {
+                setEditingCountdown(null);
+                setAdminCreateGeneralMode(true);
+                setNav('create-countdown');
+              }}
+              onEditEvent={ev => {
+                setEditingCountdown(ev);
+                setAdminCreateGeneralMode(true);
+                setNav('create-countdown');
+              }}
+              onOpenStage={id => openCountdownStage(id)}
+              onToast={notify}
+            />
+          </Suspense>
+        );
       case 'projects': return renderProjects();
       case 'wrapped': return renderWrapped();
       case 'sound-studio': return renderSoundStudio();

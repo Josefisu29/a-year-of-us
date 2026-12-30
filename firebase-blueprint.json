@@ -320,12 +320,112 @@
         "wrapsExported", "wrapsShared", "appreciationsCreated",
         "memoriesSaved", "soundActions", "createdAt", "updatedAt"
       ]
+    },
+    "CountdownEvent": {
+      "title": "CountdownEvent",
+      "description": "Living Countdown celebration event with server-validated timing, theme, privacy, and participation metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "slug": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "description": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["general", "personal"] },
+        "category": {
+          "type": "string",
+          "enum": ["worldwide", "national", "cultural", "religious", "seasonal", "personal", "community", "entertainment", "user-public"]
+        },
+        "region": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "timingMode": {
+          "type": "string",
+          "enum": ["fixed-global", "local-time", "selected-location", "multi-day", "recurring"]
+        },
+        "targetAtUtc": { "type": "string", "format": "date-time" },
+        "endAtUtc": { "type": "string", "format": "date-time" },
+        "targetTimeZone": { "type": "string" },
+        "privacy": { "type": "string", "enum": ["public", "unlisted", "private"] },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "featured": { "type": "boolean" },
+        "theme": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "verifiedParticipants": { "type": "number" },
+        "wishCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "eventType", "category", "timingMode", "targetAtUtc",
+        "targetTimeZone", "privacy", "status", "featured", "ownerId",
+        "verifiedParticipants", "wishCount", "createdAt", "updatedAt"
+      ]
+    },
+    "CountdownMember": {
+      "title": "CountdownMember",
+      "description": "Idempotent participant membership record inside a countdown event.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "showDisplayName": { "type": "boolean" },
+        "countryCode": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "showDisplayName", "joinedAt"]
+    },
+    "CountdownWish": {
+      "title": "CountdownWish",
+      "description": "Community celebration message on a countdown event's Wish Wall with moderation state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "eventId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "message": { "type": "string" },
+        "moderationStatus": { "type": "string", "enum": ["approved", "pending", "hidden", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "authorUid", "authorName", "message", "moderationStatus", "createdAt"]
+    },
+    "UserCountdownPrefs": {
+      "title": "UserCountdownPrefs",
+      "description": "Private user-owned notification preferences, quiet hours, and saved countdown bookmarks.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietHoursStart": { "type": "string" },
+        "quietHoursEnd": { "type": "string" },
+        "timeZone": { "type": "string" },
+        "savedEventIds": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "quietHoursEnabled", "timeZone", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/UserWorkspace" },
       "description": "Private owner-only workspace snapshots for optional cross-device cloud sync."
+    },
+    "/users/{userId}/countdownPrefs/{prefId}": {
+      "schema": { "$ref": "#/entities/UserCountdownPrefs" },
+      "description": "Private owner-only Countdown Moments notification preferences and saved events."
+    },
+    "/countdownEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CountdownEvent" },
+      "description": "Living Countdown celebration events with owner/admin RBAC and privacy enforcement."
+    },
+    "/countdownEvents/{eventId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/CountdownMember" },
+      "description": "Idempotent participant membership records for a Living Countdown event."
+    },
+    "/countdownEvents/{eventId}/wishes/{wishId}": {
+      "schema": { "$ref": "#/entities/CountdownWish" },
+      "description": "Moderated Wish Wall celebration messages inside a Living Countdown event."
     },
     "/liveCircles/{circleId}": {
       "schema": { "$ref": "#/entities/LiveCircle" },

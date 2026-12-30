@@ -66,4 +66,17 @@ test('firestore.rules enforces all Eight Pillars and covers every blueprint coll
   assert.match(rules, /allow get: if metricId == 'global';/);
   assert.match(rules, /allow list: if false;/);
   assert.match(rules, /allow delete: if false;/);
+
+  // Living Countdown Platform invariants: RBAC admin, private isolation, wish moderation, owner-only prefs
+  assert.match(rules, /function isCountdownAdmin\(\)/);
+  assert.match(rules, /function isValidCountdownEvent\(data\)/);
+  assert.match(rules, /function isValidCountdownMember\(data, eventId, memberId\)/);
+  assert.match(rules, /function isValidCountdownWish\(data, eventId\)/);
+  assert.match(rules, /function isValidCountdownPrefs\(data\)/);
+  for (const collectionPath of [
+    'users/{userId}/countdownPrefs/{prefId}',
+    'countdownEvents/{eventId}',
+  ]) {
+    assert.ok(rules.includes(collectionPath), `Missing match block for ${collectionPath}`);
+  }
 });
