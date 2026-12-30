@@ -215,7 +215,7 @@ export class CountdownSchedulerService {
         title: copy.headline,
         body: copy.body,
         tag: deliveryKey,
-        url: `/?countdown=${encodeURIComponent(event.slug || event.id)}`,
+        url: `/#countdown=${encodeURIComponent(event.slug || event.id)}`,
         eventId: event.id,
         milestone: 'confirmation',
       });
@@ -332,7 +332,7 @@ export class CountdownSchedulerService {
           title: item.headline,
           body: item.body,
           tag: item.deliveryKey,
-          url: `/?countdown=${encodeURIComponent(item.eventId)}`,
+          url: `/#countdown=${encodeURIComponent(item.eventId)}`,
           eventId: item.eventId,
           milestone: item.milestone,
         });
@@ -529,7 +529,7 @@ export class CountdownSchedulerService {
           title: copy.headline,
           body: copy.body,
           tag: deliveryKey,
-          url: `/?countdown=${encodeURIComponent(event.slug || event.id)}`,
+          url: `/#countdown=${encodeURIComponent(event.slug || event.id)}`,
           eventId: event.id,
           milestone: entry.milestone,
         });

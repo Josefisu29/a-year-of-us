@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
+  Link2,
   Lock,
   LogOut,
   MailCheck,
@@ -27,6 +28,7 @@ import {
   AdminDeliveryMonitorPanel,
   AdminGoodwillStudioPanel,
   AdminParticipantsPanel,
+  AdminShareAnalyticsPanel,
 } from './AdminOperationsPanels';
 import type {
   CountdownAuditLogEntry,
@@ -99,6 +101,7 @@ export default function EventAdminConsole({
     | 'motion-studio'
     | 'message-studio'
     | 'media-studio'
+    | 'share-analytics'
     | 'moderation'
     | 'audit'
   >('events');
@@ -498,6 +501,15 @@ export default function EventAdminConsole({
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'share-analytics'}
+          className={`cd-cat-btn ${activeTab === 'share-analytics' ? 'active' : ''}`}
+          onClick={() => setActiveTab('share-analytics')}
+        >
+          <Link2 size={14} /> Share Analytics
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'moderation'}
           className={`cd-cat-btn ${activeTab === 'moderation' ? 'active' : ''}`}
           onClick={() => setActiveTab('moderation')}
@@ -555,6 +567,10 @@ export default function EventAdminConsole({
           onUpdated={() => void loadOverview()}
           onToast={onToast}
         />
+      )}
+
+      {activeTab === 'share-analytics' && (
+        <AdminShareAnalyticsPanel onToast={onToast} />
       )}
 
       {activeTab === 'events' && (

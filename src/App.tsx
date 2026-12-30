@@ -325,16 +325,17 @@ function App() {
     if (isValidPublicExperience(publicValue)) return { kind: 'share' as const, share: publicValue };
     const inviteValue = readFragmentPayload<unknown>('invite');
     if (isValidCircleInvite(inviteValue)) return { kind: 'invite' as const, invite: inviteValue };
-    const hostedId = readSimpleHashParam('hosted');
+    const searchParams = new URLSearchParams(window.location.search);
+    const hostedId = readSimpleHashParam('hosted') || (searchParams.get('hosted') || '').trim();
     if (hostedId && /^[a-zA-Z0-9_-]{4,128}$/.test(hostedId)) return { kind: 'hosted' as const, hostedId };
-    const rsvpId = readSimpleHashParam('rsvp');
+    const rsvpId = readSimpleHashParam('rsvp') || (searchParams.get('rsvp') || '').trim();
     if (rsvpId && /^[a-zA-Z0-9_-]{3,128}$/.test(rsvpId)) return { kind: 'rsvp' as const, rsvpId };
-    const liveCircleId = readSimpleHashParam('live-circle');
+    const liveCircleId = readSimpleHashParam('live-circle') || (searchParams.get('live-circle') || '').trim();
 
-    // Direct /e/:slugOrId route (primary) or legacy #countdown=<id> route
+    // Canonical #countdown=<id>(&invite=...), query ?countdown=<id>, or legacy /e/:slugOrId route
     const pathMatch = window.location.pathname.match(/^\/e\/([^/?#]+)\/?$/);
     const directSlugOrId = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
-    const searchParams = new URLSearchParams(window.location.search);
+    const queryCountdownId = (searchParams.get('countdown') || '').trim();
     const queryInvite = (searchParams.get('invite') || '').trim();
 
     const countdownHashId = readSimpleHashParam('countdown');
@@ -342,8 +343,8 @@ function App() {
     const inviteMatch = rawHash.match(/(?:^|&)invite=([^&]+)/);
     const hashInvite = inviteMatch ? decodeURIComponent(inviteMatch[1]).trim() : '';
 
-    const resolvedCountdownId = directSlugOrId || countdownHashId;
-    const countdownInviteToken = queryInvite || hashInvite;
+    const resolvedCountdownId = countdownHashId || directSlugOrId || queryCountdownId;
+    const countdownInviteToken = hashInvite || queryInvite;
     return {
       kind: 'app' as const,
       liveCircleId,
@@ -354,8 +355,7 @@ function App() {
   }, [hashTick]);
 
   const clearHash = () => {
-    const nextPath = window.location.pathname.startsWith('/e/') ? '/' : window.location.pathname;
-    window.history.replaceState(null, '', nextPath);
+    window.history.replaceState(null, '', '/');
     setHashTick(t => t + 1);
   };
 
@@ -1015,8 +1015,8 @@ function WorkspaceApp({
     setActiveCountdownInvite(invite);
     setPage('countdown-stage');
     setMenuOpen(false);
-    const nextPath = `/e/${encodeURIComponent(eventId)}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`;
-    window.history.pushState(null, '', nextPath);
+    const nextUrl = `/#countdown=${encodeURIComponent(eventId)}${invite ? `&invite=${encodeURIComponent(invite)}` : ''}`;
+    window.history.pushState(null, '', nextUrl);
   }, []);
 
   const handleSaveAfterglowMemory = useCallback(
@@ -1410,9 +1410,18 @@ function WorkspaceApp({
     setSearch('');
     setFilter('All');
     setMenuOpen(false);
-    if (id !== 'countdown-stage' && (window.location.pathname.startsWith('/e/') || window.location.hash.startsWith('#countdown='))) {
+    const sp = new URLSearchParams(window.location.search);
+    if (
+      id !== 'countdown-stage' &&
+      (window.location.pathname.startsWith('/e/') ||
+        window.location.hash.startsWith('#countdown=') ||
+        sp.has('countdown'))
+    ) {
       window.history.replaceState(null, '', '/');
-    } else if (id !== 'circles' && window.location.hash.startsWith('#live-circle=')) {
+    } else if (
+      id !== 'circles' &&
+      (window.location.hash.startsWith('#live-circle=') || sp.has('live-circle'))
+    ) {
       onClearLiveCircleHash();
     }
     if (id === 'sound-studio') {

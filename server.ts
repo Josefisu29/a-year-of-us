@@ -21,6 +21,9 @@ import { CountdownRealtimeHub } from './server/countdownRealtime.ts';
 import { CountdownSchedulerService } from './server/countdownScheduler.ts';
 import { WebPushService } from './server/webPushService.ts';
 import { registerCountdownRoutes } from './server/routes/countdowns.routes.ts';
+import { ShareAttributionStore } from './server/shareAttributionStore.ts';
+import { registerShareRoutes } from './server/routes/shares.routes.ts';
+import fs from 'node:fs';
 import type { AcquisitionConfirmationPayload, UniversalSearchCategory } from './src/types/universalAudio.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,10 +55,14 @@ export function createApiApp(
     countdownRealtime?: CountdownRealtimeHub;
     webPushService?: WebPushService;
     countdownScheduler?: CountdownSchedulerService;
+    shareStore?: ShareAttributionStore;
+    shareRateLimiter?: SlidingWindowRateLimiter;
   }
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
   const publishRateLimiter = options?.publishRateLimiter ?? new SlidingWindowRateLimiter(30, 15 * 60 * 1000);
+  const shareRateLimiter = options?.shareRateLimiter ?? new SlidingWindowRateLimiter(60, 15 * 60 * 1000);
+  const shareStore = options?.shareStore ?? new ShareAttributionStore();
   const universalAudio =
     options?.universalAudioService ??
     new UniversalAudioService({ musicDiscovery: musicService, ffmpegExtractor });
@@ -73,6 +80,8 @@ export function createApiApp(
   app.locals.countdownRealtime = countdownRealtime;
   app.locals.countdownScheduler = countdownScheduler;
   app.locals.webPushService = webPushService;
+  app.locals.countdownStore = countdownStore;
+  app.locals.shareStore = shareStore;
   app.set('trust proxy', 1);
 
   // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly;
@@ -740,6 +749,14 @@ export function createApiApp(
     scheduler: countdownScheduler,
   });
 
+  // Universal Share Link, Opaque Attribution & Admin Analytics Routes (/api/shares/*)
+  registerShareRoutes(app, {
+    shareStore,
+    countdownStore,
+    rateLimiter: shareRateLimiter,
+    getClientIp,
+  });
+
   app.get('/api/audio/universal/status', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -1142,9 +1159,48 @@ async function startServer() {
 
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
+    const indexPath = path.join(distDir, 'index.html');
+    const cachedHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : '';
+    const countdownStore = app.locals.countdownStore as CountdownStore;
     app.use(express.static(distDir, { index: false }));
-    app.use((_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.use(async (req, res) => {
+      const html = cachedHtml || fs.readFileSync(indexPath, 'utf8');
+      const slugMatch = req.path.match(/^\/e\/([^/?#]+)\/?$/);
+      const querySlug = typeof req.query.countdown === 'string' ? req.query.countdown.trim() : '';
+      const rawSlug = slugMatch ? decodeURIComponent(slugMatch[1]).trim() : querySlug;
+      if (rawSlug && /^[a-zA-Z0-9_-]{2,128}$/.test(rawSlug)) {
+        await countdownStore.init();
+        const ev = countdownStore.resolveEventRecord(rawSlug);
+        const isPublic = ev && ev.privacy === 'public' && ev.lifecycleStatus === 'published';
+        const esc = (v: string) =>
+          v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const title = isPublic
+          ? `${ev.title} · A Year of Us`
+          : 'Private Celebration Invitation · A Year of Us';
+        const desc = isPublic
+          ? (ev.subtitle || ev.description || 'Moments We Count Together.').slice(0, 200)
+          : 'You have been invited to count down to a shared celebration on A Year of Us.';
+        const origin = (process.env.PUBLIC_APP_URL || '').trim().replace(/\/+$/, '') || 'https://ayearofus.app';
+        const canonical = `${origin}/#countdown=${encodeURIComponent(isPublic ? ev.slug || ev.id : rawSlug)}`;
+        const metaBlock = [
+          `<title>${esc(title)}</title>`,
+          `<meta property="og:title" content="${esc(title)}" />`,
+          `<meta property="og:description" content="${esc(desc)}" />`,
+          `<meta property="og:url" content="${esc(canonical)}" />`,
+          `<meta name="twitter:title" content="${esc(title)}" />`,
+          `<meta name="twitter:description" content="${esc(desc)}" />`,
+          `<link rel="canonical" href="${esc(canonical)}" />`,
+        ].join('\n    ');
+        const patched = html
+          .replace(/<title>[\s\S]*?<\/title>/i, '')
+          .replace(/<meta\s+property="og:(?:title|description|url)"[^>]*\/?>/gi, '')
+          .replace(/<meta\s+name="twitter:(?:title|description)"[^>]*\/?>/gi, '')
+          .replace('</head>', `    ${metaBlock}\n  </head>`);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(patched);
+        return;
+      }
+      res.sendFile(indexPath);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');

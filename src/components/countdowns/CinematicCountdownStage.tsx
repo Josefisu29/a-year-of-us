@@ -14,6 +14,7 @@ import {
   Heart,
   Link2,
   Lock,
+  Mail,
   Maximize2,
   MessageSquareHeart,
   Minimize2,
@@ -97,6 +98,18 @@ import {
 import { subscribeFirestoreEventWishes } from '../../lib/countdowns/serverlessCountdownSource';
 import { findHardcodedSoundById } from '../../lib/sound/hardcodedSoundLibrary';
 import { resolvePreviewUrlForHardcodedSound } from '../SoundEffectsPickerModal';
+import UniversalShareModal from '../UniversalShareModal';
+import {
+  buildCanonicalShareUrl,
+  buildSocialShareUrls,
+  copyTextSafely,
+  generateShareMessage,
+  loadStoredAttributions,
+  readShareRefFromUrl,
+  resolveIncomingShareRef,
+  trackShareClientEvent,
+  triggerNativeShare,
+} from '../../lib/shareEngine';
 import {
   CelebrationAnimationRenderer,
   CelebrationSupportingLayers,
@@ -242,6 +255,11 @@ export default function CinematicCountdownStage({
 
   // Share & Invite modal + cached static share-card offscreen canvases
   const [shareOpen, setShareOpen] = useState(false);
+  const [attributedShareOpen, setAttributedShareOpen] = useState(false);
+  const [shareAttributionBanner, setShareAttributionBanner] = useState<string | null>(null);
+  const [shareAttributionIssue, setShareAttributionIssue] = useState<string | null>(null);
+  const [incomingRefToken, setIncomingRefToken] = useState<string>('');
+  const resolvedRefKeyRef = useRef<string>('');
   const [shareCardFormat, setShareCardFormat] = useState<ShareCardFormat>('16:9');
   const [inviteLabel, setInviteLabel] = useState('Friends & Family');
   const [inviteHours, setInviteHours] = useState(168);
@@ -313,9 +331,15 @@ export default function CinematicCountdownStage({
               const matched = inbox.celebrations.find(c => c.eventId === detail.event.id);
               if (!matched) return;
               setEventCelebration(matched);
-              if (!matched.seenAt && arrivalAutoShownRef.current !== matched.id) {
+              const wantsCelebrationView =
+                typeof window !== 'undefined' &&
+                /(?:[?&#])view=celebration(?:&|$)/.test(`${window.location.search}${window.location.hash}`);
+              if (
+                (!matched.seenAt || wantsCelebrationView) &&
+                arrivalAutoShownRef.current !== matched.id
+              ) {
                 arrivalAutoShownRef.current = matched.id;
-                setArrivalInitialStage('complete');
+                setArrivalInitialStage(matched.seenAt ? 'message' : 'complete');
                 setShowArrivalModal(true);
               }
             })
@@ -630,7 +654,7 @@ export default function CinematicCountdownStage({
     });
 
     let unsubFirestoreWishes = () => {};
-    if (getBackendMountedHint()?.available === false && !activeGroupId && event.privacy === 'public') {
+    if (getBackendMountedHint()?.available !== true && !activeGroupId && event.privacy === 'public') {
       unsubFirestoreWishes = subscribeFirestoreEventWishes(targetId, fsWishes => {
         if (wishPageRef.current !== 1) return;
         setWishes(fsWishes.slice(0, 12));
@@ -996,6 +1020,19 @@ export default function CinematicCountdownStage({
         setSelectedTimeZone(chosenTz);
       }
       setShowJoinOptions(false);
+      const storedAttr = loadStoredAttributions().find(
+        item =>
+          (item.destinationType === 'countdown' || item.destinationType === 'celebration') &&
+          (item.resourceId === event.id || item.resourceId === event.slug)
+      );
+      const attrToken = incomingRefToken || storedAttr?.refToken || '';
+      if (attrToken) {
+        void trackShareClientEvent({
+          refToken: attrToken,
+          eventType: 'registered',
+          visitorId: currentParticipantId,
+        });
+      }
       await loadDetail(true);
       onToast(
         res.alreadyJoined
@@ -1167,39 +1204,76 @@ export default function CinematicCountdownStage({
     }
   };
 
+  useEffect(() => {
+    if (!event?.id || typeof window === 'undefined') return;
+    const refToken = readShareRefFromUrl();
+    if (!refToken) return;
+    const key = `${event.id}:${refToken}`;
+    if (resolvedRefKeyRef.current === key) return;
+    resolvedRefKeyRef.current = key;
+    setIncomingRefToken(refToken);
+    void resolveIncomingShareRef(refToken, currentParticipantId).then(res => {
+      if (res.ok) {
+        setShareAttributionBanner(res.attributionLabel || 'Someone shared this with you.');
+        setShareAttributionIssue(null);
+      } else if (res.reason === 'expired') {
+        setShareAttributionIssue('This shared link has expired, so referral attribution is no longer active.');
+      } else if (res.reason === 'revoked') {
+        setShareAttributionIssue('This shared link was withdrawn by the sender.');
+      } else if (res.reason === 'invalid_signature' || res.reason === 'not_found') {
+        setShareAttributionIssue('This share reference could not be verified.');
+      }
+    });
+  }, [event?.id, currentParticipantId]);
+
+  const shareDestination = useMemo(() => {
+    const slugOrId = event?.slug || event?.id || eventId;
+    const isNy = /new[- ]?year/i.test(`${slugOrId} ${event?.title || ''}`);
+    const useCelebration = Boolean(isNy && (Boolean(eventCelebration) || effectiveStage === 'arrival' || effectiveStage === 'afterglow'));
+    return {
+      type: (useCelebration ? 'celebration' : 'countdown') as 'celebration' | 'countdown',
+      resourceId: slugOrId,
+      inviteToken: createdInvite?.token || inviteToken || undefined,
+    };
+  }, [event, eventId, createdInvite, inviteToken, eventCelebration, effectiveStage]);
+
   const shareUrl = useMemo(() => {
-    if (!event) return window.location.href;
-    const slugOrId = event.slug || event.id;
-    const base = `${window.location.origin}/e/${encodeURIComponent(slugOrId)}`;
-    const activeToken = createdInvite?.token || inviteToken;
-    return activeToken ? `${base}?invite=${encodeURIComponent(activeToken)}` : base;
-  }, [event, createdInvite, inviteToken]);
+    if (!event) return typeof window !== 'undefined' ? window.location.href : '';
+    try {
+      return buildCanonicalShareUrl(shareDestination, {
+        origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+    } catch {
+      return typeof window !== 'undefined' ? window.location.href : '';
+    }
+  }, [event, shareDestination]);
 
   const handleCopyLink = async () => {
     if (!event) return;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
+    const res = await copyTextSafely(shareUrl);
+    if (res.ok) {
       void trackCountdownAnalytics(event.id, 'share');
       onToast('Shareable countdown link copied.');
-    } catch {
-      onToast(shareUrl);
+    } else {
+      onToast(res.error || shareUrl);
     }
   };
 
   const handleNativeShare = async () => {
     if (!event || !realSnapshot) return;
-    void trackCountdownAnalytics(event.id, 'share');
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: event.privacy === 'public' ? event.title : 'You are invited to a countdown',
-          text: `${event.title} — ${formatCountdownCompact(realSnapshot)} · Count down together on A Year of Us.`,
-          url: shareUrl,
-        });
-        return;
-      } catch {
-        // User cancelled or unsupported
-      }
+    const outcome = await triggerNativeShare({
+      title: event.privacy === 'public' ? event.title : 'You are invited to a countdown',
+      text: `${event.title} — ${formatCountdownCompact(realSnapshot)} · ${generateShareMessage(shareDestination, event.title)}`,
+      url: shareUrl,
+    });
+    if (outcome === 'completed') {
+      void trackCountdownAnalytics(event.id, 'share');
+      onToast('Shared successfully.');
+      return;
+    }
+    if (outcome === 'cancelled') {
+      onToast('Share cancelled.');
+      return;
     }
     await handleCopyLink();
   };
@@ -1384,9 +1458,11 @@ export default function CinematicCountdownStage({
     setParallax({ x: Math.round(nx * 16), y: Math.round(ny * 12) });
   };
 
-  const whatsappHref = `https://wa.me/?text=${encodeURIComponent(
-    `${event.title} — ${formatCountdownCompact(realSnapshot)}! Count down with me on A Year of Us: ${shareUrl}`
-  )}`;
+  const socialShareUrls = buildSocialShareUrls({
+    url: shareUrl,
+    text: `${event.title} — ${formatCountdownCompact(realSnapshot)}! ${generateShareMessage(shareDestination, event.title)}`,
+    subject: `${event.title} · A Year of Us`,
+  });
 
   return (
     <div
@@ -1542,6 +1618,20 @@ export default function CinematicCountdownStage({
           </div>
 
           <h1 className="cd-stage-title">{event.title}</h1>
+          {(shareAttributionBanner || shareAttributionIssue) && (
+            <p
+              className="cd-stage-subtitle"
+              role="status"
+              style={{
+                marginTop: 6,
+                marginBottom: 8,
+                fontSize: 13,
+                color: shareAttributionBanner ? theme.accent : theme.textMuted,
+              }}
+            >
+              {shareAttributionBanner || shareAttributionIssue}
+            </p>
+          )}
           {mode !== 'minimal' && (
             <p className="cd-stage-subtitle" style={{ color: theme.textMuted }}>
               {event.personalMessage || event.subtitle || event.description}
@@ -2411,14 +2501,58 @@ export default function CinematicCountdownStage({
                 <Share2 size={15} /> Share via device
               </button>
               <a
-                href={whatsappHref}
+                href={socialShareUrls.whatsapp}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-soft"
                 onClick={() => void trackCountdownAnalytics(event.id, 'share')}
               >
-                <MessageSquareHeart size={15} /> Share on WhatsApp
+                <MessageSquareHeart size={15} /> WhatsApp
               </a>
+              <a
+                href={socialShareUrls.telegram}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft"
+                onClick={() => void trackCountdownAnalytics(event.id, 'share')}
+              >
+                <Send size={15} /> Telegram
+              </a>
+              <a
+                href={socialShareUrls.facebook}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft"
+                onClick={() => void trackCountdownAnalytics(event.id, 'share')}
+              >
+                <Share2 size={15} /> Facebook
+              </a>
+              <a
+                href={socialShareUrls.x}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft"
+                onClick={() => void trackCountdownAnalytics(event.id, 'share')}
+              >
+                <Share2 size={15} /> X
+              </a>
+              <a
+                href={socialShareUrls.email}
+                className="btn btn-soft"
+                onClick={() => void trackCountdownAnalytics(event.id, 'share')}
+              >
+                <Mail size={15} /> Email
+              </a>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setShareOpen(false);
+                  setAttributedShareOpen(true);
+                }}
+              >
+                <Link2 size={14} /> Tracked referral link
+              </button>
               <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
                 <select
                   aria-label="Share card aspect ratio"
@@ -2486,7 +2620,7 @@ export default function CinematicCountdownStage({
                     <h4>Active invitation links</h4>
                     <ul className="cd-compact-list">
                       {ownerInvitations.map(inv => {
-                        const invUrl = `${window.location.origin}/e/${encodeURIComponent(event.slug || event.id)}?invite=${encodeURIComponent(inv.token)}`;
+                        const invUrl = `${window.location.origin}/#countdown=${encodeURIComponent(event.slug || event.id)}&invite=${encodeURIComponent(inv.token)}`;
                         return (
                           <li key={inv.token} className="cd-compact-item">
                             <div>
@@ -2570,6 +2704,16 @@ export default function CinematicCountdownStage({
           onClose={() => setShowArrivalModal(false)}
         />
       )}
+
+      <UniversalShareModal
+        open={attributedShareOpen}
+        onClose={() => setAttributedShareOpen(false)}
+        destination={shareDestination}
+        title={event.title}
+        participantId={currentParticipantId}
+        defaultDisplayName={displayName || defaultDisplayName || ''}
+        onToast={onToast}
+      />
     </div>
   );
 }

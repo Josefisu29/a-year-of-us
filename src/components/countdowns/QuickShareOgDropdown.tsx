@@ -10,12 +10,20 @@ import {
   Link2,
   Loader2,
   Lock,
+  Mail,
   MessageCircle,
+  Send,
   Share2,
   X,
 } from 'lucide-react';
 import type { CountdownEvent, CountdownSnapshot } from '../../types/countdown';
 import { trackCountdownAnalytics } from '../../lib/countdowns/countdownClient';
+import {
+  buildCanonicalShareUrl,
+  buildSocialShareUrls,
+  copyTextSafely,
+  generateShareMessage,
+} from '../../lib/shareEngine';
 import {
   buildOpenGraphMetaData,
   copyOpenGraphCardPng,
@@ -77,9 +85,25 @@ export default function QuickShareOgDropdown({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [previewOpen]);
 
-  const origin = (typeof window !== 'undefined' ? window.location.origin : 'https://ayearofus.app').replace(/\/+$/, '');
-  const shareUrl = `${origin}/e/${encodeURIComponent(event.slug || event.id)}`;
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://ayearofus.app';
+  const slugOrId = event.slug || event.id;
+  const shareDestination = {
+    type:
+      event.privacy === 'public' &&
+      /new[- ]?year/i.test(`${slugOrId} ${event.title}`) &&
+      (snapshot?.stage === 'arrival' || snapshot?.stage === 'afterglow')
+        ? ('celebration' as const)
+        : ('countdown' as const),
+    resourceId: slugOrId,
+  };
+  const shareUrl = buildCanonicalShareUrl(shareDestination, { origin });
   const ogMeta = buildOpenGraphMetaData(event, snapshot, shareUrl);
+  const shareText = generateShareMessage(shareDestination, ogMeta.title);
+  const socialLinks = buildSocialShareUrls({
+    url: shareUrl,
+    text: shareText,
+    subject: ogMeta.title,
+  });
   const filename = slugifyOgFilename(event.privacy === 'public' ? event.title : 'private-invitation', event.id);
 
   const handleOpenPreview = async () => {
@@ -118,25 +142,25 @@ export default function QuickShareOgDropdown({
 
   const handleCopyMetaTags = async () => {
     setOpen(false);
-    try {
-      await navigator.clipboard.writeText(ogMeta.htmlMetaTags);
+    const copied = await copyTextSafely(ogMeta.htmlMetaTags);
+    if (copied.ok) {
       setCopiedMeta(true);
       void trackCountdownAnalytics(event.id, 'share');
       onToast('Open Graph meta tags copied to clipboard.');
       window.setTimeout(() => setCopiedMeta(false), 2200);
-    } catch {
+    } else {
       onToast('Open Graph meta tags are ready inside the preview dialog.');
     }
   };
 
   const handleCopyLink = async () => {
     setOpen(false);
-    try {
-      await navigator.clipboard.writeText(shareUrl);
+    const copied = await copyTextSafely(shareUrl);
+    if (copied.ok) {
       void trackCountdownAnalytics(event.id, 'share');
       onToast('Countdown share link copied.');
-    } catch {
-      onToast(`Share link ready: ${shareUrl}`);
+    } else {
+      onToast(copied.error || `Share link ready: ${shareUrl}`);
     }
   };
 
@@ -152,10 +176,6 @@ export default function QuickShareOgDropdown({
       onToast('Clipboard image copy unavailable—downloaded PNG instead.');
     }
   };
-
-  const whatsappHref = `https://wa.me/?text=${encodeURIComponent(
-    `${ogMeta.title} — ${ogMeta.description} ${shareUrl}`
-  )}`;
 
   return (
     <div
@@ -253,7 +273,7 @@ export default function QuickShareOgDropdown({
           </button>
           <a
             role="menuitem"
-            href={whatsappHref}
+            href={socialLinks.whatsapp}
             target="_blank"
             rel="noopener noreferrer"
             className="cd-quick-share-item"
@@ -266,6 +286,72 @@ export default function QuickShareOgDropdown({
             <div>
               <strong>Share on WhatsApp</strong>
               <span>Send invite with live summary</span>
+            </div>
+          </a>
+          <a
+            role="menuitem"
+            href={socialLinks.telegram}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="cd-quick-share-item"
+            onClick={() => {
+              setOpen(false);
+              void trackCountdownAnalytics(event.id, 'share');
+            }}
+          >
+            <Send size={15} />
+            <div>
+              <strong>Share on Telegram</strong>
+              <span>Send canonical link to chats</span>
+            </div>
+          </a>
+          <a
+            role="menuitem"
+            href={socialLinks.facebook}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="cd-quick-share-item"
+            onClick={() => {
+              setOpen(false);
+              void trackCountdownAnalytics(event.id, 'share');
+            }}
+          >
+            <Share2 size={15} />
+            <div>
+              <strong>Share on Facebook</strong>
+              <span>Post link preview card</span>
+            </div>
+          </a>
+          <a
+            role="menuitem"
+            href={socialLinks.x}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="cd-quick-share-item"
+            onClick={() => {
+              setOpen(false);
+              void trackCountdownAnalytics(event.id, 'share');
+            }}
+          >
+            <Share2 size={15} />
+            <div>
+              <strong>Share on X</strong>
+              <span>Share update with direct link</span>
+            </div>
+          </a>
+          <a
+            role="menuitem"
+            href={socialLinks.email}
+            className="cd-quick-share-item"
+            onClick={() => {
+              setOpen(false);
+              void trackCountdownAnalytics(event.id, 'share');
+            }}
+          >
+            <Mail size={15} />
+            <div>
+              <strong>Share by Email</strong>
+              <span>Compose message with link</span>
             </div>
           </a>
         </div>

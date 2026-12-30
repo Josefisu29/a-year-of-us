@@ -113,6 +113,52 @@ describe('canonical shareable links from nested routes', () => {
       }
     }
   });
+
+  it('ships SPA rewrites and root-relative asset paths so static hosts like Vercel never 404 on deep links', () => {
+    const vercelRaw = fs.readFileSync(path.resolve('vercel.json'), 'utf8');
+    const vercelConfig = JSON.parse(vercelRaw) as {
+      rewrites: Array<{ source: string; destination: string }>;
+    };
+    assert.ok(Array.isArray(vercelConfig.rewrites) && vercelConfig.rewrites.length > 0);
+    assert.equal(vercelConfig.rewrites[0].destination, '/index.html');
+    const rewriteRe = new RegExp(`^${vercelConfig.rewrites[0].source}$`);
+    assert.equal(rewriteRe.test('/e/gen-new-year-2027'), true);
+    assert.equal(rewriteRe.test('/api/countdowns'), false);
+    assert.equal(rewriteRe.test('/ws/countdowns'), false);
+    assert.equal(rewriteRe.test('/assets/index.js'), false);
+    assert.equal(rewriteRe.test('/manifest.json'), false);
+
+    const redirects = fs.readFileSync(path.resolve('public/_redirects'), 'utf8');
+    assert.match(redirects, /\/\*\s+\/index\.html\s+200/);
+
+    const viteCfg = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+    assert.match(viteCfg, /base:\s*'\/'/);
+
+    const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.equal(indexHtml.includes('./manifest.json'), false);
+    assert.equal(indexHtml.includes('./icon.svg'), false);
+    assert.equal(indexHtml.includes('./icon-192.png'), false);
+    assert.equal(indexHtml.includes('./icon-512.png'), false);
+
+    const stageSrc = fs.readFileSync(
+      path.resolve('src/components/countdowns/CinematicCountdownStage.tsx'),
+      'utf8'
+    );
+    assert.equal(stageSrc.includes('/e/${encodeURIComponent('), false);
+
+    const ogSrc = fs.readFileSync(
+      path.resolve('src/components/countdowns/QuickShareOgDropdown.tsx'),
+      'utf8'
+    );
+    assert.equal(ogSrc.includes('/e/${encodeURIComponent('), false);
+
+    const schedulerSrc = fs.readFileSync(
+      path.resolve('server/countdownScheduler.ts'),
+      'utf8'
+    );
+    assert.equal(schedulerSrc.includes('/?countdown='), false);
+    assert.ok(schedulerSrc.includes('/#countdown='));
+  });
 });
 
 describe('real-time hosted link WebSocket synchronization', () => {

@@ -7,3 +7,6 @@ dist/
 *.tsbuildinfo
 .DS_Store
 .data/
+.ayou-data/
+.playwright-cli/
+*.zip

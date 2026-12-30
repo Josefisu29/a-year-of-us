@@ -1,5 +1,5 @@
-const CACHE_NAME = 'a-year-of-us-shell-v3.5.0';
-const SHELL = ['./', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
+const CACHE_NAME = 'a-year-of-us-shell-v3.5.1';
+const SHELL = ['/', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 const MAX_RUNTIME_ENTRIES = 180;
 
 async function trimCache(cache, maxEntries = MAX_RUNTIME_ENTRIES) {
@@ -38,10 +38,10 @@ self.addEventListener('fetch', event => {
       const cache = await caches.open(CACHE_NAME);
       try {
         const response = await fetch(request);
-        if (response.ok) await cache.put('./', response.clone());
+        if (response.ok) await cache.put('/', response.clone());
         return response;
       } catch {
-        return (await cache.match('./')) || Response.error();
+        return (await cache.match('/')) || Response.error();
       }
     })());
     return;

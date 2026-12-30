@@ -5,10 +5,12 @@ import {
   Clock,
   Globe,
   History,
+  Link2,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldAlert,
   Sparkles,
   Users,
 } from 'lucide-react';
@@ -29,6 +31,7 @@ import {
   fetchAdminDeliveryMonitor,
   fetchAdminParticipants,
   generateAdminGoodwillAiDraft,
+  getAdminSessionToken,
   restoreAdminGoodwillVersion,
   retryAdminNotification,
   saveAdminGoodwillConfig,
@@ -36,6 +39,10 @@ import {
   type AdminDeliveryMonitorResponse,
   type AdminParticipantRow,
 } from '../../lib/countdowns/countdownClient';
+import {
+  fetchShareAdminAnalytics,
+  type ShareAnalyticsSnapshot,
+} from '../../lib/shareEngine';
 
 export function AdminParticipantsPanel({
   events,
@@ -899,6 +906,223 @@ export function AdminDeliveryMonitorPanel({
                 {err.details && <div className="mt-0.5 text-[11px] text-amber-900">{err.details}</div>}
                 <div className="mt-0.5 text-[10px] text-amber-800">
                   {new Date(err.createdAt).toLocaleString()}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function AdminShareAnalyticsPanel({
+  onToast,
+}: {
+  onToast: (message: string) => void;
+}) {
+  const [data, setData] = useState<ShareAnalyticsSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const token = getAdminSessionToken();
+      if (!token) {
+        setError('Administrator sign-in is required to view share analytics.');
+        setLoading(false);
+        return;
+      }
+      const snapshot = await fetchShareAdminAnalytics(token);
+      setData(snapshot);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not load share analytics.';
+      setError(message);
+      onToast(message);
+    } finally {
+      setLoading(false);
+    }
+  }, [onToast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading) {
+    return (
+      <div className="rounded-2xl border border-[#e0e5e2] bg-white p-8 text-center text-xs text-[#5d6c65]">
+        Loading share link attribution analytics…
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-6 text-xs text-amber-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span>{error || 'Share analytics unavailable.'}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const { totals } = data;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-serif text-xl font-semibold text-[#18221e]">
+            Share Links &amp; Attribution Analytics
+          </h3>
+          <p className="text-xs text-[#5d6c65]">
+            Live server-verified share link performance, privacy-safe opaque referrer aliases, and blocked or expired attempts.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#d4ddd8] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#21483d] hover:bg-[#edf3f0]"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+          <div className="text-[11px] uppercase tracking-wider text-[#5d6c65]">Total Links</div>
+          <div className="mt-1 font-serif text-2xl font-semibold text-[#18221e]">{totals.totalLinks}</div>
+          <div className="mt-0.5 text-[11px] text-[#6d7d75]">
+            {totals.activeLinks} active · {totals.expiredLinks} expired · {totals.revokedLinks} revoked
+          </div>
+        </div>
+        <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+          <div className="text-[11px] uppercase tracking-wider text-[#5d6c65]">Shares &amp; Copies</div>
+          <div className="mt-1 font-serif text-2xl font-semibold text-[#18221e]">{totals.generated}</div>
+          <div className="mt-0.5 text-[11px] text-[#6d7d75]">
+            {totals.copied} copied · {totals.nativeCompleted} native · {totals.initiated} initiated
+          </div>
+        </div>
+        <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+          <div className="text-[11px] uppercase tracking-wider text-[#5d6c65]">Opens &amp; Joins</div>
+          <div className="mt-1 font-serif text-2xl font-semibold text-[#18221e]">{totals.opened}</div>
+          <div className="mt-0.5 text-[11px] text-[#6d7d75]">
+            {totals.attributed} attributed · {totals.registered} registered · {totals.converted} converted
+          </div>
+        </div>
+        <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+          <div className="text-[11px] uppercase tracking-wider text-[#5d6c65]">Blocked Attempts</div>
+          <div className="mt-1 font-serif text-2xl font-semibold text-[#18221e]">
+            {totals.invalidAttempts + totals.tamperedAttempts + totals.selfReferralBlocks}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#6d7d75]">
+            {totals.tamperedAttempts} tampered · {totals.invalidAttempts} invalid · {totals.selfReferralBlocks} self-ref
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+          <h4 className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#18221e]">
+            <Link2 className="h-4 w-4 text-[#21483d]" />
+            Top Shared Destinations
+          </h4>
+          {data.topDestinations.length === 0 ? (
+            <p className="text-xs text-[#6a7971]">No attributed share links created yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#e5eae7] text-[10px] uppercase tracking-wider text-[#54635c]">
+                  <tr>
+                    <th className="py-2 pr-3">Destination</th>
+                    <th className="py-2 pr-3">Links</th>
+                    <th className="py-2 pr-3">Opened</th>
+                    <th className="py-2">Joined</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#eef2ef]">
+                  {data.topDestinations.map((dest, idx) => (
+                    <tr key={`${dest.destinationType}-${dest.resourceId || 'root'}-${idx}`}>
+                      <td className="py-2 pr-3">
+                        <div className="font-medium text-[#18221e]">{dest.title || dest.destinationType}</div>
+                        <div className="text-[10px] text-[#6d7d75]">
+                          {dest.destinationType}
+                          {dest.resourceId ? ` · ${dest.resourceId}` : ''}
+                        </div>
+                      </td>
+                      <td className="py-2 pr-3 text-[#3a4a43]">{dest.links}</td>
+                      <td className="py-2 pr-3 text-[#3a4a43]">{dest.opened}</td>
+                      <td className="py-2 font-semibold text-[#21483d]">{dest.registered + dest.converted}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+          <h4 className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#18221e]">
+            <Users className="h-4 w-4 text-[#21483d]" />
+            Top Referrers (Opaque Aliases)
+          </h4>
+          {data.topReferrers.length === 0 ? (
+            <p className="text-xs text-[#6a7971]">No referrer activity recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#e5eae7] text-[10px] uppercase tracking-wider text-[#54635c]">
+                  <tr>
+                    <th className="py-2 pr-3">Alias</th>
+                    <th className="py-2 pr-3">Links</th>
+                    <th className="py-2 pr-3">Attributed</th>
+                    <th className="py-2">Joined</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#eef2ef]">
+                  {data.topReferrers.map(ref => (
+                    <tr key={ref.referrerAlias}>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#18221e]">{ref.referrerAlias}</td>
+                      <td className="py-2 pr-3 text-[#3a4a43]">{ref.links}</td>
+                      <td className="py-2 pr-3 text-[#3a4a43]">{ref.attributed}</td>
+                      <td className="py-2 font-semibold text-[#21483d]">{ref.registered + ref.converted}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-[#dde3df] bg-white p-4">
+        <h4 className="mb-2 inline-flex items-center gap-1.5 text-sm font-semibold text-[#18221e]">
+          <ShieldAlert className="h-4 w-4 text-amber-600" />
+          Recent Link Validation Issues ({data.recentIssues.length})
+        </h4>
+        {data.recentIssues.length === 0 ? (
+          <p className="text-xs text-[#6a7971]">No expired, revoked, or tampered link attempts recorded.</p>
+        ) : (
+          <div className="space-y-2 max-h-56 overflow-y-auto">
+            {data.recentIssues.map(issue => (
+              <div key={issue.id} className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
+                <div className="font-semibold text-amber-950">
+                  {issue.reason.replace(/_/g, ' ')}
+                  {issue.shareId ? ` · ${issue.shareId}` : ''}
+                </div>
+                <div className="mt-0.5 text-[10px] text-amber-800">
+                  {issue.destinationType ? `${issue.destinationType} · ` : ''}
+                  {new Date(issue.occurredAt).toLocaleString()}
                 </div>
               </div>
             ))}
