@@ -10,6 +10,7 @@ import {
   Clock,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -78,6 +79,7 @@ export default function MyCountdownsDashboard({
   const [savedEvents, setSavedEvents] = useState<CountdownEvent[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>(() => loadSavedEventIds());
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => getAuthoritativeNowMs());
   const [prefs, setPrefs] = useState<CountdownNotificationPrefs>(() => loadNotificationPrefs());
@@ -86,14 +88,15 @@ export default function MyCountdownsDashboard({
 
   const loadAll = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       await syncServerClock();
       const [mine, catalog] = await Promise.all([
         fetchMyCountdowns(firebaseUid),
         fetchCountdowns({ pageSize: 50 }, firebaseUid),
       ]);
-      setCreated(mine.created);
-      setJoined(mine.joined);
+      setCreated(Array.isArray(mine.created) ? mine.created : []);
+      setJoined(Array.isArray(mine.joined) ? mine.joined : []);
       const currentSaved = loadSavedEventIds();
       setSavedIds(currentSaved);
       const byId = new Map<string, CountdownEvent>();
@@ -102,7 +105,9 @@ export default function MyCountdownsDashboard({
       setNowMs(getAuthoritativeNowMs());
       setNotifLog(loadNotificationLog());
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to load your countdowns.');
+      const msg = err instanceof Error ? err.message : 'Unable to load your countdowns.';
+      setError(msg);
+      onToast(msg);
     } finally {
       setLoading(false);
     }
@@ -271,6 +276,19 @@ export default function MyCountdownsDashboard({
           <div className="loader-orbit" />
           <p>Loading your countdowns…</p>
         </div>
+      ) : error && tab !== 'notifications' ? (
+        <div className="cd-empty-panel" role="alert" data-testid="my-countdowns-error-state">
+          <h3>Could not load your countdowns</h3>
+          <p className="muted">{error}</p>
+          <div className="row gap-sm">
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void loadAll()}>
+              <RefreshCw size={14} /> Try again
+            </button>
+            <button type="button" className="btn btn-soft btn-sm" onClick={onOpenExplore}>
+              Explore celebrations
+            </button>
+          </div>
+        </div>
       ) : (
         <>
           {tab === 'upcoming' && (
@@ -374,8 +392,8 @@ export default function MyCountdownsDashboard({
                           </div>
                           <h4>{ev.title}</h4>
                           <p className="muted">
-                            {snap.targetDateFormatted} · {ev.metrics.verifiedParticipants} participants ·{' '}
-                            {ev.metrics.wishCount} wishes
+                            {snap.targetDateFormatted} · {ev.metrics?.verifiedParticipants ?? 0} participants ·{' '}
+                            {ev.metrics?.wishCount ?? 0} wishes
                           </p>
                         </div>
                         <div className="cd-dashboard-row-right">

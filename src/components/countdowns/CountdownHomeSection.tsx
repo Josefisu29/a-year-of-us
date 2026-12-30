@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -8,6 +8,7 @@ import {
   Globe,
   Heart,
   Plus,
+  RefreshCw,
   Sparkles,
   Users,
 } from 'lucide-react';
@@ -76,34 +77,38 @@ export default function CountdownHomeSection({
     setCardAtmosphereMap(prev => ({ ...prev, [eventId]: !prev[eventId] }));
   };
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        await syncServerClock();
-        const [catalog, mine] = await Promise.all([
-          fetchCountdowns({ sort: 'featured', pageSize: 24 }, firebaseUid),
-          fetchMyCountdowns(firebaseUid).catch(() => ({ created: [], joined: [] })),
-        ]);
-        if (!active) return;
-        setEvents(catalog.events);
-        setJoinedIds(Array.from(new Set([...catalog.joinedIds, ...mine.joined.map(e => e.id)])));
-        setPersonalEvents(mine.created);
-        setNowMs(getAuthoritativeNowMs());
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Could not load celebrations right now.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
+  const loadHomeData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await syncServerClock();
+      const [catalog, mine] = await Promise.all([
+        fetchCountdowns({ sort: 'featured', pageSize: 24 }, firebaseUid),
+        fetchMyCountdowns(firebaseUid).catch(() => ({ created: [], joined: [] })),
+      ]);
+      setEvents(Array.isArray(catalog.events) ? catalog.events : []);
+      setJoinedIds(
+        Array.from(
+          new Set([
+            ...(Array.isArray(catalog.joinedIds) ? catalog.joinedIds : []),
+            ...(Array.isArray(mine.joined) ? mine.joined.map(e => e.id) : []),
+          ])
+        )
+      );
+      setPersonalEvents(Array.isArray(mine.created) ? mine.created : []);
+      setNowMs(getAuthoritativeNowMs());
+    } catch (err) {
+      setEvents([]);
+      setPersonalEvents([]);
+      setError(err instanceof Error ? err.message : 'Could not load celebrations right now.');
+    } finally {
+      setLoading(false);
+    }
   }, [firebaseUid]);
+
+  useEffect(() => {
+    void loadHomeData();
+  }, [loadHomeData]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -151,10 +156,12 @@ export default function CountdownHomeSection({
 
   const communityActive = useMemo(() => {
     return events
-      .filter(e => e.metrics.verifiedParticipants > 0 || e.metrics.wishCount > 0)
+      .filter(e => (e.metrics?.verifiedParticipants ?? 0) > 0 || (e.metrics?.wishCount ?? 0) > 0)
       .sort(
         (a, b) =>
-          b.metrics.verifiedParticipants + b.metrics.wishCount - (a.metrics.verifiedParticipants + a.metrics.wishCount)
+          (b.metrics?.verifiedParticipants ?? 0) +
+          (b.metrics?.wishCount ?? 0) -
+          ((a.metrics?.verifiedParticipants ?? 0) + (a.metrics?.wishCount ?? 0))
       )
       .slice(0, 3);
   }, [events]);
@@ -218,11 +225,14 @@ export default function CountdownHomeSection({
   if (error) {
     return (
       <section className="cd-discovery-section" aria-label="Living Countdowns">
-        <div className="cd-empty-panel">
+        <div className="cd-empty-panel" role="alert">
           <h3>Moments We Count Together</h3>
           <p className="muted">{error}</p>
           <div className="row gap-sm">
-            <button type="button" className="btn btn-primary" onClick={() => onOpenExplore()}>
+            <button type="button" className="btn btn-primary" onClick={() => void loadHomeData()}>
+              <RefreshCw size={15} /> Try again
+            </button>
+            <button type="button" className="btn btn-soft" onClick={() => onOpenExplore()}>
               Open Explore Universe
             </button>
             <button type="button" className="btn btn-soft" onClick={onOpenCreate}>
@@ -236,7 +246,7 @@ export default function CountdownHomeSection({
 
   const featuredSnap = featuredEvent ? snapshots.get(featuredEvent.id) : null;
   const featuredTheme = featuredEvent
-    ? COUNTDOWN_THEMES[featuredEvent.visual.themeId] || COUNTDOWN_THEMES['new-year']
+    ? COUNTDOWN_THEMES[featuredEvent.visual?.themeId] || COUNTDOWN_THEMES['new-year']
     : COUNTDOWN_THEMES['new-year'];
   const featuredArtwork = featuredEvent ? resolveEventArtworkUrl(featuredEvent) : null;
   const featuredJoined = featuredEvent ? joinedIds.includes(featuredEvent.id) : false;
@@ -266,7 +276,7 @@ export default function CountdownHomeSection({
             <CardAtmosphereLayer
               enabled={heroAtmosphereOn}
               theme={featuredTheme}
-              particleStyle={featuredEvent.visual.particleStyle}
+              particleStyle={featuredEvent.visual?.particleStyle || 'gold-dust'}
             />
           </div>
           <div className="cd-featured-hero-inner">
@@ -283,12 +293,12 @@ export default function CountdownHomeSection({
                   <CalendarClock size={15} /> {featuredSnap.targetDateFormatted} · {featuredSnap.targetTimeFormatted}
                 </span>
                 <span>
-                  <Globe size={15} /> {featuredEvent.locationLabel} ({featuredSnap.effectiveTimeZone})
+                  <Globe size={15} /> {featuredEvent.locationLabel || 'Global'} ({featuredSnap.effectiveTimeZone})
                 </span>
                 <span>
                   <Users size={15} />{' '}
-                  {featuredEvent.metrics.verifiedParticipants > 0
-                    ? `${featuredEvent.metrics.verifiedParticipants.toLocaleString()} counting down`
+                  {(featuredEvent.metrics?.verifiedParticipants ?? 0) > 0
+                    ? `${(featuredEvent.metrics?.verifiedParticipants ?? 0).toLocaleString()} counting down`
                     : 'Be the first to join'}
                 </span>
               </div>
@@ -416,7 +426,7 @@ export default function CountdownHomeSection({
         <div className="cd-card-grid">
           {upcomingEvents.map(ev => {
             const snap = snapshots.get(ev.id);
-            const theme = COUNTDOWN_THEMES[ev.visual.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
+            const theme = COUNTDOWN_THEMES[ev.visual?.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
             const art = resolveEventArtworkUrl(ev);
             const isJoined = joinedIds.includes(ev.id);
             const isSaved = savedIds.includes(ev.id);
@@ -446,7 +456,7 @@ export default function CountdownHomeSection({
                   <CardAtmosphereLayer
                     enabled={isAtmosphereOn}
                     theme={theme}
-                    particleStyle={ev.visual.particleStyle}
+                    particleStyle={ev.visual?.particleStyle || 'gold-dust'}
                     compact
                   />
                   <div className="cd-event-card-top">
@@ -455,19 +465,19 @@ export default function CountdownHomeSection({
                   </div>
                   <div className="cd-event-card-bottom">
                     <h4>{ev.title}</h4>
-                    <p>{snap?.targetDateFormatted || ev.locationLabel}</p>
+                    <p>{snap?.targetDateFormatted || ev.locationLabel || 'Global'}</p>
                   </div>
                 </div>
                 <div className="cd-event-card-body">
                   <p className="cd-event-desc">{ev.subtitle || ev.description}</p>
                   <div className="cd-event-card-meta">
                     <span>
-                      {ev.metrics.verifiedParticipants > 0
-                        ? `${ev.metrics.verifiedParticipants} joined`
+                      {(ev.metrics?.verifiedParticipants ?? 0) > 0
+                        ? `${ev.metrics?.verifiedParticipants ?? 0} joined`
                         : 'Open gathering'}
                     </span>
                     <span>·</span>
-                    <span>{ev.metrics.wishCount} wishes</span>
+                    <span>{ev.metrics?.wishCount ?? 0} wishes</span>
                   </div>
                   <div className="cd-event-card-actions">
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenStage(ev.id)}>
@@ -582,7 +592,7 @@ export default function CountdownHomeSection({
                     <div>
                       <strong>{ev.title}</strong>
                       <span>
-                        {snap ? formatCountdownCompact(snap) : '—'} · {ev.metrics.verifiedParticipants} joined
+                        {snap ? formatCountdownCompact(snap) : '—'} · {ev.metrics?.verifiedParticipants ?? 0} joined
                       </span>
                     </div>
                     <button type="button" className="btn btn-soft btn-sm" onClick={() => onOpenStage(ev.id)}>
@@ -601,7 +611,7 @@ export default function CountdownHomeSection({
                     <div>
                       <strong>{ev.title}</strong>
                       <span>
-                        {ev.metrics.verifiedParticipants} participants · {ev.metrics.wishCount} wishes ·{' '}
+                        {ev.metrics?.verifiedParticipants ?? 0} participants · {ev.metrics?.wishCount ?? 0} wishes ·{' '}
                         {snap ? formatCountdownCompact(snap) : '—'}
                       </span>
                     </div>

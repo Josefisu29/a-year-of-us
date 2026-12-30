@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -71,7 +71,15 @@ export default function ExploreEventsView({
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
   const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const requestSeqRef = useRef(0);
   const pageSize = 12;
+
+  useEffect(() => {
+    if (initialCategory) {
+      setCategory(initialCategory as CountdownCategory);
+      setPage(1);
+    }
+  }, [initialCategory]);
 
   const toggleCardAtmosphere = (eventId: string) => {
     setCardAtmosphereMap(prev => ({ ...prev, [eventId]: !prev[eventId] }));
@@ -86,6 +94,7 @@ export default function ExploreEventsView({
   }, [search]);
 
   const loadCatalog = useCallback(async () => {
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -103,19 +112,28 @@ export default function ExploreEventsView({
         },
         firebaseUid
       );
-      setEvents(res.events);
-      setTotal(res.total);
-      setJoinedIds(res.joinedIds);
+      if (reqId !== requestSeqRef.current) return;
+      setEvents(Array.isArray(res.events) ? res.events : []);
+      setTotal(typeof res.total === 'number' ? res.total : 0);
+      setJoinedIds(Array.isArray(res.joinedIds) ? res.joinedIds : []);
       setNowMs(getAuthoritativeNowMs());
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
+      setEvents([]);
+      setTotal(0);
       setError(err instanceof Error ? err.message : 'Unable to load the Event Universe right now.');
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [debouncedSearch, category, region, dateFilter, kind, sort, page, firebaseUid]);
 
   useEffect(() => {
     void loadCatalog();
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [loadCatalog]);
 
   useEffect(() => {
@@ -296,7 +314,11 @@ export default function ExploreEventsView({
       {/* Result Summary */}
       <div className="cd-result-meta">
         <span>
-          {loading ? 'Loading celebrations…' : `${total} ${total === 1 ? 'celebration' : 'celebrations'} found`}
+          {loading
+            ? 'Loading celebrations…'
+            : error
+              ? 'Unable to load celebrations'
+              : `${total} ${total === 1 ? 'celebration' : 'celebrations'} found`}
         </span>
         {(debouncedSearch || category !== 'all' || region !== 'ALL' || dateFilter !== 'all' || kind !== 'all') && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={handleResetFilters}>
@@ -318,9 +340,9 @@ export default function ExploreEventsView({
         </div>
       )}
 
-      {/* Error State */}
+      {/* Error State (strictly separated from empty results) */}
       {!loading && error && (
-        <div className="cd-empty-panel">
+        <div className="cd-empty-panel" role="alert" data-testid="explore-error-state">
           <h3>Could not load celebrations</h3>
           <p className="muted">{error}</p>
           <button type="button" className="btn btn-primary" onClick={() => void loadCatalog()}>
@@ -331,7 +353,7 @@ export default function ExploreEventsView({
 
       {/* Empty / No Results State */}
       {!loading && !error && events.length === 0 && (
-        <div className="cd-empty-panel">
+        <div className="cd-empty-panel" data-testid="explore-empty-state">
           <Sparkles size={28} />
           <h3>No celebrations match those filters</h3>
           <p className="muted">
@@ -354,12 +376,14 @@ export default function ExploreEventsView({
           <div className="cd-card-grid">
             {events.map(ev => {
               const snap = computeCountdownSnapshot(ev, nowMs, viewerTimeZone);
-              const theme = COUNTDOWN_THEMES[ev.visual.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
+              const theme = COUNTDOWN_THEMES[ev.visual?.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
               const art = resolveEventArtworkUrl(ev);
               const isJoined = joinedIds.includes(ev.id);
               const isSaved = savedIds.includes(ev.id);
               const isAtmosphereOn = Boolean(cardAtmosphereMap[ev.id]);
               const catName = COUNTDOWN_CATEGORIES.find(c => c.id === ev.category)?.label || ev.category;
+              const verifiedParticipants = ev.metrics?.verifiedParticipants ?? 0;
+              const wishCount = ev.metrics?.wishCount ?? 0;
 
               return (
                 <article
@@ -392,7 +416,7 @@ export default function ExploreEventsView({
                     <CardAtmosphereLayer
                       enabled={isAtmosphereOn}
                       theme={theme}
-                      particleStyle={ev.visual.particleStyle}
+                      particleStyle={ev.visual?.particleStyle || 'gold-motes'}
                       compact
                     />
                     <div className="cd-event-card-top">
@@ -407,10 +431,10 @@ export default function ExploreEventsView({
                     </div>
                   </div>
                   <div className="cd-event-card-body">
-                    <p className="cd-event-desc">{ev.subtitle || ev.description}</p>
+                    <p className="cd-event-desc">{ev.subtitle || ev.description || 'Shared celebration countdown'}</p>
                     <div className="cd-event-card-meta">
                       <span>
-                        <Globe size={13} /> {ev.locationLabel}
+                        <Globe size={13} /> {ev.locationLabel || 'Global'}
                       </span>
                       <span>·</span>
                       <span>{getStageLabel(snap.stage)}</span>
@@ -418,12 +442,12 @@ export default function ExploreEventsView({
                     <div className="cd-event-card-meta">
                       <span>
                         <Users size={13} />{' '}
-                        {ev.metrics.verifiedParticipants > 0
-                          ? `${ev.metrics.verifiedParticipants} counting down`
+                        {verifiedParticipants > 0
+                          ? `${verifiedParticipants} counting down`
                           : 'Be first to join'}
                       </span>
                       <span>·</span>
-                      <span>{ev.metrics.wishCount} wishes</span>
+                      <span>{wishCount} wishes</span>
                     </div>
                     <div className="cd-event-card-actions">
                       <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenStage(ev.id)}>

@@ -12,6 +12,17 @@ import type {
   CountdownWishReport,
 } from '../../types/countdown';
 import { createDefaultNotificationPrefs } from './notificationEngine';
+import { normalizeCountdownEvent } from './officialCatalog';
+import {
+  createServerlessPersonalCountdown,
+  getServerlessCountdownDetail,
+  joinServerlessCountdown,
+  leaveServerlessCountdown,
+  listServerlessCountdowns,
+  listServerlessPersonalAndJoined,
+  listServerlessWishes,
+  postServerlessWish,
+} from './serverlessCountdownSource';
 
 const PARTICIPANT_KEY = 'ayou_countdown_participant_id_v1';
 const OWNER_SECRETS_KEY = 'ayou_countdown_owner_secrets_v1';
@@ -24,6 +35,13 @@ let inMemoryAdminToken = '';
 const inMemoryPasscodeTokens = new Map<string, string>();
 let cachedServerOffsetMs = 0;
 let lastTimeSyncAt = 0;
+let cachedBackendAvailable: { checkedAtMs: number; available: boolean } | null = null;
+
+export function resetCountdownClientCachesForTest(): void {
+  cachedBackendAvailable = null;
+  lastTimeSyncAt = 0;
+  cachedServerOffsetMs = 0;
+}
 
 export function setAdminSessionToken(token: string): void {
   inMemoryAdminToken = token;
@@ -165,31 +183,199 @@ function buildHeaders(options?: {
   return headers;
 }
 
+export interface CountdownApiErrorMeta {
+  passcodeProtected?: boolean;
+  eventId?: string;
+  isStructuredJsonError?: boolean;
+  isNonApiHtml?: boolean;
+  isMalformedJson?: boolean;
+  isMalformedShape?: boolean;
+}
+
 export class CountdownApiError extends Error {
   status: number;
   passcodeProtected?: boolean;
   eventId?: string;
-  constructor(message: string, status: number, meta?: { passcodeProtected?: boolean; eventId?: string }) {
+  isStructuredJsonError?: boolean;
+  isNonApiHtml?: boolean;
+  isMalformedJson?: boolean;
+  isMalformedShape?: boolean;
+
+  constructor(message: string, status: number, meta?: CountdownApiErrorMeta) {
     super(message);
     this.status = status;
     this.passcodeProtected = meta?.passcodeProtected;
     this.eventId = meta?.eventId;
+    this.isStructuredJsonError = meta?.isStructuredJsonError;
+    this.isNonApiHtml = meta?.isNonApiHtml;
+    this.isMalformedJson = meta?.isMalformedJson;
+    this.isMalformedShape = meta?.isMalformedShape;
   }
 }
 
-async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  const data = (await res.json().catch(() => ({}))) as {
-    error?: string;
-    passcodeProtected?: boolean;
-    eventId?: string;
-  };
+function looksLikeHtmlDocument(text: string, contentType: string): boolean {
+  if (contentType.toLowerCase().includes('text/html')) return true;
+  const trimmed = text.trimStart().slice(0, 40).toLowerCase();
+  return trimmed.startsWith('<!doctype') || trimmed.startsWith('<html');
+}
+
+export async function parseJsonOrThrow<T>(
+  res: Response,
+  validate?: (data: unknown) => T
+): Promise<T> {
+  const contentType = res.headers?.get?.('content-type') || '';
+  const rawText = await res.text().catch(() => '');
+  const isHtml = looksLikeHtmlDocument(rawText, contentType);
+  const isJsonContentType = contentType.toLowerCase().includes('application/json');
+
   if (!res.ok) {
-    throw new CountdownApiError(data.error || `Request failed (${res.status}).`, res.status, {
-      passcodeProtected: data.passcodeProtected,
-      eventId: data.eventId,
+    let parsed: Record<string, unknown> | null = null;
+    if (rawText.trim() && !isHtml) {
+      try {
+        const candidate = JSON.parse(rawText) as unknown;
+        if (candidate && typeof candidate === 'object') {
+          parsed = candidate as Record<string, unknown>;
+        }
+      } catch {
+        parsed = null;
+      }
+    }
+    const errMsg =
+      parsed && typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error
+        : `Request failed (${res.status}).`;
+
+    throw new CountdownApiError(errMsg, res.status, {
+      passcodeProtected: Boolean(parsed?.passcodeProtected),
+      eventId: typeof parsed?.eventId === 'string' ? parsed.eventId : undefined,
+      isStructuredJsonError: Boolean((parsed && typeof parsed.error === 'string') || isJsonContentType),
+      isNonApiHtml: isHtml,
     });
   }
+
+  if (isHtml) {
+    throw new CountdownApiError('Celebrations API returned HTML instead of JSON.', res.status, {
+      isNonApiHtml: true,
+    });
+  }
+
+  let data: unknown;
+  try {
+    data = rawText.trim() ? JSON.parse(rawText) : {};
+  } catch {
+    throw new CountdownApiError('Received malformed JSON from celebrations service.', res.status, {
+      isMalformedJson: true,
+    });
+  }
+
+  if (validate) {
+    return validate(data);
+  }
   return data as T;
+}
+
+export function validateCountdownListPayload(raw: unknown): {
+  events: CountdownEvent[];
+  total: number;
+  page: number;
+  pageSize: number;
+  joinedIds: string[];
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CountdownApiError('Unexpected response format from celebrations service.', 200, {
+      isMalformedShape: true,
+    });
+  }
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.events)) {
+    throw new CountdownApiError('Celebrations payload is missing a valid events array.', 200, {
+      isMalformedShape: true,
+    });
+  }
+
+  const normalizedEvents: CountdownEvent[] = [];
+  for (const item of r.events) {
+    const normalized = normalizeCountdownEvent(item);
+    if (normalized) {
+      normalizedEvents.push(normalized);
+    }
+  }
+
+  if (r.events.length > 0 && normalizedEvents.length === 0) {
+    throw new CountdownApiError('Celebration entries returned by server were malformed.', 200, {
+      isMalformedShape: true,
+    });
+  }
+
+  const total =
+    typeof r.total === 'number' && Number.isFinite(r.total) && r.total >= 0
+      ? r.total
+      : normalizedEvents.length;
+  const page =
+    typeof r.page === 'number' && Number.isFinite(r.page) && r.page >= 1 ? Math.floor(r.page) : 1;
+  const pageSize =
+    typeof r.pageSize === 'number' && Number.isFinite(r.pageSize) && r.pageSize >= 1
+      ? Math.floor(r.pageSize)
+      : 24;
+  const joinedIds = Array.isArray(r.joinedIds)
+    ? r.joinedIds.filter((id): id is string => typeof id === 'string')
+    : [];
+
+  return {
+    events: normalizedEvents,
+    total,
+    page,
+    pageSize,
+    joinedIds,
+  };
+}
+
+/**
+ * Checks whether an Express backend is actually mounted at the same origin.
+ * Only static/serverless builds lacking /api/health return false; real backend outages/5xx return true.
+ */
+async function checkBackendApiMounted(fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  if (cachedBackendAvailable && Date.now() - cachedBackendAvailable.checkedAtMs < 30_000) {
+    return cachedBackendAvailable.available;
+  }
+  try {
+    const res = await fetchImpl('/api/health', { cache: 'no-store' });
+    const contentType = res.headers?.get?.('content-type') || '';
+    const text = await res.text().catch(() => '');
+    const isHtml = looksLikeHtmlDocument(text, contentType);
+    let available = false;
+    if (res.ok && !isHtml) {
+      try {
+        const json = JSON.parse(text) as { ok?: boolean };
+        available = Boolean(json && json.ok === true);
+      } catch {
+        available = false;
+      }
+    } else if (res.status >= 500) {
+      // Backend exists but is unhealthy — surface real errors instead of masking with static fallback
+      available = true;
+    }
+    cachedBackendAvailable = { checkedAtMs: Date.now(), available };
+    return available;
+  } catch {
+    return true;
+  }
+}
+
+async function shouldUseServerlessFallback(
+  err: unknown,
+  fetchImpl: typeof fetch = fetch
+): Promise<boolean> {
+  if (!(err instanceof CountdownApiError)) return false;
+  if (err.isStructuredJsonError || err.isMalformedJson || err.isMalformedShape) {
+    return false;
+  }
+  const missingRouteStatus = err.status === 404 || err.status === 405 || err.status === 501;
+  if (!err.isNonApiHtml && !missingRouteStatus) {
+    return false;
+  }
+  const backendMounted = await checkBackendApiMounted(fetchImpl);
+  return !backendMounted;
 }
 
 /**
@@ -199,16 +385,23 @@ export async function syncServerClock(force = false): Promise<{ serverOffsetMs: 
   if (!force && lastTimeSyncAt && Date.now() - lastTimeSyncAt < 60_000) {
     return { serverOffsetMs: cachedServerOffsetMs, synced: true };
   }
+  if (cachedBackendAvailable && !cachedBackendAvailable.available && !force) {
+    return { serverOffsetMs: cachedServerOffsetMs, synced: false };
+  }
   try {
     const t0 = Date.now();
     const res = await fetch('/api/countdowns/time', { cache: 'no-store' });
     const t1 = Date.now();
-    if (!res.ok) return { serverOffsetMs: cachedServerOffsetMs, synced: false };
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (!res.ok || contentType.toLowerCase().includes('text/html')) {
+      return { serverOffsetMs: cachedServerOffsetMs, synced: false };
+    }
     const data = (await res.json()) as { serverNowMs?: number };
     if (typeof data.serverNowMs === 'number' && Number.isFinite(data.serverNowMs)) {
       const rttHalf = Math.round((t1 - t0) / 2);
       cachedServerOffsetMs = data.serverNowMs + rttHalf - t1;
       lastTimeSyncAt = t1;
+      cachedBackendAvailable = { checkedAtMs: t1, available: true };
       return { serverOffsetMs: cachedServerOffsetMs, synced: true };
     }
     return { serverOffsetMs: cachedServerOffsetMs, synced: false };
@@ -221,9 +414,10 @@ export function getAuthoritativeNowMs(): number {
   return Date.now() + cachedServerOffsetMs;
 }
 
-export async function fetchCountdowns(
+export async function fetchCountdownsFromApi(
   query: CountdownListQuery = {},
-  firebaseUid?: string | null
+  firebaseUid?: string | null,
+  fetchImpl: typeof fetch = fetch
 ): Promise<{ events: CountdownEvent[]; total: number; page: number; pageSize: number; joinedIds: string[] }> {
   const params = new URLSearchParams();
   if (query.search) params.set('q', query.search);
@@ -235,21 +429,46 @@ export async function fetchCountdowns(
   if (query.page) params.set('page', String(query.page));
   if (query.pageSize) params.set('pageSize', String(query.pageSize));
 
-  const res = await fetch(`/api/countdowns?${params.toString()}`, {
+  const qs = params.toString();
+  const url = qs ? `/api/countdowns?${qs}` : '/api/countdowns';
+  const res = await fetchImpl(url, {
     headers: buildHeaders({ firebaseUid, includeOwnerMap: true, includeAdmin: true }),
     cache: 'no-store',
   });
-  return parseJsonOrThrow(res);
+  return parseJsonOrThrow(res, validateCountdownListPayload);
+}
+
+export async function fetchCountdowns(
+  query: CountdownListQuery = {},
+  firebaseUid?: string | null,
+  options?: { strictApi?: boolean; fetchImpl?: typeof fetch }
+): Promise<{ events: CountdownEvent[]; total: number; page: number; pageSize: number; joinedIds: string[] }> {
+  const fetchImpl = options?.fetchImpl || fetch;
+  try {
+    return await fetchCountdownsFromApi(query, firebaseUid, fetchImpl);
+  } catch (err) {
+    if (!options?.strictApi && (await shouldUseServerlessFallback(err, fetchImpl))) {
+      return listServerlessCountdowns(query, getOrCreateParticipantId(firebaseUid));
+    }
+    throw err;
+  }
 }
 
 export async function fetchMyCountdowns(
   firebaseUid?: string | null
 ): Promise<{ created: CountdownEvent[]; joined: CountdownEvent[] }> {
-  const res = await fetch('/api/countdowns/mine', {
-    headers: buildHeaders({ firebaseUid, includeOwnerMap: true }),
-    cache: 'no-store',
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch('/api/countdowns/mine', {
+      headers: buildHeaders({ firebaseUid, includeOwnerMap: true }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return listServerlessPersonalAndJoined(getOrCreateParticipantId(firebaseUid));
+    }
+    throw err;
+  }
 }
 
 export async function fetchCountdownDetail(
@@ -265,16 +484,27 @@ export async function fetchCountdownDetail(
   stageReactions?: Record<string, number>;
 }> {
   const qs = options?.inviteToken ? `?invite=${encodeURIComponent(options.inviteToken)}` : '';
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}${qs}`, {
-    headers: buildHeaders({
-      firebaseUid: options?.firebaseUid,
-      eventIdForOwner: eventId,
-      includeAdmin: true,
-      passcodeToken: options?.passcodeToken,
-    }),
-    cache: 'no-store',
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}${qs}`, {
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: true,
+        passcodeToken: options?.passcodeToken,
+      }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      const detail = await getServerlessCountdownDetail(
+        eventId,
+        getOrCreateParticipantId(options?.firebaseUid)
+      );
+      if (detail) return detail;
+    }
+    throw err;
+  }
 }
 
 export async function unlockCountdownPasscode(
@@ -302,16 +532,28 @@ export async function createCountdown(
   payload: Record<string, unknown>,
   options?: { firebaseUid?: string | null; asAdmin?: boolean }
 ): Promise<{ event: CountdownEvent; ownerSecret: string }> {
-  const res = await fetch('/api/countdowns', {
-    method: 'POST',
-    headers: buildHeaders({ firebaseUid: options?.firebaseUid, includeAdmin: options?.asAdmin }),
-    body: JSON.stringify(payload),
-  });
-  const created = await parseJsonOrThrow<{ event: CountdownEvent; ownerSecret: string }>(res);
-  if (created.ownerSecret) {
-    saveOwnerSecret(created.event.id, created.ownerSecret);
+  try {
+    const res = await fetch('/api/countdowns', {
+      method: 'POST',
+      headers: buildHeaders({ firebaseUid: options?.firebaseUid, includeAdmin: options?.asAdmin }),
+      body: JSON.stringify(payload),
+    });
+    const created = await parseJsonOrThrow<{ event: CountdownEvent; ownerSecret: string }>(res);
+    if (created.ownerSecret) {
+      saveOwnerSecret(created.event.id, created.ownerSecret);
+    }
+    return created;
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      const created = createServerlessPersonalCountdown(
+        payload,
+        getOrCreateParticipantId(options?.firebaseUid)
+      );
+      saveOwnerSecret(created.event.id, created.ownerSecret);
+      return created;
+    }
+    throw err;
   }
-  return created;
 }
 
 export async function updateCountdown(
@@ -357,27 +599,44 @@ export async function joinCountdown(
   },
   firebaseUid?: string | null
 ): Promise<{ event: CountdownEvent; membership: CountdownMemberRecord; alreadyJoined: boolean }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/join`, {
-    method: 'POST',
-    headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
-    body: JSON.stringify(body),
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/join`, {
+      method: 'POST',
+      headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
+      body: JSON.stringify(body),
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return joinServerlessCountdown(eventId, getOrCreateParticipantId(firebaseUid), body);
+    }
+    throw err;
+  }
 }
 
 export async function leaveCountdown(
   eventId: string,
   firebaseUid?: string | null
 ): Promise<{ event: CountdownEvent; removed: boolean }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/leave`, {
-    method: 'POST',
-    headers: buildHeaders({ firebaseUid }),
-    body: JSON.stringify({}),
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/leave`, {
+      method: 'POST',
+      headers: buildHeaders({ firebaseUid }),
+      body: JSON.stringify({}),
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return leaveServerlessCountdown(eventId, getOrCreateParticipantId(firebaseUid));
+    }
+    throw err;
+  }
 }
 
 export async function sendLiveHeartbeat(eventId: string, firebaseUid?: string | null): Promise<number> {
+  if (cachedBackendAvailable && !cachedBackendAvailable.available) {
+    return 0;
+  }
   try {
     const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/heartbeat`, {
       method: 'POST',
@@ -407,15 +666,22 @@ export async function fetchWishes(
   if (options?.pageSize) params.set('pageSize', String(options.pageSize));
   if (options?.groupId) params.set('groupId', options.groupId);
   if (options?.inviteToken) params.set('invite', options.inviteToken);
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes?${params.toString()}`, {
-    headers: buildHeaders({
-      firebaseUid: options?.firebaseUid,
-      eventIdForOwner: eventId,
-      includeAdmin: true,
-    }),
-    cache: 'no-store',
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes?${params.toString()}`, {
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: true,
+      }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return listServerlessWishes(eventId);
+    }
+    throw err;
+  }
 }
 
 export async function postWish(
@@ -429,12 +695,19 @@ export async function postWish(
   },
   firebaseUid?: string | null
 ): Promise<{ wish: CountdownWish }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes`, {
-    method: 'POST',
-    headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
-    body: JSON.stringify(body),
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes`, {
+      method: 'POST',
+      headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
+      body: JSON.stringify(body),
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return postServerlessWish(eventId, getOrCreateParticipantId(firebaseUid), body);
+    }
+    throw err;
+  }
 }
 
 export async function deleteWish(
@@ -460,11 +733,18 @@ export async function fetchPrivateGroups(
   eventId: string,
   firebaseUid?: string | null
 ): Promise<{ groups: CountdownGroup[] }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/groups`, {
-    headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId, includeAdmin: true }),
-    cache: 'no-store',
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/groups`, {
+      headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId, includeAdmin: true }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return { groups: [] };
+    }
+    throw err;
+  }
 }
 
 export async function createPrivateGroup(
@@ -544,15 +824,22 @@ export async function listCountdownInvitations(
   eventId: string,
   options?: { firebaseUid?: string | null; asAdmin?: boolean }
 ): Promise<{ invitations: CountdownInvitation[] }> {
-  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/invitations`, {
-    headers: buildHeaders({
-      firebaseUid: options?.firebaseUid,
-      eventIdForOwner: eventId,
-      includeAdmin: options?.asAdmin,
-    }),
-    cache: 'no-store',
-  });
-  return parseJsonOrThrow(res);
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/invitations`, {
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: options?.asAdmin,
+      }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return { invitations: [] };
+    }
+    throw err;
+  }
 }
 
 export async function createCountdownInvitation(
@@ -595,6 +882,9 @@ export async function trackCountdownAnalytics(
   eventId: string,
   action: 'impression' | 'visit' | 'share' | 'stage_visit' | 'completion'
 ): Promise<void> {
+  if (cachedBackendAvailable && !cachedBackendAvailable.available) {
+    return;
+  }
   try {
     await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/analytics`, {
       method: 'POST',

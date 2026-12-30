@@ -104,7 +104,7 @@
         "shareCount": 1,
         "impressions": 0,
         "visits": 0,
-        "stageVisits": 32,
+        "stageVisits": 34,
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
@@ -509,7 +509,7 @@
         "shareCount": 0,
         "impressions": 0,
         "visits": 0,
-        "stageVisits": 0,
+        "stageVisits": 2,
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",

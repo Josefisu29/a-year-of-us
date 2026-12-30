@@ -1029,6 +1029,11 @@ async function startServer() {
 
   const app = createApiApp(store);
 
+  // Return structured JSON 404 for unmatched /api/* endpoints rather than SPA HTML fallback
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.', code: 'API_NOT_FOUND' });
+  });
+
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { index: false }));
