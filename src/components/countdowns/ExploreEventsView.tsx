@@ -12,6 +12,8 @@ import {
   Users,
 } from 'lucide-react';
 import type { CountdownCategory, CountdownEvent, CountdownListQuery } from '../../types/countdown';
+import CardAtmosphereLayer from './CardAtmosphereLayer';
+import QuickShareOgDropdown from './QuickShareOgDropdown';
 import {
   COUNTDOWN_CATEGORIES,
   COUNTDOWN_THEMES,
@@ -67,8 +69,13 @@ export default function ExploreEventsView({
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
+  const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
   const pageSize = 12;
+
+  const toggleCardAtmosphere = (eventId: string) => {
+    setCardAtmosphereMap(prev => ({ ...prev, [eventId]: !prev[eventId] }));
+  };
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -351,10 +358,14 @@ export default function ExploreEventsView({
               const art = resolveEventArtworkUrl(ev);
               const isJoined = joinedIds.includes(ev.id);
               const isSaved = savedIds.includes(ev.id);
+              const isAtmosphereOn = Boolean(cardAtmosphereMap[ev.id]);
               const catName = COUNTDOWN_CATEGORIES.find(c => c.id === ev.category)?.label || ev.category;
 
               return (
-                <article key={ev.id} className="cd-event-card">
+                <article
+                  key={ev.id}
+                  className={`cd-event-card ${isAtmosphereOn ? 'is-atmosphere-on' : ''}`}
+                >
                   <div
                     className="cd-event-card-media"
                     style={{ background: theme.surfaceBg }}
@@ -378,6 +389,12 @@ export default function ExploreEventsView({
                       />
                     )}
                     <div className="cd-event-card-scrim" />
+                    <CardAtmosphereLayer
+                      enabled={isAtmosphereOn}
+                      theme={theme}
+                      particleStyle={ev.visual.particleStyle}
+                      compact
+                    />
                     <div className="cd-event-card-top">
                       <span className="cd-event-cat">{catName}</span>
                       <span className="cd-event-clock-chip">{formatCountdownCompact(snap)}</span>
@@ -426,14 +443,38 @@ export default function ExploreEventsView({
                           'Join'
                         )}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => handleSave(ev)}
-                        aria-label={isSaved ? 'Remove saved countdown' : 'Save countdown'}
-                      >
-                        <Bookmark size={14} fill={isSaved ? 'currentColor' : 'none'} />
-                      </button>
+                      <div className="cd-card-util-actions">
+                        <button
+                          type="button"
+                          className={`btn btn-ghost btn-sm cd-atmo-btn-card ${isAtmosphereOn ? 'is-active' : ''}`}
+                          aria-pressed={isAtmosphereOn}
+                          aria-label={
+                            isAtmosphereOn
+                              ? `Turn off ambient lighting and particles for ${ev.title}`
+                              : `Turn on ambient lighting and particles for ${ev.title}`
+                          }
+                          title={isAtmosphereOn ? 'Ambient lighting & particles on' : 'Toggle ambient lighting & particles'}
+                          onClick={() => toggleCardAtmosphere(ev.id)}
+                        >
+                          <Sparkles size={14} />
+                        </button>
+                        <QuickShareOgDropdown
+                          event={ev}
+                          snapshot={snap}
+                          artworkUrl={art}
+                          variant="card"
+                          align="right"
+                          onToast={onToast}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => handleSave(ev)}
+                          aria-label={isSaved ? `Remove ${ev.title} bookmark` : `Save ${ev.title}`}
+                        >
+                          <Bookmark size={14} fill={isSaved ? 'currentColor' : 'none'} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>

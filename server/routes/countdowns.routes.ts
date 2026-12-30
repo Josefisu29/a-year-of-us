@@ -140,6 +140,29 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
   });
 
+  // Celebration Motion Library — published choreography config (public read, admin-authenticated publish)
+  app.get('/api/countdowns/animations/config', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const config = await store.getPublishedAnimationConfig();
+    res.json({ config });
+  });
+
+  app.put('/api/countdowns/admin/animations/config', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    if (!admin) {
+      res.status(403).json({ error: 'Administrator authentication is required.' });
+      return;
+    }
+    try {
+      const config = await store.savePublishedAnimationConfig(req.body?.config, admin);
+      res.json({ config });
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Could not publish animation configuration.',
+      });
+    }
+  });
+
   // Personal dashboard: created + joined countdowns for current participant
   app.get('/api/countdowns/mine', async (req: Request, res: Response) => {
     const participantId = getParticipantId(req);

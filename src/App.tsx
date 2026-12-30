@@ -102,6 +102,7 @@ const CinematicCountdownStage = lazy(() => import('./components/countdowns/Cinem
 const CountdownCreationStudio = lazy(() => import('./components/countdowns/CountdownCreationStudio'));
 const MyCountdownsDashboard = lazy(() => import('./components/countdowns/MyCountdownsDashboard'));
 const EventAdminConsole = lazy(() => import('./components/countdowns/EventAdminConsole'));
+const CelebrationMotionStudio = lazy(() => import('./components/countdowns/CelebrationMotionStudio'));
 import type { CountdownEvent } from './types/countdown';
 import { computeCountdownSnapshot, getBrowserTimeZone } from './lib/countdowns/countdownEngine';
 import { evaluateDueNotifications } from './lib/countdowns/notificationEngine';
@@ -128,6 +129,7 @@ type Page =
   | 'create-countdown'
   | 'countdown-stage'
   | 'countdown-admin'
+  | 'motion-library'
   | 'projects'
   | 'wrapped'
   | 'sound-studio'
@@ -171,6 +173,7 @@ const navGroups: { label: string; items: { id: Page; label: string; icon: Lucide
       { id: 'explore', label: 'Explore universe', icon: Compass },
       { id: 'my-countdowns', label: 'My countdowns', icon: Clock3 },
       { id: 'create-countdown', label: 'New countdown', icon: CalendarHeart },
+      { id: 'motion-library', label: 'Motion library', icon: Sparkles },
       { id: 'inbox', label: 'Inbox', icon: Inbox },
       { id: 'usage', label: 'Public usage', icon: Activity },
     ],
@@ -223,6 +226,7 @@ const pageTitles: Record<Page, string> = {
   'create-countdown': 'Personal Countdown Studio',
   'countdown-stage': 'Celebration Stage',
   'countdown-admin': 'Event Experience Administration',
+  'motion-library': 'Celebration Motion Library',
   projects: 'My projects', wrapped: '2026 Wrapped Studio', 'sound-studio': 'Sound Studio', 'appreciation-campaigns': 'My appreciation campaigns', create: 'Create something meaningful', appreciation: 'Appreciation studio',
   greetings: 'Greeting studio', design: 'Design studio', people: 'The people who matter',
   calendar: 'Moments worth remembering', memories: 'Your memory collection', circles: 'My Circle',
@@ -3660,6 +3664,7 @@ function WorkspaceApp({
                 setNav('create-countdown');
               }}
               onSaveAfterglowMemory={handleSaveAfterglowMemory}
+              onOpenMotionLibrary={() => setNav('motion-library')}
               onToast={notify}
             />
           </Suspense>
@@ -3721,6 +3726,16 @@ function WorkspaceApp({
                 setAdminCreateGeneralMode(true);
                 setNav('create-countdown');
               }}
+              onOpenStage={id => openCountdownStage(id)}
+              onToast={notify}
+            />
+          </Suspense>
+        );
+      case 'motion-library':
+        return (
+          <Suspense fallback={<ViewFallback />}>
+            <CelebrationMotionStudio
+              isAdminMode={false}
               onOpenStage={id => openCountdownStage(id)}
               onToast={notify}
             />

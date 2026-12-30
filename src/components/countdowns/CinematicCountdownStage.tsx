@@ -61,6 +61,31 @@ import {
 } from '../../lib/countdowns/countdownClient';
 import { findHardcodedSoundById } from '../../lib/sound/hardcodedSoundLibrary';
 import { resolvePreviewUrlForHardcodedSound } from '../SoundEffectsPickerModal';
+import {
+  CelebrationAnimationRenderer,
+  CelebrationSupportingLayers,
+} from '../../celebration-animations/CelebrationAnimationEngine';
+import {
+  ANIMATION_GROUP_META,
+  ANIMATION_REGISTRY,
+  getAnimationById,
+} from '../../celebration-animations/core/AnimationRegistry';
+import { directEventAnimations } from '../../celebration-animations/core/AnimationDirector';
+import { AnimationScheduler } from '../../celebration-animations/core/AnimationScheduler';
+import {
+  fetchPublishedAnimationConfig,
+  loadCachedPublishedAnimationConfig,
+  loadUserMotionPreferences,
+  saveUserMotionPreferences,
+  type UserMotionPreferences,
+} from '../../celebration-animations/configuration/animationConfigStore';
+import type {
+  AnimationGroup,
+  AnimationId,
+  MotionPreference,
+  PerformanceProfile,
+  PublishedAnimationConfig,
+} from '../../celebration-animations/core/types';
 
 interface CinematicCountdownStageProps {
   eventId: string;
@@ -71,6 +96,7 @@ interface CinematicCountdownStageProps {
   onOpenStage: (eventId: string) => void;
   onEditEvent: (event: CountdownEvent) => void;
   onSaveAfterglowMemory: (payload: { title: string; note: string; category: string; date: string }) => void;
+  onOpenMotionLibrary?: () => void;
   onToast: (message: string) => void;
 }
 
@@ -100,6 +126,7 @@ export default function CinematicCountdownStage({
   onOpenStage,
   onEditEvent,
   onSaveAfterglowMemory,
+  onOpenMotionLibrary,
   onToast,
 }: CinematicCountdownStageProps) {
   const [event, setEvent] = useState<CountdownEvent | null>(null);
@@ -115,13 +142,13 @@ export default function CinematicCountdownStage({
 
   const [mode, setMode] = useState<CelebrationMode>('immersive');
   const [rehearsal, setRehearsal] = useState<StageRehearsal>('live');
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
-    try {
-      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    } catch {
-      return false;
-    }
-  });
+  const [motionPrefs, setMotionPrefs] = useState<UserMotionPreferences>(() => loadUserMotionPreferences());
+  const [publishedAnimConfig, setPublishedAnimConfig] = useState<PublishedAnimationConfig>(() =>
+    loadCachedPublishedAnimationConfig()
+  );
+  const [selectedAnimationOverride, setSelectedAnimationOverride] = useState<AnimationId | 'auto'>('auto');
+  const schedulerRef = useRef<AnimationScheduler | null>(null);
+  const reducedMotion = motionPrefs.motionPreference !== 'full';
   const [parallax, setParallax] = useState({ x: 0, y: 0 });
   const [selectedTimeZone, setSelectedTimeZone] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
@@ -208,6 +235,11 @@ export default function CinematicCountdownStage({
   useEffect(() => {
     void loadDetail();
     void loadWishList(1);
+    void fetchPublishedAnimationConfig()
+      .then(cfg => setPublishedAnimConfig(cfg))
+      .catch(() => {
+        /* cached/default fallback stays active */
+      });
     void fetchCountdowns({ sort: 'upcoming', pageSize: 4 }, firebaseUid)
       .then(res => setNextEvents(res.events.filter(e => e.id !== eventId).slice(0, 3)))
       .catch(() => setNextEvents([]));
@@ -220,7 +252,11 @@ export default function CinematicCountdownStage({
     }, 1000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void syncServerClock().then(() => setNowMs(getAuthoritativeNowMs()));
+        void syncServerClock().then(() => {
+          const syncedNow = getAuthoritativeNowMs();
+          setNowMs(syncedNow);
+          schedulerRef.current?.reconnect(syncedNow);
+        });
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -306,6 +342,85 @@ export default function CinematicCountdownStage({
       seconds: realSnapshot.seconds,
     };
   }, [realSnapshot, rehearsal, nowMs]);
+
+  const stageSnapshot = useMemo(() => {
+    if (!realSnapshot) return null;
+    if (rehearsal === 'live') return realSnapshot;
+    return {
+      ...realSnapshot,
+      stage: effectiveStage,
+      days: displayNumbers.days,
+      hours: displayNumbers.hours,
+      minutes: displayNumbers.minutes,
+      seconds: displayNumbers.seconds,
+    };
+  }, [realSnapshot, rehearsal, effectiveStage, displayNumbers]);
+
+  const directedPlan = useMemo(() => {
+    if (!event || !stageSnapshot) return null;
+    return directEventAnimations({
+      event,
+      snapshot: stageSnapshot,
+      effectiveStage,
+      publishedConfig: publishedAnimConfig,
+      manualPrimaryOverride: selectedAnimationOverride,
+      motionPreference: mode === 'minimal' ? 'minimal' : motionPrefs.motionPreference,
+      performanceProfile: motionPrefs.performanceProfile,
+    });
+  }, [
+    event,
+    stageSnapshot,
+    effectiveStage,
+    publishedAnimConfig,
+    selectedAnimationOverride,
+    mode,
+    motionPrefs.motionPreference,
+    motionPrefs.performanceProfile,
+  ]);
+
+  // Synchronize AnimationScheduler with stage & motion prefs without ever altering the authoritative clock
+  useEffect(() => {
+    if (!directedPlan) return;
+    if (!schedulerRef.current) {
+      schedulerRef.current = new AnimationScheduler(
+        [
+          {
+            id: 'stage-primary-step',
+            animationId: directedPlan.primary,
+            storyStage: directedPlan.storyMessage.stage,
+            durationMs: Math.max(2400, directedPlan.config.durationMs || 4000),
+            intensity: directedPlan.config.intensity,
+            enabled: true,
+          },
+        ],
+        effectiveStage
+      );
+    } else {
+      schedulerRef.current.transitionStage(effectiveStage, directedPlan.primary);
+    }
+    const sched = schedulerRef.current;
+    if (motionPrefs.motionPreference === 'paused' || motionPrefs.motionPreference === 'minimal') {
+      sched.pause();
+      sched.seek(0.75);
+    } else {
+      sched.start(getAuthoritativeNowMs());
+    }
+  }, [directedPlan?.primary, effectiveStage, motionPrefs.motionPreference]);
+
+  useEffect(() => {
+    return () => {
+      schedulerRef.current?.dispose();
+      schedulerRef.current = null;
+    };
+  }, []);
+
+  const updateMotionPrefs = (patch: Partial<UserMotionPreferences>) => {
+    setMotionPrefs(prev => {
+      const next = { ...prev, ...patch };
+      saveUserMotionPreferences(next);
+      return next;
+    });
+  };
 
   const handleToggleAudio = async () => {
     if (!event) return;
@@ -675,15 +790,34 @@ export default function CinematicCountdownStage({
         </div>
 
         <div className="cd-stage-top-actions">
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setReducedMotion(r => !r)}
-            aria-pressed={reducedMotion}
-            title="Toggle reduced motion / low graphics"
+          <select
+            aria-label="Motion preference"
+            className="cd-stage-top-select"
+            value={motionPrefs.motionPreference}
+            onChange={e => updateMotionPrefs({ motionPreference: e.target.value as MotionPreference })}
+            title="Motion accessibility mode"
           >
-            {reducedMotion ? 'Motion off' : 'Motion on'}
-          </button>
+            <option value="full">Motion: Full</option>
+            <option value="reduced">Motion: Reduced</option>
+            <option value="minimal">Motion: Minimal</option>
+            <option value="paused">Motion: Paused</option>
+          </select>
+          <select
+            aria-label="Graphics performance profile"
+            className="cd-stage-top-select"
+            value={motionPrefs.performanceProfile}
+            onChange={e => updateMotionPrefs({ performanceProfile: e.target.value as PerformanceProfile })}
+            title="Performance profile"
+          >
+            <option value="low">Perf: Low</option>
+            <option value="balanced">Perf: Balanced</option>
+            <option value="high">Perf: High</option>
+          </select>
+          {onOpenMotionLibrary && (
+            <button type="button" className="btn btn-soft btn-sm" onClick={onOpenMotionLibrary}>
+              <Sparkles size={14} /> Motion Library
+            </button>
+          )}
           {isOwner && (
             <button type="button" className="btn btn-soft btn-sm" onClick={() => onEditEvent(event)}>
               <Pencil size={14} /> Edit
@@ -729,8 +863,24 @@ export default function CinematicCountdownStage({
 
         <div className="cd-stage-scrim" style={{ background: theme.scrim }} />
 
-        {/* Ambient Atmospheric Particles (disabled when reducedMotion or minimal mode) */}
-        {!reducedMotion && mode !== 'minimal' && event.visual.particleStyle !== 'none' && (
+        {/* Celebration Animation Engine — Supporting Atmospheric & Celebration Layers */}
+        {directedPlan && stageSnapshot && mode !== 'minimal' && motionPrefs.motionPreference !== 'minimal' ? (
+          <CelebrationSupportingLayers
+            plan={directedPlan}
+            baseProps={{
+              event,
+              snapshot: stageSnapshot,
+              displayNumbers,
+              theme,
+              stage: effectiveStage,
+              storyMessage: directedPlan.storyMessage,
+              motionPreference: motionPrefs.motionPreference,
+              performanceProfile: motionPrefs.performanceProfile,
+              paused: motionPrefs.motionPreference === 'paused',
+              seekProgress: null,
+            }}
+          />
+        ) : !reducedMotion && mode !== 'minimal' && event.visual.particleStyle !== 'none' ? (
           <div
             className={`cd-particles cd-particles-${event.visual.particleStyle}`}
             aria-hidden="true"
@@ -747,14 +897,17 @@ export default function CinematicCountdownStage({
               />
             ))}
           </div>
-        )}
+        ) : null}
 
         <div className="cd-stage-content">
           <div className="cd-stage-header-meta">
             <span style={{ color: theme.accent }}>
               {catLabel} · {event.locationLabel}
             </span>
-            <span className="cd-stage-phase-label">{getStageLabel(effectiveStage)}</span>
+            <span className="cd-stage-phase-label">
+              {getStageLabel(effectiveStage)}
+              {directedPlan ? ` · ${directedPlan.presetName}` : ''}
+            </span>
           </div>
 
           <h1 className="cd-stage-title">{event.title}</h1>
@@ -764,14 +917,47 @@ export default function CinematicCountdownStage({
             </p>
           )}
 
-          {/* Grand Reveal OR Afterglow OR Live Clock */}
+          {/* Synchronized Message of the Moment */}
+          {directedPlan && mode !== 'minimal' && !isArrival && !isAfterglow && (
+            <div className="ca-stage-story-ribbon" role="status" aria-live="polite">
+              <span className="ca-story-kicker" style={{ color: theme.accent }}>
+                {directedPlan.storyMessage.kicker}
+              </span>
+              <p className="ca-story-line">
+                <strong>{directedPlan.storyMessage.headline}</strong> — {directedPlan.storyMessage.body}
+              </p>
+            </div>
+          )}
+
+          {/* Grand Reveal OR Afterglow OR Live Clock powered by CelebrationAnimationEngine */}
           {isArrival ? (
             <div className="cd-grand-reveal" role="status" aria-live="polite">
-              <p className="cd-reveal-kicker" style={{ color: theme.accent }}>
-                <Sparkles size={18} /> THE MOMENT HAS ARRIVED
-              </p>
-              <h2 className="cd-reveal-headline">{event.afterglow.greetingHeadline}</h2>
-              <p className="cd-reveal-body">{event.afterglow.celebrationMessage}</p>
+              {directedPlan && stageSnapshot && mode !== 'minimal' && motionPrefs.motionPreference !== 'minimal' ? (
+                <div className="ca-stage-primary-slot">
+                  <CelebrationAnimationRenderer
+                    animationId={directedPlan.primary}
+                    event={event}
+                    snapshot={stageSnapshot}
+                    displayNumbers={displayNumbers}
+                    theme={theme}
+                    stage={effectiveStage}
+                    storyMessage={directedPlan.storyMessage}
+                    config={directedPlan.config}
+                    motionPreference={motionPrefs.motionPreference}
+                    performanceProfile={motionPrefs.performanceProfile}
+                    paused={motionPrefs.motionPreference === 'paused'}
+                    seekProgress={null}
+                  />
+                </div>
+              ) : (
+                <>
+                  <p className="cd-reveal-kicker" style={{ color: theme.accent }}>
+                    <Sparkles size={18} /> THE MOMENT HAS ARRIVED
+                  </p>
+                  <h2 className="cd-reveal-headline">{event.afterglow.greetingHeadline}</h2>
+                  <p className="cd-reveal-body">{event.afterglow.celebrationMessage}</p>
+                </>
+              )}
               <div className="cd-reveal-actions">
                 <button type="button" className="cd-btn-stage" onClick={() => void handlePlayArrivalChime()}>
                   <Volume2 size={16} /> Play celebration chime
@@ -783,11 +969,32 @@ export default function CinematicCountdownStage({
             </div>
           ) : isAfterglow ? (
             <div className="cd-afterglow-hero">
-              <p className="cd-reveal-kicker" style={{ color: theme.accent }}>
-                AFTERGLOW · CELEBRATED
-              </p>
-              <h2 className="cd-reveal-headline">{event.afterglow.greetingHeadline}</h2>
-              <p className="cd-reveal-body">{event.afterglow.celebrationMessage}</p>
+              {directedPlan && stageSnapshot && mode !== 'minimal' && motionPrefs.motionPreference !== 'minimal' ? (
+                <div className="ca-stage-primary-slot">
+                  <CelebrationAnimationRenderer
+                    animationId={directedPlan.primary}
+                    event={event}
+                    snapshot={stageSnapshot}
+                    displayNumbers={displayNumbers}
+                    theme={theme}
+                    stage={effectiveStage}
+                    storyMessage={directedPlan.storyMessage}
+                    config={directedPlan.config}
+                    motionPreference={motionPrefs.motionPreference}
+                    performanceProfile={motionPrefs.performanceProfile}
+                    paused={motionPrefs.motionPreference === 'paused'}
+                    seekProgress={null}
+                  />
+                </div>
+              ) : (
+                <>
+                  <p className="cd-reveal-kicker" style={{ color: theme.accent }}>
+                    AFTERGLOW · CELEBRATED
+                  </p>
+                  <h2 className="cd-reveal-headline">{event.afterglow.greetingHeadline}</h2>
+                  <p className="cd-reveal-body">{event.afterglow.celebrationMessage}</p>
+                </>
+              )}
               <p className="cd-afterglow-thanks" style={{ color: theme.textMuted }}>
                 {event.afterglow.thankYouMessage}
               </p>
@@ -815,7 +1022,45 @@ export default function CinematicCountdownStage({
             </div>
           ) : (
             <div className={`cd-stage-clock-wrap style-${event.visual.countdownStyle}`}>
-              {isFinalTen ? (
+              {directedPlan && stageSnapshot && mode !== 'minimal' && motionPrefs.motionPreference !== 'minimal' ? (
+                <>
+                  <div className="ca-stage-primary-slot">
+                    <CelebrationAnimationRenderer
+                      animationId={directedPlan.primary}
+                      event={event}
+                      snapshot={stageSnapshot}
+                      displayNumbers={displayNumbers}
+                      theme={theme}
+                      stage={effectiveStage}
+                      storyMessage={directedPlan.storyMessage}
+                      config={directedPlan.config}
+                      motionPreference={motionPrefs.motionPreference}
+                      performanceProfile={motionPrefs.performanceProfile}
+                      paused={motionPrefs.motionPreference === 'paused'}
+                      seekProgress={null}
+                    />
+                  </div>
+                  {/* If user previews a non-clock animation on stage, keep a compact live readout visible */}
+                  {(() => {
+                    const activeMeta = getAnimationById(directedPlan.primary);
+                    if (
+                      activeMeta &&
+                      activeMeta.group !== 'countdown' &&
+                      directedPlan.primary !== '08-giant-numeral-takeover' &&
+                      directedPlan.primary !== '09-pulse-beat-numbers' &&
+                      directedPlan.primary !== '10-particle-number-morph'
+                    ) {
+                      return (
+                        <div className="ca-stage-companion-clock" style={{ color: theme.accent }}>
+                          {displayNumbers.days}d · {pad2(displayNumbers.hours)}h · {pad2(displayNumbers.minutes)}m ·{' '}
+                          {pad2(displayNumbers.seconds)}s
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+                </>
+              ) : isFinalTen ? (
                 <div className="cd-final-ten-callout" style={{ color: theme.accent }}>
                   <span className="cd-final-ten-digit">{displayNumbers.seconds}</span>
                   <span>SECONDS TO ARRIVAL</span>
@@ -929,6 +1174,26 @@ export default function CinematicCountdownStage({
                   ))}
                 </select>
               )}
+
+              <select
+                aria-label="Select celebration animation experience"
+                className="cd-tz-select"
+                value={selectedAnimationOverride}
+                onChange={e => setSelectedAnimationOverride(e.target.value as AnimationId | 'auto')}
+              >
+                <option value="auto">
+                  Director Auto{directedPlan ? ` (${getAnimationById(directedPlan.primary)?.code || ''})` : ''}
+                </option>
+                {(Object.keys(ANIMATION_GROUP_META) as AnimationGroup[]).map(groupKey => (
+                  <optgroup key={groupKey} label={ANIMATION_GROUP_META[groupKey].label}>
+                    {ANIMATION_REGISTRY.filter(a => a.group === groupKey).map(a => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} · {a.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
 
               <select
                 aria-label="Stage choreography preview"

@@ -17,6 +17,16 @@ import {
   DEFAULT_MILESTONES,
   isValidIanaTimeZone,
 } from '../src/lib/countdowns/countdownEngine.ts';
+import type {
+  AnimationId,
+  ChoreographyPreset,
+  EventAnimationAssignment,
+  PublishedAnimationConfig,
+} from '../src/celebration-animations/core/types.ts';
+import { ANIMATION_REGISTRY } from '../src/celebration-animations/core/AnimationRegistry.ts';
+import { createInitialPublishedConfig } from '../src/celebration-animations/presets/choreographyPresets.ts';
+
+const VALID_ANIMATION_IDS = new Set<string>(ANIMATION_REGISTRY.map(a => a.id));
 
 const VALID_CATEGORIES = new Set<CountdownCategory>([
   'worldwide',
@@ -75,6 +85,7 @@ interface PersistedCountdownDb {
   invitations: Record<string, CountdownInvitation>; // token -> invitation
   ownerSecrets: Record<string, string>; // eventId -> sha256(ownerSecret)
   auditLogs: CountdownAuditLogEntry[];
+  animationConfig?: PublishedAnimationConfig;
 }
 
 export function sanitizePlainText(value: unknown, maxLen: number): string {
@@ -692,6 +703,7 @@ export class CountdownStore {
           invitations: parsed.invitations || {},
           ownerSecrets: parsed.ownerSecrets || {},
           auditLogs: parsed.auditLogs || [],
+          animationConfig: parsed.animationConfig,
         };
       }
     } catch {
@@ -1975,5 +1987,180 @@ export class CountdownStore {
         .slice(0, 15),
       auditLogs: this.db.auditLogs.slice(0, 80),
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Celebration Motion Library — Published Choreography Configuration
+  // ---------------------------------------------------------------------------
+
+  async getPublishedAnimationConfig(): Promise<PublishedAnimationConfig> {
+    await this.init();
+    if (
+      this.db.animationConfig &&
+      Array.isArray(this.db.animationConfig.presets) &&
+      this.db.animationConfig.presets.length > 0
+    ) {
+      return this.db.animationConfig;
+    }
+    return createInitialPublishedConfig();
+  }
+
+  async savePublishedAnimationConfig(
+    rawConfig: unknown,
+    admin: { actorId: string; actorLabel: string }
+  ): Promise<PublishedAnimationConfig> {
+    await this.init();
+    if (!rawConfig || typeof rawConfig !== 'object') {
+      throw new Error('Animation configuration payload is required.');
+    }
+    const input = rawConfig as Partial<PublishedAnimationConfig>;
+    if (!Array.isArray(input.presets) || input.presets.length === 0) {
+      throw new Error('At least one choreography preset must be provided.');
+    }
+    if (input.presets.length > 40) {
+      throw new Error('Maximum of 40 choreography presets allowed.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const sanitizedPresets: ChoreographyPreset[] = input.presets.map((p, idx) => {
+      const id = sanitizePlainText(p?.id, 64) || `preset-custom-${idx + 1}`;
+      const name = sanitizePlainText(p?.name, 80) || `Choreography ${idx + 1}`;
+      const subtitle = sanitizePlainText(p?.subtitle, 96) || 'Custom sequence';
+      const description = sanitizePlainText(p?.description, 260);
+      const rawSteps = Array.isArray(p?.steps) ? p.steps : [];
+      const steps = rawSteps
+        .filter(s => s && typeof s.animationId === 'string' && VALID_ANIMATION_IDS.has(s.animationId))
+        .slice(0, 16)
+        .map((s, sIdx) => ({
+          id: sanitizePlainText(s.id, 64) || `${id}-step-${sIdx + 1}`,
+          animationId: s.animationId as AnimationId,
+          storyStage: s.storyStage,
+          durationMs: Math.max(800, Math.min(30_000, Number(s.durationMs) || 3500)),
+          intensity: Math.max(0.2, Math.min(1, Number(s.intensity) || 0.85)),
+          enabled: Boolean(s.enabled),
+          customColors:
+            s.customColors && typeof s.customColors === 'object'
+              ? {
+                  primary: typeof s.customColors.primary === 'string' ? sanitizePlainText(s.customColors.primary, 24) : undefined,
+                  accent: typeof s.customColors.accent === 'string' ? sanitizePlainText(s.customColors.accent, 24) : undefined,
+                }
+              : undefined,
+        }));
+      return {
+        id,
+        name,
+        subtitle,
+        description,
+        eventThemes: Array.isArray(p?.eventThemes)
+          ? p.eventThemes.filter(t => typeof t === 'string' && VALID_THEMES.has(t))
+          : [],
+        categories: Array.isArray(p?.categories)
+          ? p.categories.filter(c => typeof c === 'string' && VALID_CATEGORIES.has(c))
+          : [],
+        keywords: Array.isArray(p?.keywords)
+          ? p.keywords.slice(0, 12).map(k => sanitizePlainText(k, 32)).filter(Boolean)
+          : [],
+        isSystem: Boolean(p?.isSystem),
+        updatedAt: nowIso,
+        steps:
+          steps.length > 0
+            ? steps
+            : [
+                {
+                  id: `${id}-step-1`,
+                  animationId: '01-grand-flip-clock',
+                  storyStage: 'welcome',
+                  durationMs: 4000,
+                  intensity: 0.85,
+                  enabled: true,
+                },
+              ],
+      };
+    });
+
+    const sanitizedAssignments: Record<string, EventAnimationAssignment> = {};
+    if (input.assignments && typeof input.assignments === 'object') {
+      for (const [evId, rawAssign] of Object.entries(input.assignments).slice(0, 200)) {
+        if (!isValidSafeCountdownId(evId) || !rawAssign || typeof rawAssign !== 'object') continue;
+        const primaryOverride =
+          typeof rawAssign.primaryOverride === 'string' && VALID_ANIMATION_IDS.has(rawAssign.primaryOverride)
+            ? (rawAssign.primaryOverride as AnimationId)
+            : undefined;
+        const supportingOverride =
+          typeof rawAssign.supportingOverride === 'string' &&
+          (rawAssign.supportingOverride === 'auto' ||
+            rawAssign.supportingOverride === 'none' ||
+            VALID_ANIMATION_IDS.has(rawAssign.supportingOverride))
+            ? rawAssign.supportingOverride
+            : undefined;
+        sanitizedAssignments[evId] = {
+          eventId: evId,
+          presetId: sanitizePlainText(rawAssign.presetId, 64) || sanitizedPresets[0]!.id,
+          primaryOverride,
+          supportingOverride,
+          disabledIds: Array.isArray(rawAssign.disabledIds)
+            ? (rawAssign.disabledIds.filter(
+                id => typeof id === 'string' && VALID_ANIMATION_IDS.has(id)
+              ) as AnimationId[])
+            : [],
+          configOverrides:
+            rawAssign.configOverrides && typeof rawAssign.configOverrides === 'object'
+              ? {
+                  primaryColor:
+                    typeof rawAssign.configOverrides.primaryColor === 'string'
+                      ? sanitizePlainText(rawAssign.configOverrides.primaryColor, 24)
+                      : undefined,
+                  secondaryColor:
+                    typeof rawAssign.configOverrides.secondaryColor === 'string'
+                      ? sanitizePlainText(rawAssign.configOverrides.secondaryColor, 24)
+                      : undefined,
+                  accentColor:
+                    typeof rawAssign.configOverrides.accentColor === 'string'
+                      ? sanitizePlainText(rawAssign.configOverrides.accentColor, 24)
+                      : undefined,
+                  speed:
+                    typeof rawAssign.configOverrides.speed === 'number'
+                      ? Math.max(0.25, Math.min(2.5, rawAssign.configOverrides.speed))
+                      : undefined,
+                  density:
+                    typeof rawAssign.configOverrides.density === 'number'
+                      ? Math.max(0.15, Math.min(1.5, rawAssign.configOverrides.density))
+                      : undefined,
+                  intensity:
+                    typeof rawAssign.configOverrides.intensity === 'number'
+                      ? Math.max(0.2, Math.min(1, rawAssign.configOverrides.intensity))
+                      : undefined,
+                }
+              : undefined,
+          updatedAt: nowIso,
+        };
+      }
+    }
+
+    const disabledGlobalIds = Array.isArray(input.disabledGlobalIds)
+      ? (input.disabledGlobalIds.filter(
+          id => typeof id === 'string' && VALID_ANIMATION_IDS.has(id)
+        ) as AnimationId[])
+      : [];
+
+    const published: PublishedAnimationConfig = {
+      presets: sanitizedPresets,
+      assignments: sanitizedAssignments,
+      disabledGlobalIds,
+      publishedAt: new Date().toISOString(),
+      publishedBy: admin.actorLabel,
+    };
+
+    this.db.animationConfig = published;
+    this.appendAudit({
+      actorId: admin.actorId,
+      actorLabel: admin.actorLabel,
+      action: 'publish_animation_config',
+      targetType: 'admin',
+      targetId: 'celebration-motion-library',
+      summary: `Published ${sanitizedPresets.length} choreography presets and ${Object.keys(sanitizedAssignments).length} event assignments.`,
+    });
+    await this.persist();
+    return published;
   }
 }

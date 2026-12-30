@@ -10,9 +10,11 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
 } from 'lucide-react';
+import CelebrationMotionStudio from './CelebrationMotionStudio';
 import type {
   CountdownAuditLogEntry,
   CountdownEvent,
@@ -70,7 +72,7 @@ export default function EventAdminConsole({
   const [openReports, setOpenReports] = useState<CountdownWishReport[]>([]);
   const [regionalBreakdown, setRegionalBreakdown] = useState<{ countryCode: string; count: number }[]>([]);
   const [auditLogs, setAuditLogs] = useState<CountdownAuditLogEntry[]>([]);
-  const [activeTab, setActiveTab] = useState<'events' | 'moderation' | 'audit'>('events');
+  const [activeTab, setActiveTab] = useState<'events' | 'motion-studio' | 'moderation' | 'audit'>('events');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const loadOverview = useCallback(async () => {
@@ -329,6 +331,15 @@ export default function EventAdminConsole({
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'motion-studio'}
+          className={`cd-cat-btn ${activeTab === 'motion-studio' ? 'active' : ''}`}
+          onClick={() => setActiveTab('motion-studio')}
+        >
+          <Sparkles size={14} /> Celebration Motion Studio (30)
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'moderation'}
           className={`cd-cat-btn ${activeTab === 'moderation' ? 'active' : ''}`}
           onClick={() => setActiveTab('moderation')}
@@ -345,6 +356,16 @@ export default function EventAdminConsole({
           Audit Log ({auditLogs.length})
         </button>
       </div>
+
+      {activeTab === 'motion-studio' && (
+        <CelebrationMotionStudio
+          isAdminMode
+          events={events}
+          onPublished={() => void loadOverview()}
+          onOpenStage={onOpenStage}
+          onToast={onToast}
+        />
+      )}
 
       {activeTab === 'events' && (
         <div className="cd-panel">

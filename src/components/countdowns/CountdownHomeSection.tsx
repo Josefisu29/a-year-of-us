@@ -8,11 +8,12 @@ import {
   Globe,
   Heart,
   Plus,
-  Share2,
   Sparkles,
   Users,
 } from 'lucide-react';
 import type { CountdownEvent, CountdownSnapshot } from '../../types/countdown';
+import CardAtmosphereLayer, { prefersReducedMotionDefault } from './CardAtmosphereLayer';
+import QuickShareOgDropdown from './QuickShareOgDropdown';
 import {
   COUNTDOWN_CATEGORIES,
   COUNTDOWN_THEMES,
@@ -67,7 +68,13 @@ export default function CountdownHomeSection({
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
+  const [heroAtmosphereOn, setHeroAtmosphereOn] = useState<boolean>(() => !prefersReducedMotionDefault());
+  const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+
+  const toggleCardAtmosphere = (eventId: string) => {
+    setCardAtmosphereMap(prev => ({ ...prev, [eventId]: !prev[eventId] }));
+  };
 
   useEffect(() => {
     let active = true;
@@ -196,16 +203,6 @@ export default function CountdownHomeSection({
     onToast(next.includes(ev.id) ? `Saved ${ev.title} to My Countdowns.` : `Removed ${ev.title} from saved.`);
   };
 
-  const handleCopyShareLink = async (ev: CountdownEvent) => {
-    const url = `${window.location.origin}${window.location.pathname}#countdown=${encodeURIComponent(ev.id)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      onToast('Countdown invitation link copied.');
-    } catch {
-      onToast(`Share link ready: ${url}`);
-    }
-  };
-
   if (loading) {
     return (
       <section className="cd-discovery-section" aria-label="Living Countdowns">
@@ -249,22 +246,29 @@ export default function CountdownHomeSection({
       {/* Featured Living Countdown Hero */}
       {featuredEvent && featuredSnap && (
         <div
-          className="cd-featured-hero"
+          className={`cd-featured-hero ${heroAtmosphereOn ? 'is-atmosphere-on' : ''}`}
           style={{
             background: featuredTheme.surfaceBg,
             color: featuredTheme.textPrimary,
           }}
         >
-          {featuredArtwork && (
-            <img
-              src={featuredArtwork}
-              alt=""
-              aria-hidden="true"
-              className="cd-featured-hero-img"
-              referrerPolicy="no-referrer"
+          <div className="cd-featured-hero-bg-clip" aria-hidden="true">
+            {featuredArtwork && (
+              <img
+                src={featuredArtwork}
+                alt=""
+                aria-hidden="true"
+                className="cd-featured-hero-img"
+                referrerPolicy="no-referrer"
+              />
+            )}
+            <div className="cd-featured-hero-scrim" style={{ background: featuredTheme.scrim }} />
+            <CardAtmosphereLayer
+              enabled={heroAtmosphereOn}
+              theme={featuredTheme}
+              particleStyle={featuredEvent.visual.particleStyle}
             />
-          )}
-          <div className="cd-featured-hero-scrim" style={{ background: featuredTheme.scrim }} />
+          </div>
           <div className="cd-featured-hero-inner">
             <div className="cd-featured-copy">
               <p className="cd-eyebrow" style={{ color: featuredTheme.accent }}>
@@ -313,13 +317,26 @@ export default function CountdownHomeSection({
                     </>
                   )}
                 </button>
+                <QuickShareOgDropdown
+                  event={featuredEvent}
+                  snapshot={featuredSnap}
+                  artworkUrl={featuredArtwork}
+                  variant="hero"
+                  align="left"
+                  onToast={onToast}
+                />
                 <button
                   type="button"
-                  className="cd-btn-ghost"
-                  onClick={() => handleCopyShareLink(featuredEvent)}
-                  aria-label="Share featured countdown link"
+                  className={`cd-btn-ghost cd-atmo-btn ${heroAtmosphereOn ? 'is-active' : ''}`}
+                  aria-pressed={heroAtmosphereOn}
+                  aria-label={
+                    heroAtmosphereOn
+                      ? `Turn off ambient lighting and particles for ${featuredEvent.title}`
+                      : `Turn on ambient lighting and particles for ${featuredEvent.title}`
+                  }
+                  onClick={() => setHeroAtmosphereOn(prev => !prev)}
                 >
-                  <Share2 size={15} /> Invite
+                  <Sparkles size={15} /> {heroAtmosphereOn ? 'Atmosphere on' : 'Atmosphere off'}
                 </button>
               </div>
             </div>
@@ -403,8 +420,12 @@ export default function CountdownHomeSection({
             const art = resolveEventArtworkUrl(ev);
             const isJoined = joinedIds.includes(ev.id);
             const isSaved = savedIds.includes(ev.id);
+            const isAtmosphereOn = Boolean(cardAtmosphereMap[ev.id]);
             return (
-              <article key={ev.id} className="cd-event-card">
+              <article
+                key={ev.id}
+                className={`cd-event-card ${isAtmosphereOn ? 'is-atmosphere-on' : ''}`}
+              >
                 <div
                   className="cd-event-card-media"
                   style={{ background: theme.surfaceBg }}
@@ -422,6 +443,12 @@ export default function CountdownHomeSection({
                     <img src={art} alt="" aria-hidden="true" className="cd-event-card-img" referrerPolicy="no-referrer" />
                   )}
                   <div className="cd-event-card-scrim" />
+                  <CardAtmosphereLayer
+                    enabled={isAtmosphereOn}
+                    theme={theme}
+                    particleStyle={ev.visual.particleStyle}
+                    compact
+                  />
                   <div className="cd-event-card-top">
                     <span className="cd-event-cat">{categoryLabel(ev.category)}</span>
                     <span className="cd-event-clock-chip">{snap ? formatCountdownCompact(snap) : '—'}</span>
@@ -454,15 +481,39 @@ export default function CountdownHomeSection({
                     >
                       {isJoined ? 'Joined' : 'Join'}
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => handleToggleSave(ev)}
-                      aria-label={isSaved ? 'Remove bookmark' : 'Save countdown'}
-                      title={isSaved ? 'Saved' : 'Save'}
-                    >
-                      <Bookmark size={14} fill={isSaved ? 'currentColor' : 'none'} />
-                    </button>
+                    <div className="cd-card-util-actions">
+                      <button
+                        type="button"
+                        className={`btn btn-ghost btn-sm cd-atmo-btn-card ${isAtmosphereOn ? 'is-active' : ''}`}
+                        aria-pressed={isAtmosphereOn}
+                        aria-label={
+                          isAtmosphereOn
+                            ? `Turn off ambient lighting and particles for ${ev.title}`
+                            : `Turn on ambient lighting and particles for ${ev.title}`
+                        }
+                        title={isAtmosphereOn ? 'Ambient lighting & particles on' : 'Toggle ambient lighting & particles'}
+                        onClick={() => toggleCardAtmosphere(ev.id)}
+                      >
+                        <Sparkles size={14} />
+                      </button>
+                      <QuickShareOgDropdown
+                        event={ev}
+                        snapshot={snap || null}
+                        artworkUrl={art}
+                        variant="card"
+                        align="right"
+                        onToast={onToast}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleToggleSave(ev)}
+                        aria-label={isSaved ? `Remove ${ev.title} bookmark` : `Save ${ev.title}`}
+                        title={isSaved ? 'Saved' : 'Save'}
+                      >
+                        <Bookmark size={14} fill={isSaved ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </article>
