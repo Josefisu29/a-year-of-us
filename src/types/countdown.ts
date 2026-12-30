@@ -53,7 +53,8 @@ export type CountdownThemeId =
   | 'personal-gold'
   | 'personal-evergreen'
   | 'personal-midnight'
-  | 'personal-rose';
+  | 'personal-rose'
+  | 'dawn-lilac';
 
 export type CountdownParticleStyle =
   | 'none'
@@ -74,9 +75,12 @@ export type CountdownArtworkPreset =
   | 'personal-champagne';
 
 export type MilestoneKey =
+  | '30d'
+  | '14d'
   | '7d'
   | '3d'
   | '1d'
+  | '12h'
   | '6h'
   | '1h'
   | '30m'
@@ -154,6 +158,59 @@ export interface CountdownAfterglowConfig {
   showNextCelebrations: boolean;
 }
 
+export interface CountdownStoryTranslation {
+  locale: string;
+  label: string;
+  welcomeMessage?: string;
+  finalAnticipationMessage?: string;
+  completionStory?: string;
+  postEventMessage?: string;
+}
+
+export interface CountdownStoryVersion {
+  versionId: string;
+  savedAt: string;
+  savedBy: string;
+  note?: string;
+  purpose: string;
+  intro: string;
+  welcomeMessage: string;
+  journeyMessages: string[];
+  encouragementMessages: string[];
+  finalAnticipationMessage: string;
+  completionStory: string;
+  postEventMessage: string;
+}
+
+export interface CountdownStoryProfile {
+  purpose: string;
+  intro: string;
+  welcomeMessage: string;
+  journeyMessages: string[];
+  encouragementMessages: string[];
+  finalAnticipationMessage: string;
+  completionStory: string;
+  postEventMessage: string;
+  approvalStatus: 'draft' | 'approved';
+  scheduledReleaseIso?: string;
+  translations?: Record<string, CountdownStoryTranslation>;
+  versions?: CountdownStoryVersion[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface CountdownGroup {
+  id: string;
+  eventId: string;
+  name: string;
+  description?: string;
+  ownerId: string;
+  ownerDisplayName: string;
+  joinCode: string;
+  memberCount: number;
+  createdAt: string;
+}
+
 export interface CountdownEvent {
   id: string;
   slug: string;
@@ -190,6 +247,11 @@ export interface CountdownEvent {
   ownerId: string;
   ownerDisplayName: string;
   personalMessage?: string;
+  wishPrompt?: string;
+  passcodeProtected?: boolean;
+  preferredPresetId?: string;
+  preferredAnimationId?: string;
+  story?: CountdownStoryProfile;
   visual: CountdownVisualConfig;
   audio: CountdownAudioConfig;
   participation: CountdownParticipationConfig;
@@ -220,6 +282,8 @@ export interface CountdownWish {
   authorName: string;
   countryCode?: string;
   message: string;
+  groupScope?: 'global' | 'group';
+  groupId?: string;
   moderationStatus: 'approved' | 'pending' | 'hidden' | 'removed';
   reactionCounts: Record<string, number>;
   reactedByMe?: string[];
@@ -255,7 +319,7 @@ export interface CountdownAuditLogEntry {
   actorId: string;
   actorLabel: string;
   action: string;
-  targetType: 'event' | 'wish' | 'report' | 'invitation' | 'admin';
+  targetType: 'event' | 'wish' | 'report' | 'invitation' | 'admin' | 'group' | 'story' | 'catalog';
   targetId: string;
   summary: string;
   createdAt: string;

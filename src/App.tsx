@@ -284,8 +284,9 @@ function App() {
 
   useEffect(() => {
     trackAppVisit();
-    const onHash = () => setHashTick(t => t + 1);
-    window.addEventListener('hashchange', onHash);
+    const onNavEvent = () => setHashTick(t => t + 1);
+    window.addEventListener('hashchange', onNavEvent);
+    window.addEventListener('popstate', onNavEvent);
     const unsub = onAuthStateChanged(auth, current => {
       setUser(current);
       if (current?.uid && current.emailVerified) {
@@ -293,7 +294,8 @@ function App() {
       }
     });
     return () => {
-      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('hashchange', onNavEvent);
+      window.removeEventListener('popstate', onNavEvent);
       unsub();
     };
   }, []);
@@ -310,20 +312,32 @@ function App() {
     const rsvpId = readSimpleHashParam('rsvp');
     if (rsvpId && /^[a-zA-Z0-9_-]{3,128}$/.test(rsvpId)) return { kind: 'rsvp' as const, rsvpId };
     const liveCircleId = readSimpleHashParam('live-circle');
+
+    // Direct /e/:slugOrId route (primary) or legacy #countdown=<id> route
+    const pathMatch = window.location.pathname.match(/^\/e\/([^/?#]+)\/?$/);
+    const directSlugOrId = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
+    const searchParams = new URLSearchParams(window.location.search);
+    const queryInvite = (searchParams.get('invite') || '').trim();
+
     const countdownHashId = readSimpleHashParam('countdown');
     const rawHash = window.location.hash.replace(/^#/, '');
     const inviteMatch = rawHash.match(/(?:^|&)invite=([^&]+)/);
-    const countdownInviteToken = inviteMatch ? decodeURIComponent(inviteMatch[1]) : '';
+    const hashInvite = inviteMatch ? decodeURIComponent(inviteMatch[1]).trim() : '';
+
+    const resolvedCountdownId = directSlugOrId || countdownHashId;
+    const countdownInviteToken = queryInvite || hashInvite;
     return {
       kind: 'app' as const,
       liveCircleId,
-      countdownId: countdownHashId && /^[a-zA-Z0-9_-]{3,128}$/.test(countdownHashId) ? countdownHashId : '',
+      countdownId:
+        resolvedCountdownId && /^[a-zA-Z0-9_-]{2,128}$/.test(resolvedCountdownId) ? resolvedCountdownId : '',
       countdownInviteToken,
     };
   }, [hashTick]);
 
   const clearHash = () => {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const nextPath = window.location.pathname.startsWith('/e/') ? '/' : window.location.pathname;
+    window.history.replaceState(null, '', nextPath);
     setHashTick(t => t + 1);
   };
 
@@ -774,10 +788,12 @@ function WorkspaceApp({
   const [pendingSoundtrack, setPendingSoundtrack] = useState<PendingSoundtrackApply | null>(null);
   const [onboardingState, setOnboardingState] = useState<OnboardingState>(() => loadOnboardingState());
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    if (initialCountdownId) return false;
     const initial = loadOnboardingState();
     return shouldAutoOpenOnboarding(initial, typeof window !== 'undefined' ? window.location.search : '');
   });
   const [introOpen, setIntroOpen] = useState<boolean>(() => {
+    if (initialCountdownId) return false;
     if (typeof window === 'undefined') return false;
     let seen = false;
     try {
@@ -865,10 +881,8 @@ function WorkspaceApp({
     setActiveCountdownInvite(invite);
     setPage('countdown-stage');
     setMenuOpen(false);
-    const nextHash = invite
-      ? `#countdown=${encodeURIComponent(eventId)}&invite=${encodeURIComponent(invite)}`
-      : `#countdown=${encodeURIComponent(eventId)}`;
-    window.history.replaceState(null, '', window.location.pathname + window.location.search + nextHash);
+    const nextPath = `/e/${encodeURIComponent(eventId)}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`;
+    window.history.pushState(null, '', nextPath);
   }, []);
 
   const handleSaveAfterglowMemory = useCallback(
@@ -1244,8 +1258,8 @@ function WorkspaceApp({
     setSearch('');
     setFilter('All');
     setMenuOpen(false);
-    if (id !== 'countdown-stage' && window.location.hash.startsWith('#countdown=')) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (id !== 'countdown-stage' && (window.location.pathname.startsWith('/e/') || window.location.hash.startsWith('#countdown='))) {
+      window.history.replaceState(null, '', '/');
     }
     if (id === 'sound-studio') {
       setOnboardingState(prev =>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Bookmark,
@@ -12,13 +13,17 @@ import {
   Globe,
   Heart,
   Link2,
+  Lock,
   Maximize2,
   MessageSquareHeart,
   Minimize2,
+  Music,
   Pencil,
+  Plus,
   Send,
   Share2,
   Sparkles,
+  Trash2,
   Users,
   Volume2,
   VolumeX,
@@ -27,6 +32,7 @@ import {
 import type {
   CelebrationMode,
   CountdownEvent,
+  CountdownGroup,
   CountdownInvitation,
   CountdownStage,
   CountdownWish,
@@ -37,27 +43,39 @@ import {
   COUNTDOWN_THEMES,
   REGION_OPTIONS,
   computeCountdownSnapshot,
+  computeGlobalCelebrationWave,
   formatCountdownCompact,
   getBrowserTimeZone,
   getStageLabel,
 } from '../../lib/countdowns/countdownEngine';
 import { isSafeMediaUrl, resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
+import { AtmosphereSynth, resolveMoodForTheme } from '../../lib/countdowns/atmosphereSynth';
 import {
+  CountdownApiError,
   createCountdownInvitation,
+  createPrivateGroup,
+  deleteWish,
   fetchCountdownDetail,
   fetchCountdowns,
+  fetchPrivateGroups,
   fetchWishes,
   getAuthoritativeNowMs,
+  getOrCreateParticipantId,
   joinCountdown,
+  joinPrivateGroup,
   leaveCountdown,
+  listCountdownInvitations,
   loadSavedEventIds,
   postWish,
   reactToWish,
   reportWish,
+  revokeCountdownInvitation,
   sendLiveHeartbeat,
+  sendStageReaction,
   syncServerClock,
   toggleSavedEventId,
   trackCountdownAnalytics,
+  unlockCountdownPasscode,
 } from '../../lib/countdowns/countdownClient';
 import { findHardcodedSoundById } from '../../lib/sound/hardcodedSoundLibrary';
 import { resolvePreviewUrlForHardcodedSound } from '../SoundEffectsPickerModal';
@@ -110,6 +128,8 @@ const CELEBRATION_MODES: { id: CelebrationMode; label: string }[] = [
 ];
 
 const WISH_REACTIONS = ['✨', '❤️', '🎉', '🙏', '🥂'];
+const STAGE_REACTION_EMOJIS = ['❤️', '🎉', '🙌', '✨', '🥂'];
+type ShareCardFormat = '16:9' | '1:1' | '9:16';
 
 type StageRehearsal = 'live' | 'final-ten-seconds' | 'arrival' | 'afterglow';
 
@@ -139,9 +159,14 @@ export default function CinematicCountdownStage({
   const [nextEvents, setNextEvents] = useState<CountdownEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [passcodeLocked, setPasscodeLocked] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeBusy, setPasscodeBusy] = useState(false);
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
 
   const [mode, setMode] = useState<CelebrationMode>('immersive');
   const [rehearsal, setRehearsal] = useState<StageRehearsal>('live');
+  const [storyLocale, setStoryLocale] = useState<string>('');
   const [motionPrefs, setMotionPrefs] = useState<UserMotionPreferences>(() => loadUserMotionPreferences());
   const [publishedAnimConfig, setPublishedAnimConfig] = useState<PublishedAnimationConfig>(() =>
     loadCachedPublishedAnimationConfig()
@@ -153,6 +178,8 @@ export default function CinematicCountdownStage({
   const [selectedTimeZone, setSelectedTimeZone] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
   const [liveViewers, setLiveViewers] = useState<number>(0);
+  const [stageReactions, setStageReactions] = useState<Record<string, number>>({});
+  const [stageReactBusy, setStageReactBusy] = useState(false);
   const [savedIds, setSavedIds] = useState<string[]>(() => loadSavedEventIds());
 
   // Participation & privacy form
@@ -162,7 +189,15 @@ export default function CinematicCountdownStage({
   const [countryCode, setCountryCode] = useState('');
   const [joinBusy, setJoinBusy] = useState(false);
 
-  // Wish Wall state
+  // Private Groups & Wish Wall state
+  const [groups, setGroups] = useState<CountdownGroup[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<string>('');
+  const [showGroupPanel, setShowGroupPanel] = useState<'none' | 'create' | 'join'>('none');
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupDesc, setNewGroupDesc] = useState('');
+  const [joinGroupCode, setJoinGroupCode] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
+
   const [wishes, setWishes] = useState<CountdownWish[]>([]);
   const [wishTotal, setWishTotal] = useState(0);
   const [wishPage, setWishPage] = useState(1);
@@ -173,27 +208,47 @@ export default function CinematicCountdownStage({
   const [reportReason, setReportReason] = useState('');
 
   // Audio controls (silent by default until user interacts)
+  const [audioSourceMode, setAudioSourceMode] = useState<'track' | 'synth'>('track');
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioMuted, setAudioMuted] = useState(false);
   const [audioVolume, setAudioVolume] = useState(0.45);
   const [audioLabel, setAudioLabel] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioObjectUrlRef = useRef<string | null>(null);
+  const synthRef = useRef<AtmosphereSynth | null>(null);
 
-  // Share & Invite modal
+  // Share & Invite modal + cached static share-card offscreen canvases
   const [shareOpen, setShareOpen] = useState(false);
+  const [shareCardFormat, setShareCardFormat] = useState<ShareCardFormat>('16:9');
   const [inviteLabel, setInviteLabel] = useState('Friends & Family');
   const [inviteHours, setInviteHours] = useState(168);
   const [inviteMaxUses, setInviteMaxUses] = useState(25);
   const [createdInvite, setCreatedInvite] = useState<CountdownInvitation | null>(null);
+  const [ownerInvitations, setOwnerInvitations] = useState<CountdownInvitation[]>([]);
   const [inviteBusy, setInviteBusy] = useState(false);
+  const staticCardCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const currentParticipantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
+
+  const loadGroups = useCallback(
+    async (targetEventId: string) => {
+      try {
+        const res = await fetchPrivateGroups(targetEventId, firebaseUid);
+        setGroups(res.groups);
+      } catch {
+        setGroups([]);
+      }
+    },
+    [firebaseUid]
+  );
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setPasscodeLocked(false);
+    setPasscodeError(null);
     try {
       await syncServerClock();
       const detail = await fetchCountdownDetail(eventId, { inviteToken, firebaseUid });
@@ -203,6 +258,7 @@ export default function CinematicCountdownStage({
       setCountryBreakdown(detail.countryBreakdown);
       setRecentParticipants(detail.recentParticipants);
       setLiveViewers(detail.event.metrics.liveViewers || 0);
+      setStageReactions(detail.stageReactions || {});
       setAudioVolume(detail.event.audio.defaultVolume ?? 0.45);
       if (detail.myMembership) {
         setDisplayName(detail.myMembership.displayName);
@@ -211,39 +267,66 @@ export default function CinematicCountdownStage({
       }
       setNowMs(getAuthoritativeNowMs());
       void trackCountdownAnalytics(detail.event.id, 'stage_visit');
+      void loadGroups(detail.event.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to open this countdown stage.');
+      if (err instanceof CountdownApiError && err.passcodeProtected) {
+        setPasscodeLocked(true);
+        setError(null);
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to open this countdown stage.');
+      }
     } finally {
       setLoading(false);
     }
-  }, [eventId, inviteToken, firebaseUid]);
+  }, [eventId, inviteToken, firebaseUid, loadGroups]);
 
   const loadWishList = useCallback(
-    async (pageNum = 1) => {
+    async (pageNum = 1, groupIdOverride?: string) => {
+      const targetId = event?.id || eventId;
+      const scopedGroup = groupIdOverride !== undefined ? groupIdOverride : activeGroupId;
       try {
-        const res = await fetchWishes(eventId, { page: pageNum, pageSize: 12, firebaseUid });
+        const res = await fetchWishes(targetId, {
+          page: pageNum,
+          pageSize: 12,
+          firebaseUid,
+          groupId: scopedGroup || undefined,
+          inviteToken,
+        });
         setWishes(res.wishes);
         setWishTotal(res.total);
         setWishPage(res.page);
       } catch {
-        // Non-fatal if wishes disabled
+        // Non-fatal if wishes disabled or event locked
       }
     },
-    [eventId, firebaseUid]
+    [event?.id, eventId, activeGroupId, firebaseUid, inviteToken]
   );
 
   useEffect(() => {
+    setActiveGroupId('');
+    setStoryLocale('');
     void loadDetail();
-    void loadWishList(1);
     void fetchPublishedAnimationConfig()
       .then(cfg => setPublishedAnimConfig(cfg))
       .catch(() => {
         /* cached/default fallback stays active */
       });
     void fetchCountdowns({ sort: 'upcoming', pageSize: 4 }, firebaseUid)
-      .then(res => setNextEvents(res.events.filter(e => e.id !== eventId).slice(0, 3)))
+      .then(res => setNextEvents(res.events.filter(e => e.id !== eventId && e.slug !== eventId).slice(0, 3)))
       .catch(() => setNextEvents([]));
-  }, [loadDetail, loadWishList, eventId, firebaseUid]);
+  }, [loadDetail, eventId, firebaseUid]);
+
+  useEffect(() => {
+    if (!event) return;
+    void loadWishList(1, activeGroupId);
+  }, [event?.id, activeGroupId, loadWishList]);
+
+  useEffect(() => {
+    if (!shareOpen || !isOwner || !event) return;
+    void listCountdownInvitations(event.id, { firebaseUid, asAdmin: true })
+      .then(res => setOwnerInvitations(res.invitations))
+      .catch(() => setOwnerInvitations([]));
+  }, [shareOpen, isOwner, event?.id, firebaseUid]);
 
   // Live clock ticking with visibility resync
   useEffect(() => {
@@ -300,7 +383,7 @@ export default function CinematicCountdownStage({
     };
   }, [event]);
 
-  // Cleanup audio on unmount or event switch
+  // Cleanup audio & Web Audio AtmosphereSynth on unmount or event switch
   useEffect(() => {
     return () => {
       if (audioRef.current) {
@@ -311,6 +394,11 @@ export default function CinematicCountdownStage({
         URL.revokeObjectURL(audioObjectUrlRef.current);
         audioObjectUrlRef.current = null;
       }
+      if (synthRef.current) {
+        synthRef.current.dispose();
+        synthRef.current = null;
+      }
+      setAudioPlaying(false);
     };
   }, [eventId]);
 
@@ -356,6 +444,12 @@ export default function CinematicCountdownStage({
     };
   }, [realSnapshot, rehearsal, effectiveStage, displayNumbers]);
 
+  const globalWave = useMemo(() => {
+    if (!event) return null;
+    if (!event.allowTimezoneSwitch && event.timingMode !== 'local-time') return null;
+    return computeGlobalCelebrationWave(event, nowMs);
+  }, [event, nowMs]);
+
   const directedPlan = useMemo(() => {
     if (!event || !stageSnapshot) return null;
     return directEventAnimations({
@@ -366,6 +460,7 @@ export default function CinematicCountdownStage({
       manualPrimaryOverride: selectedAnimationOverride,
       motionPreference: mode === 'minimal' ? 'minimal' : motionPrefs.motionPreference,
       performanceProfile: motionPrefs.performanceProfile,
+      locale: storyLocale || undefined,
     });
   }, [
     event,
@@ -376,6 +471,7 @@ export default function CinematicCountdownStage({
     mode,
     motionPrefs.motionPreference,
     motionPrefs.performanceProfile,
+    storyLocale,
   ]);
 
   // Synchronize AnimationScheduler with stage & motion prefs without ever altering the authoritative clock
@@ -422,11 +518,56 @@ export default function CinematicCountdownStage({
     });
   };
 
+  const handleUnlockPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passcodeInput.trim() || passcodeBusy) return;
+    setPasscodeBusy(true);
+    setPasscodeError(null);
+    try {
+      await unlockCountdownPasscode(eventId, passcodeInput.trim(), firebaseUid);
+      setPasscodeInput('');
+      setPasscodeLocked(false);
+      await loadDetail();
+      onToast('Private celebration unlocked.');
+    } catch (err) {
+      setPasscodeError(err instanceof Error ? err.message : 'Incorrect passcode.');
+    } finally {
+      setPasscodeBusy(false);
+    }
+  };
+
+  const stopAllStageAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+    if (synthRef.current) {
+      synthRef.current.stop();
+    }
+    setAudioPlaying(false);
+  };
+
   const handleToggleAudio = async () => {
     if (!event) return;
-    if (audioPlaying && audioRef.current) {
-      audioRef.current.pause();
-      setAudioPlaying(false);
+    if (audioPlaying) {
+      stopAllStageAudio();
+      return;
+    }
+    if (audioSourceMode === 'synth') {
+      try {
+        if (!synthRef.current) {
+          synthRef.current = new AtmosphereSynth();
+        }
+        const mood = resolveMoodForTheme(event.visual.themeId);
+        const ok = await synthRef.current.start(mood, audioMuted ? 0 : audioVolume);
+        if (!ok) {
+          onToast('Web Audio synthesizer is unavailable in this browser.');
+          return;
+        }
+        setAudioLabel(`Synth · ${mood}`);
+        setAudioPlaying(true);
+      } catch {
+        onToast('Tap play again to allow stage audio.');
+      }
       return;
     }
     try {
@@ -460,8 +601,21 @@ export default function CinematicCountdownStage({
     }
   };
 
+  const handleSwitchAudioSource = (nextMode: 'track' | 'synth') => {
+    if (nextMode === audioSourceMode) return;
+    stopAllStageAudio();
+    setAudioSourceMode(nextMode);
+    setAudioLabel('');
+  };
+
   const handlePlayArrivalChime = async () => {
     if (!event) return;
+    if (audioSourceMode === 'synth') {
+      if (!synthRef.current) synthRef.current = new AtmosphereSynth();
+      synthRef.current.setVolume(audioMuted ? 0 : Math.min(1, audioVolume + 0.15));
+      synthRef.current.playRevealChord();
+      return;
+    }
     const sfxId = event.audio.arrivalSfxId || 'sfx-celebration-chime';
     const entry = findHardcodedSoundById(sfxId) || findHardcodedSoundById('sfx-celebration-chime');
     if (!entry) return;
@@ -486,6 +640,9 @@ export default function CinematicCountdownStage({
     setAudioMuted(nextVol === 0);
     if (audioRef.current) {
       audioRef.current.volume = nextVol;
+    }
+    if (synthRef.current) {
+      synthRef.current.setVolume(nextVol);
     }
   };
 
@@ -566,6 +723,7 @@ export default function CinematicCountdownStage({
           message: wishMessage.trim(),
           countryCode: countryCode || undefined,
           inviteToken,
+          groupId: activeGroupId || undefined,
         },
         firebaseUid
       );
@@ -573,14 +731,85 @@ export default function CinematicCountdownStage({
       if (res.wish.moderationStatus === 'pending') {
         onToast('Your wish was submitted and is awaiting host moderation.');
       } else {
-        onToast('Your wish is live on the Wish Wall.');
-        await loadWishList(1);
+        onToast(activeGroupId ? 'Posted to your private group wall.' : 'Your wish is live on the Wish Wall.');
+        await loadWishList(1, activeGroupId);
         await loadDetail();
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not post your wish.');
     } finally {
       setWishBusy(false);
+    }
+  };
+
+  const handleDeleteWish = async (wishId: string) => {
+    if (!event) return;
+    try {
+      await deleteWish(event.id, wishId, { firebaseUid, asAdmin: isOwner });
+      setWishes(prev => prev.filter(w => w.id !== wishId));
+      setWishTotal(prev => Math.max(0, prev - 1));
+      onToast('Wish removed.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not remove this wish.');
+    }
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!event || !newGroupName.trim() || groupBusy) return;
+    setGroupBusy(true);
+    try {
+      const res = await createPrivateGroup(
+        event.id,
+        {
+          name: newGroupName.trim(),
+          description: newGroupDesc.trim() || undefined,
+          ownerDisplayName: displayName.trim() || defaultDisplayName || 'Host',
+          inviteToken,
+        },
+        firebaseUid
+      );
+      setGroups(prev => [res.group, ...prev]);
+      setActiveGroupId(res.group.id);
+      setNewGroupName('');
+      setNewGroupDesc('');
+      setShowGroupPanel('none');
+      onToast(`Private group created. Share join code ${res.group.joinCode}.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not create private group.');
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleJoinGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!event || !joinGroupCode.trim() || groupBusy) return;
+    setGroupBusy(true);
+    try {
+      const res = await joinPrivateGroup(event.id, joinGroupCode.trim(), firebaseUid);
+      setGroups(prev => (prev.some(g => g.id === res.group.id) ? prev : [res.group, ...prev]));
+      setActiveGroupId(res.group.id);
+      setJoinGroupCode('');
+      setShowGroupPanel('none');
+      onToast(`Joined private group "${res.group.name}".`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Invalid group join code.');
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleStageReaction = async (emoji: string) => {
+    if (!event || stageReactBusy) return;
+    setStageReactBusy(true);
+    try {
+      const res = await sendStageReaction(event.id, emoji, { inviteToken, firebaseUid });
+      setStageReactions(res.reactionCounts);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Please wait a moment before reacting again.');
+    } finally {
+      setStageReactBusy(false);
     }
   };
 
@@ -608,10 +837,10 @@ export default function CinematicCountdownStage({
 
   const shareUrl = useMemo(() => {
     if (!event) return window.location.href;
-    const base = `${window.location.origin}${window.location.pathname}#countdown=${encodeURIComponent(event.id)}`;
-    if (createdInvite) return `${base}&invite=${encodeURIComponent(createdInvite.token)}`;
-    if (inviteToken) return `${base}&invite=${encodeURIComponent(inviteToken)}`;
-    return base;
+    const slugOrId = event.slug || event.id;
+    const base = `${window.location.origin}/e/${encodeURIComponent(slugOrId)}`;
+    const activeToken = createdInvite?.token || inviteToken;
+    return activeToken ? `${base}?invite=${encodeURIComponent(activeToken)}` : base;
   }, [event, createdInvite, inviteToken]);
 
   const handleCopyLink = async () => {
@@ -654,6 +883,7 @@ export default function CinematicCountdownStage({
         { firebaseUid, asAdmin: true }
       );
       setCreatedInvite(res.invitation);
+      setOwnerInvitations(prev => [res.invitation, ...prev]);
       onToast('Secure invitation link generated.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not create invitation link.');
@@ -662,57 +892,94 @@ export default function CinematicCountdownStage({
     }
   };
 
-  const handleDownloadShareCard = () => {
+  const handleRevokeInvitation = async (token: string) => {
+    if (!event) return;
+    try {
+      await revokeCountdownInvitation(event.id, token, { firebaseUid, asAdmin: true });
+      setOwnerInvitations(prev => prev.map(i => (i.token === token ? { ...i, revoked: true } : i)));
+      if (createdInvite?.token === token) setCreatedInvite(null);
+      onToast('Invitation link revoked.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to revoke invitation.');
+    }
+  };
+
+  const handleDownloadShareCard = (format: ShareCardFormat = shareCardFormat) => {
     if (!event || !realSnapshot) return;
+    const dims =
+      format === '1:1'
+        ? { w: 1080, h: 1080 }
+        : format === '9:16'
+          ? { w: 1080, h: 1920 }
+          : { w: 1200, h: 630 };
+    const theme = COUNTDOWN_THEMES[event.visual.themeId] || COUNTDOWN_THEMES['new-year'];
+    const cacheKey = `${event.id}:${event.visual.themeId}:${format}`;
+
+    // Cache static artwork layer offscreen so we never re-paint background gradients/frames on repeated exports
+    let bgCanvas = staticCardCacheRef.current.get(cacheKey);
+    if (!bgCanvas) {
+      bgCanvas = document.createElement('canvas');
+      bgCanvas.width = dims.w;
+      bgCanvas.height = dims.h;
+      const bctx = bgCanvas.getContext('2d');
+      if (bctx) {
+        const grad = bctx.createLinearGradient(0, 0, dims.w, dims.h);
+        grad.addColorStop(0, '#12221c');
+        grad.addColorStop(0.55, '#21483d');
+        grad.addColorStop(1, '#2b2217');
+        bctx.fillStyle = grad;
+        bctx.fillRect(0, 0, dims.w, dims.h);
+
+        const pad = Math.round(dims.w * 0.032);
+        bctx.strokeStyle = 'rgba(226,188,114,0.42)';
+        bctx.lineWidth = 2;
+        bctx.strokeRect(pad, pad, dims.w - pad * 2, dims.h - pad * 2);
+
+        bctx.fillStyle = theme.accent;
+        bctx.font = `600 ${format === '9:16' ? 28 : 22}px Georgia, serif`;
+        bctx.fillText('A YEAR OF US · MOMENTS WE COUNT TOGETHER', pad + 40, pad + 72);
+
+        bctx.fillStyle = '#cbd3de';
+        bctx.font = `400 ${format === '9:16' ? 26 : 20}px system-ui, sans-serif`;
+        bctx.fillText('Count down together on A Year of Us', pad + 40, dims.h - pad - 44);
+      }
+      staticCardCacheRef.current.set(cacheKey, bgCanvas);
+    }
+
     const canvas = document.createElement('canvas');
-    canvas.width = 1200;
-    canvas.height = 630;
+    canvas.width = dims.w;
+    canvas.height = dims.h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.drawImage(bgCanvas, 0, 0);
 
-    const theme = COUNTDOWN_THEMES[event.visual.themeId] || COUNTDOWN_THEMES['new-year'];
-    const grad = ctx.createLinearGradient(0, 0, 1200, 630);
-    grad.addColorStop(0, '#12221c');
-    grad.addColorStop(0.55, '#21483d');
-    grad.addColorStop(1, '#2b2217');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1200, 630);
-
-    ctx.strokeStyle = 'rgba(226,188,114,0.4)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(36, 36, 1128, 558);
-
-    ctx.fillStyle = theme.accent;
-    ctx.font = '600 22px Georgia, serif';
-    ctx.fillText('A YEAR OF US · MOMENTS WE COUNT TOGETHER', 76, 104);
+    const pad = Math.round(dims.w * 0.032) + 40;
+    const titleY = format === '9:16' ? 420 : format === '1:1' ? 300 : 206;
+    const timerY = format === '9:16' ? 920 : format === '1:1' ? 600 : 404;
 
     ctx.fillStyle = '#fdfbf6';
-    ctx.font = '700 58px Georgia, serif';
-    ctx.fillText(event.title.slice(0, 42), 76, 206);
+    ctx.font = `700 ${format === '9:16' ? 70 : 58}px Georgia, serif`;
+    ctx.fillText(event.title.slice(0, 36), pad, titleY);
 
     ctx.fillStyle = '#d8dfd7';
-    ctx.font = '400 26px system-ui, sans-serif';
-    ctx.fillText((event.subtitle || event.locationLabel).slice(0, 74), 76, 260);
+    ctx.font = `400 ${format === '9:16' ? 32 : 26}px system-ui, sans-serif`;
+    ctx.fillText((event.subtitle || event.locationLabel).slice(0, 60), pad, titleY + 60);
 
     ctx.fillStyle = '#fdfbf6';
-    ctx.font = '700 74px Georgia, serif';
+    ctx.font = `700 ${format === '9:16' ? 80 : 72}px Georgia, serif`;
     const timerText = `${displayNumbers.days}d  ${pad2(displayNumbers.hours)}h  ${pad2(displayNumbers.minutes)}m  ${pad2(displayNumbers.seconds)}s`;
-    ctx.fillText(timerText, 76, 404);
+    ctx.fillText(timerText, pad, timerY);
 
     ctx.fillStyle = theme.accent;
-    ctx.font = '500 24px system-ui, sans-serif';
-    ctx.fillText(`${realSnapshot.targetDateFormatted} · ${realSnapshot.effectiveTimeZone}`, 76, 476);
-
-    ctx.fillStyle = '#cbd3de';
-    ctx.font = '400 20px system-ui, sans-serif';
-    ctx.fillText('Count down together on A Year of Us', 76, 540);
+    ctx.font = `500 ${format === '9:16' ? 30 : 24}px system-ui, sans-serif`;
+    ctx.fillText(`${realSnapshot.targetDateFormatted} · ${realSnapshot.effectiveTimeZone}`, pad, timerY + 76);
 
     const link = document.createElement('a');
-    link.download = `${event.slug || event.id}-countdown-card.png`;
+    link.download = `${event.slug || event.id}-card-${format.replace(':', 'x')}.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
     void trackCountdownAnalytics(event.id, 'share');
-    onToast('Celebration share card downloaded.');
+    onToast(`Downloaded ${format} celebration share card.`);
   };
 
   if (loading) {
@@ -720,6 +987,35 @@ export default function CinematicCountdownStage({
       <div className="cd-empty-panel" role="status" aria-live="polite">
         <div className="loader-orbit" />
         <p>Preparing celebration stage…</p>
+      </div>
+    );
+  }
+
+  if (passcodeLocked) {
+    return (
+      <div className="cd-empty-panel" role="region" aria-label="Passcode protected celebration">
+        <Lock size={28} />
+        <h3>Passcode-protected celebration</h3>
+        <p className="muted">
+          Enter the host&apos;s passcode to unlock this private countdown stage and gathering wall.
+        </p>
+        <form onSubmit={handleUnlockPasscode} className="row gap-sm" style={{ justifyContent: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="password"
+            value={passcodeInput}
+            onChange={e => setPasscodeInput(e.target.value)}
+            placeholder="Enter event passcode"
+            autoComplete="off"
+            aria-label="Event passcode"
+          />
+          <button type="submit" className="btn btn-primary" disabled={passcodeBusy || !passcodeInput.trim()}>
+            {passcodeBusy ? 'Unlocking…' : 'Unlock stage'}
+          </button>
+        </form>
+        {passcodeError && <p className="muted" style={{ color: '#c84b31' }}>{passcodeError}</p>}
+        <button type="button" className="btn btn-soft btn-sm" onClick={onBack}>
+          <ArrowLeft size={15} /> Return to Explore
+        </button>
       </div>
     );
   }
@@ -917,12 +1213,46 @@ export default function CinematicCountdownStage({
             </p>
           )}
 
-          {/* Synchronized Message of the Moment */}
+          {/* Synchronized Message of the Moment + Optional Locale Switcher */}
           {directedPlan && mode !== 'minimal' && !isArrival && !isAfterglow && (
             <div className="ca-stage-story-ribbon" role="status" aria-live="polite">
-              <span className="ca-story-kicker" style={{ color: theme.accent }}>
-                {directedPlan.storyMessage.kicker}
-              </span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  marginBottom: 4,
+                }}
+              >
+                <span className="ca-story-kicker" style={{ color: theme.accent, margin: 0 }}>
+                  {directedPlan.storyMessage.kicker}
+                </span>
+                {event.story?.translations && Object.keys(event.story.translations).length > 0 && (
+                  <select
+                    aria-label="Story message language"
+                    value={storyLocale}
+                    onChange={e => setStoryLocale(e.target.value)}
+                    style={{
+                      background: 'rgba(15, 24, 20, 0.75)',
+                      color: '#f6f1e4',
+                      border: '1px solid rgba(255, 255, 255, 0.24)',
+                      borderRadius: 7,
+                      fontSize: '0.72rem',
+                      padding: '2px 8px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <option value="">EN (Default)</option>
+                    {Object.keys(event.story.translations).map(loc => (
+                      <option key={loc} value={loc}>
+                        {loc.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               <p className="ca-story-line">
                 <strong>{directedPlan.storyMessage.headline}</strong> — {directedPlan.storyMessage.body}
               </p>
@@ -954,10 +1284,10 @@ export default function CinematicCountdownStage({
                   <p className="cd-reveal-kicker" style={{ color: theme.accent }}>
                     <Sparkles size={18} /> THE MOMENT HAS ARRIVED
                   </p>
-                  <h2 className="cd-reveal-headline">{event.afterglow.greetingHeadline}</h2>
-                  <p className="cd-reveal-body">{event.afterglow.celebrationMessage}</p>
+                  <h2 className="cd-reveal-headline">{directedPlan?.storyMessage.headline || event.afterglow.greetingHeadline}</h2>
                 </>
               )}
+              <p className="cd-reveal-body">{directedPlan?.storyMessage.body || event.afterglow.celebrationMessage}</p>
               <div className="cd-reveal-actions">
                 <button type="button" className="cd-btn-stage" onClick={() => void handlePlayArrivalChime()}>
                   <Volume2 size={16} /> Play celebration chime
@@ -991,12 +1321,12 @@ export default function CinematicCountdownStage({
                   <p className="cd-reveal-kicker" style={{ color: theme.accent }}>
                     AFTERGLOW · CELEBRATED
                   </p>
-                  <h2 className="cd-reveal-headline">{event.afterglow.greetingHeadline}</h2>
-                  <p className="cd-reveal-body">{event.afterglow.celebrationMessage}</p>
+                  <h2 className="cd-reveal-headline">{directedPlan?.storyMessage.headline || event.afterglow.greetingHeadline}</h2>
+                  <p className="cd-reveal-body">{event.story?.completionStory || event.afterglow.celebrationMessage}</p>
                 </>
               )}
               <p className="cd-afterglow-thanks" style={{ color: theme.textMuted }}>
-                {event.afterglow.thankYouMessage}
+                {directedPlan?.storyMessage.body || event.afterglow.thankYouMessage}
               </p>
               <div className="cd-reveal-actions">
                 {event.afterglow.allowMemoryPreservation && (
@@ -1139,11 +1469,19 @@ export default function CinematicCountdownStage({
             </div>
 
             <div className="cd-stage-utility-controls">
-              {/* Audio Controls (silent by default until user clicks Play) */}
+              {/* Audio Controls (silent by default until user clicks Play; supports Licensed Track or Web Audio Synth) */}
               <div className="cd-audio-pill">
                 <button type="button" className="cd-btn-ghost" onClick={() => void handleToggleAudio()}>
                   {audioPlaying && !audioMuted ? <Volume2 size={15} /> : <VolumeX size={15} />}
                   {audioPlaying ? (audioLabel || 'Pause audio') : 'Play ambience'}
+                </button>
+                <button
+                  type="button"
+                  className="cd-btn-ghost"
+                  title="Switch between Licensed Sound Studio track and Web Audio Synthesizer"
+                  onClick={() => handleSwitchAudioSource(audioSourceMode === 'track' ? 'synth' : 'track')}
+                >
+                  <Music size={13} /> {audioSourceMode === 'synth' ? 'Synth' : 'Track'}
                 </button>
                 {audioPlaying && (
                   <input
@@ -1271,7 +1609,7 @@ export default function CinematicCountdownStage({
                   </span>
                 </div>
                 <div className="cd-metric-box">
-                  <span className="cd-metric-num">{Math.max(1, liveViewers).toLocaleString()}</span>
+                  <span className="cd-metric-num">{liveViewers.toLocaleString()}</span>
                   <span className="cd-metric-lbl">
                     <Eye size={13} /> Live on stage now
                   </span>
@@ -1283,6 +1621,69 @@ export default function CinematicCountdownStage({
                   </span>
                 </div>
               </div>
+
+              {/* Server-Enforced Stage Live Reactions */}
+              {event.participation.allowReactions && (
+                <div className="cd-subblock">
+                  <h4>Live stage reactions</h4>
+                  <div className="cd-wish-reactions" role="group" aria-label="Send live celebration reaction">
+                    {STAGE_REACTION_EMOJIS.map(emoji => {
+                      const count = stageReactions[emoji] || 0;
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          className="cd-react-btn"
+                          disabled={stageReactBusy}
+                          onClick={() => void handleStageReaction(emoji)}
+                        >
+                          <span>{emoji}</span>
+                          {count > 0 ? <span>{count}</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Global Celebration Wave (IANA Timezone Tracker) */}
+              {globalWave && (
+                <div className="cd-subblock">
+                  <h4>
+                    <Globe size={13} /> Global celebration wave
+                  </h4>
+                  <p className="muted" style={{ fontSize: '0.82rem', margin: '4px 0 8px' }}>
+                    {globalWave.celebratingCount} of {globalWave.totalZones} world hubs celebrating ({globalWave.progressPercent}%)
+                    {globalWave.nextZone ? ` · Next: ${globalWave.nextZone.city}` : ''}
+                  </p>
+                  <div style={{ height: 6, borderRadius: 4, background: 'rgba(127,140,130,0.2)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${globalWave.progressPercent}%`,
+                        height: '100%',
+                        background: theme.accent,
+                        transition: 'width 0.4s ease',
+                      }}
+                    />
+                  </div>
+                  <div className="cd-country-list" style={{ marginTop: 8 }}>
+                    {globalWave.zones.slice(0, 6).map(z => {
+                      const isLive = z.state === 'celebrating';
+                      const hrsLeft = Math.max(0, Math.floor(z.remainingMs / 3_600_000));
+                      const minsLeft = Math.max(0, Math.floor((z.remainingMs % 3_600_000) / 60_000));
+                      return (
+                        <span
+                          key={z.id}
+                          className="cd-country-item"
+                          style={isLive ? { borderColor: theme.accent } : undefined}
+                        >
+                          {z.city} · <strong>{isLive ? 'Live' : hrsLeft > 0 ? `${hrsLeft}h ${minsLeft}m` : `${minsLeft}m`}</strong>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {event.participation.allowCountryRepresentation && countryBreakdown.length > 0 && (
                 <div className="cd-subblock">
@@ -1327,7 +1728,7 @@ export default function CinematicCountdownStage({
                         <strong>{ne.title}</strong>
                         <span>{ne.locationLabel}</span>
                       </div>
-                      <button type="button" className="btn btn-soft btn-sm" onClick={() => onOpenStage(ne.id)}>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => onOpenStage(ne.slug || ne.id)}>
                         Open
                       </button>
                     </li>
@@ -1337,16 +1738,136 @@ export default function CinematicCountdownStage({
             )}
           </div>
 
-          {/* Wish Wall */}
+          {/* Wish Wall with Backend-Enforced Private Groups */}
           {event.participation.allowWishes && (
             <div className="cd-panel cd-wish-wall">
               <div className="cd-panel-head">
                 <div>
-                  <p className="eyebrow">WISH WALL</p>
-                  <h3>Leave a celebration message</h3>
+                  <p className="eyebrow">{activeGroupId ? 'PRIVATE GROUP WISH WALL' : 'WISH WALL'}</p>
+                  <h3>
+                    {activeGroupId
+                      ? groups.find(g => g.id === activeGroupId)?.name || 'Private Group'
+                      : 'Leave a celebration message'}
+                  </h3>
                 </div>
                 <span className="muted">{wishTotal} approved</span>
               </div>
+
+              {/* Group Scope Switcher */}
+              <div className="row gap-xs" style={{ flexWrap: 'wrap', marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${activeGroupId === '' ? 'btn-primary' : 'btn-soft'}`}
+                  onClick={() => setActiveGroupId('')}
+                >
+                  Global Gathering
+                </button>
+                {groups.map(g => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`btn btn-sm ${activeGroupId === g.id ? 'btn-primary' : 'btn-soft'}`}
+                    onClick={() => setActiveGroupId(g.id)}
+                  >
+                    <Lock size={12} /> {g.name}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowGroupPanel(p => (p === 'create' ? 'none' : 'create'))}
+                >
+                  <Plus size={12} /> Create private group
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowGroupPanel(p => (p === 'join' ? 'none' : 'join'))}
+                >
+                  Join with code
+                </button>
+              </div>
+
+              {activeGroupId && (() => {
+                const activeGroup = groups.find(g => g.id === activeGroupId);
+                if (!activeGroup) return null;
+                return (
+                  <div className="cd-subblock" style={{ marginBottom: 12, padding: '8px 12px', borderRadius: 10, background: 'rgba(127,140,130,0.08)' }}>
+                    <div className="row between center gap-sm" style={{ flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.84rem' }}>
+                        <Lock size={12} /> Private group · Join code: <strong>{activeGroup.joinCode}</strong> · {activeGroup.memberCount} member(s)
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(activeGroup.joinCode);
+                          onToast(`Copied group join code ${activeGroup.joinCode}.`);
+                        }}
+                      >
+                        <Copy size={12} /> Copy code
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {showGroupPanel === 'create' && (
+                <form className="cd-join-drawer" style={{ marginBottom: 12 }} onSubmit={handleCreateGroup}>
+                  <div className="cd-join-fields">
+                    <label>
+                      <span>Private group name</span>
+                      <input
+                        type="text"
+                        value={newGroupName}
+                        onChange={e => setNewGroupName(e.target.value)}
+                        placeholder="e.g. Family Table or College Crew"
+                        maxLength={80}
+                        required
+                      />
+                    </label>
+                    <label>
+                      <span>Note (optional)</span>
+                      <input
+                        type="text"
+                        value={newGroupDesc}
+                        onChange={e => setNewGroupDesc(e.target.value)}
+                        placeholder="Only members with the join code can read or post here"
+                        maxLength={200}
+                      />
+                    </label>
+                  </div>
+                  <div className="row gap-sm">
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={groupBusy}>
+                      {groupBusy ? 'Creating…' : 'Create private group'}
+                    </button>
+                    <button type="button" className="btn btn-soft btn-sm" onClick={() => setShowGroupPanel('none')}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {showGroupPanel === 'join' && (
+                <form className="cd-join-drawer" style={{ marginBottom: 12 }} onSubmit={handleJoinGroup}>
+                  <div className="row gap-sm center" style={{ flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      value={joinGroupCode}
+                      onChange={e => setJoinGroupCode(e.target.value.toUpperCase())}
+                      placeholder="Enter 8-character join code"
+                      maxLength={24}
+                      required
+                    />
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={groupBusy}>
+                      {groupBusy ? 'Joining…' : 'Join group'}
+                    </button>
+                    <button type="button" className="btn btn-soft btn-sm" onClick={() => setShowGroupPanel('none')}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
 
               <form className="cd-wish-form" onSubmit={handlePostWish}>
                 <div className="cd-wish-form-row">
@@ -1375,81 +1896,101 @@ export default function CinematicCountdownStage({
                   rows={3}
                   value={wishMessage}
                   onChange={e => setWishMessage(e.target.value)}
-                  placeholder="Share a hope, blessing, memory, or toast for this celebration…"
+                  placeholder={event.wishPrompt || 'Share a hope, blessing, memory, or toast for this celebration…'}
                   maxLength={500}
                   aria-label="Celebration wish message"
                 />
                 <div className="cd-wish-form-foot">
                   <span className="muted">{wishMessage.length}/500</span>
                   <button type="submit" className="btn btn-primary btn-sm" disabled={wishBusy}>
-                    <Send size={14} /> {wishBusy ? 'Posting…' : 'Post wish'}
+                    <Send size={14} /> {wishBusy ? 'Posting…' : activeGroupId ? 'Post to private group' : 'Post wish'}
                   </button>
                 </div>
               </form>
 
               {wishes.length === 0 ? (
                 <div className="cd-inline-empty">
-                  <p>No wishes have been posted yet. Leave the very first celebration wish above.</p>
+                  <p>
+                    {activeGroupId
+                      ? 'No private group wishes yet. Start the conversation for your circle above.'
+                      : 'No wishes have been posted yet. Leave the very first celebration wish above.'}
+                  </p>
                 </div>
               ) : (
                 <div className="cd-wish-list">
-                  {wishes.map(w => (
-                    <article key={w.id} className="cd-wish-card">
-                      <div className="cd-wish-head">
-                        <div>
-                          <strong>{w.authorName}</strong>
-                          {w.countryCode ? <span className="cd-wish-country"> · {w.countryCode}</span> : null}
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => setReportingWishId(reportingWishId === w.id ? null : w.id)}
-                          aria-label="Report wish"
-                          title="Report message"
-                        >
-                          <Flag size={13} />
-                        </button>
-                      </div>
-                      <p className="cd-wish-body">{w.message}</p>
-                      {event.participation.allowReactions && (
-                        <div className="cd-wish-reactions">
-                          {WISH_REACTIONS.map(emoji => {
-                            const count = w.reactionCounts[emoji] || 0;
-                            const active = w.reactedByMe?.includes(emoji);
-                            return (
+                  {wishes.map(w => {
+                    const canDelete = isOwner || (w.authorId && w.authorId === currentParticipantId);
+                    return (
+                      <article key={w.id} className="cd-wish-card">
+                        <div className="cd-wish-head">
+                          <div>
+                            <strong>{w.authorName}</strong>
+                            {w.countryCode ? <span className="cd-wish-country"> · {w.countryCode}</span> : null}
+                          </div>
+                          <div className="row gap-xs">
+                            {canDelete && (
                               <button
-                                key={emoji}
                                 type="button"
-                                className={`cd-react-btn ${active ? 'active' : ''}`}
-                                onClick={() => void handleReact(w.id, emoji)}
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => void handleDeleteWish(w.id)}
+                                aria-label="Delete wish"
+                                title="Delete message"
                               >
-                                <span>{emoji}</span>
-                                {count > 0 ? <span>{count}</span> : null}
+                                <Trash2 size={13} />
                               </button>
-                            );
-                          })}
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => setReportingWishId(reportingWishId === w.id ? null : w.id)}
+                              aria-label="Report wish"
+                              title="Report message"
+                            >
+                              <Flag size={13} />
+                            </button>
+                          </div>
                         </div>
-                      )}
-                      {reportingWishId === w.id && (
-                        <div className="cd-report-inline">
-                          <input
-                            type="text"
-                            value={reportReason}
-                            onChange={e => setReportReason(e.target.value)}
-                            placeholder="Reason for reporting this message…"
-                            maxLength={240}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-soft btn-sm"
-                            onClick={() => void handleReportWish(w.id)}
-                          >
-                            Submit report
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  ))}
+                        <p className="cd-wish-body">{w.message}</p>
+                        {event.participation.allowReactions && (
+                          <div className="cd-wish-reactions">
+                            {WISH_REACTIONS.map(emoji => {
+                              const count = w.reactionCounts[emoji] || 0;
+                              const active = w.reactedByMe?.includes(emoji);
+                              return (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  className={`cd-react-btn ${active ? 'active' : ''}`}
+                                  onClick={() => void handleReact(w.id, emoji)}
+                                >
+                                  <span>{emoji}</span>
+                                  {count > 0 ? <span>{count}</span> : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {reportingWishId === w.id && (
+                          <div className="cd-report-inline">
+                            <input
+                              type="text"
+                              value={reportReason}
+                              onChange={e => setReportReason(e.target.value)}
+                              placeholder="Reason for reporting this message…"
+                              maxLength={240}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-sm"
+                              onClick={() => void handleReportWish(w.id)}
+                            >
+                              Submit report
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1479,9 +2020,11 @@ export default function CinematicCountdownStage({
         </section>
       )}
 
-      {/* Share & Invitation Modal */}
-      {shareOpen && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Share and invite">
+      {/* Share & Invitation Modal (portaled to body for clean viewport centering) */}
+      {shareOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Share and invite">
           <div className="modal-card cd-share-modal">
             <div className="modal-head">
               <div>
@@ -1513,58 +2056,117 @@ export default function CinematicCountdownStage({
               >
                 <MessageSquareHeart size={15} /> Share on WhatsApp
               </a>
-              <button type="button" className="btn btn-soft" onClick={handleDownloadShareCard}>
-                <Download size={15} /> Download PNG card
-              </button>
+              <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
+                <select
+                  aria-label="Share card aspect ratio"
+                  value={shareCardFormat}
+                  onChange={e => setShareCardFormat(e.target.value as ShareCardFormat)}
+                  className="cd-stage-top-select"
+                >
+                  <option value="16:9">16:9 Social</option>
+                  <option value="1:1">1:1 Square</option>
+                  <option value="9:16">9:16 Story</option>
+                </select>
+                <button type="button" className="btn btn-soft" onClick={() => handleDownloadShareCard(shareCardFormat)}>
+                  <Download size={15} /> Download PNG
+                </button>
+              </div>
             </div>
 
             {isOwner && (
-              <form className="cd-invite-builder" onSubmit={handleGenerateInvite}>
-                <h4>
-                  <Link2 size={15} /> Generate secure invitation link
-                </h4>
-                <p className="muted">
-                  Create a time-limited token so guests can view and join even if this countdown is Private or Unlisted.
-                </p>
-                <div className="cd-invite-grid">
-                  <label>
-                    <span>Invite label</span>
-                    <input
-                      type="text"
-                      value={inviteLabel}
-                      onChange={e => setInviteLabel(e.target.value)}
-                      maxLength={80}
-                    />
-                  </label>
-                  <label>
-                    <span>Expires in (hours)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8760}
-                      value={inviteHours}
-                      onChange={e => setInviteHours(Number(e.target.value) || 168)}
-                    />
-                  </label>
-                  <label>
-                    <span>Max uses</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={5000}
-                      value={inviteMaxUses}
-                      onChange={e => setInviteMaxUses(Number(e.target.value) || 25)}
-                    />
-                  </label>
-                </div>
-                <button type="submit" className="btn btn-primary btn-sm" disabled={inviteBusy}>
-                  {inviteBusy ? 'Generating…' : 'Generate invitation link'}
-                </button>
-              </form>
+              <>
+                <form className="cd-invite-builder" onSubmit={handleGenerateInvite}>
+                  <h4>
+                    <Link2 size={15} /> Generate secure invitation link
+                  </h4>
+                  <p className="muted">
+                    Create a time-limited token so guests can view and join even if this countdown is Private or Unlisted.
+                  </p>
+                  <div className="cd-invite-grid">
+                    <label>
+                      <span>Invite label</span>
+                      <input
+                        type="text"
+                        value={inviteLabel}
+                        onChange={e => setInviteLabel(e.target.value)}
+                        maxLength={80}
+                      />
+                    </label>
+                    <label>
+                      <span>Expires in (hours)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={8760}
+                        value={inviteHours}
+                        onChange={e => setInviteHours(Number(e.target.value) || 168)}
+                      />
+                    </label>
+                    <label>
+                      <span>Max uses</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5000}
+                        value={inviteMaxUses}
+                        onChange={e => setInviteMaxUses(Number(e.target.value) || 25)}
+                      />
+                    </label>
+                  </div>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={inviteBusy}>
+                    {inviteBusy ? 'Generating…' : 'Generate invitation link'}
+                  </button>
+                </form>
+
+                {ownerInvitations.length > 0 && (
+                  <div className="cd-subblock" style={{ marginTop: 14 }}>
+                    <h4>Active invitation links</h4>
+                    <ul className="cd-compact-list">
+                      {ownerInvitations.map(inv => {
+                        const invUrl = `${window.location.origin}/e/${encodeURIComponent(event.slug || event.id)}?invite=${encodeURIComponent(inv.token)}`;
+                        return (
+                          <li key={inv.token} className="cd-compact-item">
+                            <div>
+                              <strong>{inv.label || 'Guest Invite'}</strong>
+                              <span>
+                                {inv.revoked ? 'Revoked' : `${inv.uses}/${inv.maxUses} uses`}
+                              </span>
+                            </div>
+                            <div className="row gap-xs">
+                              {!inv.revoked && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-soft btn-sm"
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(invUrl);
+                                      onToast('Invitation link copied.');
+                                    }}
+                                  >
+                                    <Copy size={12} /> Copy
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => void handleRevokeInvitation(inv.token)}
+                                  >
+                                    Revoke
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+              </>
             )}
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -1,11 +1,13 @@
 import type {
   CountdownAuditLogEntry,
   CountdownEvent,
+  CountdownGroup,
   CountdownInvitation,
   CountdownListQuery,
   CountdownMemberRecord,
   CountdownNotificationPrefs,
   CountdownNotificationRecord,
+  CountdownStoryProfile,
   CountdownWish,
   CountdownWishReport,
 } from '../../types/countdown';
@@ -17,8 +19,9 @@ const SAVED_EVENTS_KEY = 'ayou_countdown_saved_ids_v1';
 const NOTIF_PREFS_KEY = 'ayou_countdown_notif_prefs_v1';
 const NOTIF_LOG_KEY = 'ayou_countdown_notif_log_v1';
 
-// Admin session token lives strictly in JS memory (never localStorage/sessionStorage)
+// Admin & passcode unlock tokens live strictly in JS memory (never localStorage/sessionStorage)
 let inMemoryAdminToken = '';
+const inMemoryPasscodeTokens = new Map<string, string>();
 let cachedServerOffsetMs = 0;
 let lastTimeSyncAt = 0;
 
@@ -28,6 +31,15 @@ export function setAdminSessionToken(token: string): void {
 
 export function getAdminSessionToken(): string {
   return inMemoryAdminToken;
+}
+
+export function setEventPasscodeToken(eventIdOrSlug: string, token: string): void {
+  inMemoryPasscodeTokens.set(eventIdOrSlug, token);
+}
+
+export function getEventPasscodeToken(eventIdOrSlug?: string): string {
+  if (!eventIdOrSlug) return '';
+  return inMemoryPasscodeTokens.get(eventIdOrSlug) || '';
 }
 
 export function getOrCreateParticipantId(firebaseUid?: string | null): string {
@@ -130,6 +142,7 @@ function buildHeaders(options?: {
   eventIdForOwner?: string;
   includeOwnerMap?: boolean;
   includeAdmin?: boolean;
+  passcodeToken?: string;
 }): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -138,6 +151,10 @@ function buildHeaders(options?: {
   const ownerMap = loadOwnerSecrets();
   if (options?.eventIdForOwner && ownerMap[options.eventIdForOwner]) {
     headers['X-Countdown-Owner-Secret'] = ownerMap[options.eventIdForOwner];
+  }
+  const passcodeToken = options?.passcodeToken || getEventPasscodeToken(options?.eventIdForOwner);
+  if (passcodeToken) {
+    headers['X-Countdown-Passcode-Token'] = passcodeToken;
   }
   if (options?.includeOwnerMap && Object.keys(ownerMap).length > 0) {
     headers['X-Countdown-Owner-Map'] = JSON.stringify(ownerMap);
@@ -148,10 +165,29 @@ function buildHeaders(options?: {
   return headers;
 }
 
+export class CountdownApiError extends Error {
+  status: number;
+  passcodeProtected?: boolean;
+  eventId?: string;
+  constructor(message: string, status: number, meta?: { passcodeProtected?: boolean; eventId?: string }) {
+    super(message);
+    this.status = status;
+    this.passcodeProtected = meta?.passcodeProtected;
+    this.eventId = meta?.eventId;
+  }
+}
+
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    passcodeProtected?: boolean;
+    eventId?: string;
+  };
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status}).`);
+    throw new CountdownApiError(data.error || `Request failed (${res.status}).`, res.status, {
+      passcodeProtected: data.passcodeProtected,
+      eventId: data.eventId,
+    });
   }
   return data as T;
 }
@@ -218,7 +254,7 @@ export async function fetchMyCountdowns(
 
 export async function fetchCountdownDetail(
   eventId: string,
-  options?: { inviteToken?: string; firebaseUid?: string | null }
+  options?: { inviteToken?: string; firebaseUid?: string | null; passcodeToken?: string }
 ): Promise<{
   event: CountdownEvent;
   joined: boolean;
@@ -226,6 +262,7 @@ export async function fetchCountdownDetail(
   isOwner: boolean;
   countryBreakdown: { countryCode: string; count: number }[];
   recentParticipants: { displayName: string; countryCode?: string; joinedAt: string }[];
+  stageReactions?: Record<string, number>;
 }> {
   const qs = options?.inviteToken ? `?invite=${encodeURIComponent(options.inviteToken)}` : '';
   const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}${qs}`, {
@@ -233,10 +270,32 @@ export async function fetchCountdownDetail(
       firebaseUid: options?.firebaseUid,
       eventIdForOwner: eventId,
       includeAdmin: true,
+      passcodeToken: options?.passcodeToken,
     }),
     cache: 'no-store',
   });
   return parseJsonOrThrow(res);
+}
+
+export async function unlockCountdownPasscode(
+  eventIdOrSlug: string,
+  passcode: string,
+  firebaseUid?: string | null
+): Promise<{ unlocked: true; passcodeToken: string; eventId: string; expiresInSec: number }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventIdOrSlug)}/unlock`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({ passcode }),
+  });
+  const data = await parseJsonOrThrow<{
+    unlocked: true;
+    passcodeToken: string;
+    eventId: string;
+    expiresInSec: number;
+  }>(res);
+  setEventPasscodeToken(eventIdOrSlug, data.passcodeToken);
+  setEventPasscodeToken(data.eventId, data.passcodeToken);
+  return data;
 }
 
 export async function createCountdown(
@@ -335,13 +394,25 @@ export async function sendLiveHeartbeat(eventId: string, firebaseUid?: string | 
 
 export async function fetchWishes(
   eventId: string,
-  options?: { page?: number; pageSize?: number; firebaseUid?: string | null }
+  options?: {
+    page?: number;
+    pageSize?: number;
+    firebaseUid?: string | null;
+    groupId?: string;
+    inviteToken?: string;
+  }
 ): Promise<{ wishes: CountdownWish[]; total: number; page: number; pageSize: number }> {
   const params = new URLSearchParams();
   if (options?.page) params.set('page', String(options.page));
   if (options?.pageSize) params.set('pageSize', String(options.pageSize));
+  if (options?.groupId) params.set('groupId', options.groupId);
+  if (options?.inviteToken) params.set('invite', options.inviteToken);
   const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes?${params.toString()}`, {
-    headers: buildHeaders({ firebaseUid: options?.firebaseUid, includeAdmin: true }),
+    headers: buildHeaders({
+      firebaseUid: options?.firebaseUid,
+      eventIdForOwner: eventId,
+      includeAdmin: true,
+    }),
     cache: 'no-store',
   });
   return parseJsonOrThrow(res);
@@ -349,13 +420,88 @@ export async function fetchWishes(
 
 export async function postWish(
   eventId: string,
-  body: { authorName: string; message: string; countryCode?: string; inviteToken?: string },
+  body: {
+    authorName: string;
+    message: string;
+    countryCode?: string;
+    inviteToken?: string;
+    groupId?: string;
+  },
   firebaseUid?: string | null
 ): Promise<{ wish: CountdownWish }> {
   const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes`, {
     method: 'POST',
     headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
     body: JSON.stringify(body),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteWish(
+  eventId: string,
+  wishId: string,
+  options?: { firebaseUid?: string | null; asAdmin?: boolean }
+): Promise<{ deleted: true; wishId: string }> {
+  const res = await fetch(
+    `/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}`,
+    {
+      method: 'DELETE',
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: options?.asAdmin,
+      }),
+    }
+  );
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchPrivateGroups(
+  eventId: string,
+  firebaseUid?: string | null
+): Promise<{ groups: CountdownGroup[] }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/groups`, {
+    headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId, includeAdmin: true }),
+    cache: 'no-store',
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function createPrivateGroup(
+  eventId: string,
+  body: { name: string; description?: string; ownerDisplayName?: string; inviteToken?: string },
+  firebaseUid?: string | null
+): Promise<{ group: CountdownGroup }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/groups`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
+    body: JSON.stringify(body),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function joinPrivateGroup(
+  eventId: string,
+  joinCode: string,
+  firebaseUid?: string | null
+): Promise<{ group: CountdownGroup }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/groups/join`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
+    body: JSON.stringify({ joinCode }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function sendStageReaction(
+  eventId: string,
+  emoji: string,
+  options?: { inviteToken?: string; firebaseUid?: string | null }
+): Promise<{ reactionCounts: Record<string, number>; totalReactions: number }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/reactions`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid: options?.firebaseUid, eventIdForOwner: eventId }),
+    body: JSON.stringify({ emoji, inviteToken: options?.inviteToken }),
   });
   return parseJsonOrThrow(res);
 }
@@ -394,6 +540,21 @@ export async function reportWish(
   return parseJsonOrThrow(res);
 }
 
+export async function listCountdownInvitations(
+  eventId: string,
+  options?: { firebaseUid?: string | null; asAdmin?: boolean }
+): Promise<{ invitations: CountdownInvitation[] }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/invitations`, {
+    headers: buildHeaders({
+      firebaseUid: options?.firebaseUid,
+      eventIdForOwner: eventId,
+      includeAdmin: options?.asAdmin,
+    }),
+    cache: 'no-store',
+  });
+  return parseJsonOrThrow(res);
+}
+
 export async function createCountdownInvitation(
   eventId: string,
   body: { label?: string; expiresInHours?: number; maxUses?: number },
@@ -408,6 +569,25 @@ export async function createCountdownInvitation(
     }),
     body: JSON.stringify(body),
   });
+  return parseJsonOrThrow(res);
+}
+
+export async function revokeCountdownInvitation(
+  eventId: string,
+  token: string,
+  options?: { firebaseUid?: string | null; asAdmin?: boolean }
+): Promise<{ invitation: CountdownInvitation }> {
+  const res = await fetch(
+    `/api/countdowns/${encodeURIComponent(eventId)}/invitations/${encodeURIComponent(token)}`,
+    {
+      method: 'DELETE',
+      headers: buildHeaders({
+        firebaseUid: options?.firebaseUid,
+        eventIdForOwner: eventId,
+        includeAdmin: options?.asAdmin,
+      }),
+    }
+  );
   return parseJsonOrThrow(res);
 }
 
@@ -508,5 +688,45 @@ export async function moderateAdminWish(
       body: JSON.stringify({ decision }),
     }
   );
+  return parseJsonOrThrow(res);
+}
+
+export async function saveAdminEventStory(
+  eventId: string,
+  story: Partial<CountdownStoryProfile> & { versionNote?: string }
+): Promise<{ event: CountdownEvent }> {
+  const res = await fetch(`/api/countdowns/admin/events/${encodeURIComponent(eventId)}/story`, {
+    method: 'PUT',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify(story),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function restoreAdminEventStoryVersion(
+  eventId: string,
+  versionId: string
+): Promise<{ event: CountdownEvent }> {
+  const res = await fetch(
+    `/api/countdowns/admin/events/${encodeURIComponent(eventId)}/story/restore`,
+    {
+      method: 'POST',
+      headers: buildHeaders({ includeAdmin: true }),
+      body: JSON.stringify({ versionId }),
+    }
+  );
+  return parseJsonOrThrow(res);
+}
+
+export async function triggerAdminCatalogSeed(): Promise<{
+  addedCount: number;
+  updatedStoryCount: number;
+  totalGeneralEvents: number;
+}> {
+  const res = await fetch('/api/countdowns/admin/seed-catalog', {
+    method: 'POST',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify({}),
+  });
   return parseJsonOrThrow(res);
 }

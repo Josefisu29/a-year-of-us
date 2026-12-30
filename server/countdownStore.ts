@@ -5,10 +5,14 @@ import type {
   CountdownAuditLogEntry,
   CountdownCategory,
   CountdownEvent,
+  CountdownGroup,
   CountdownInvitation,
   CountdownListQuery,
   CountdownMemberRecord,
   CountdownPrivacy,
+  CountdownStoryProfile,
+  CountdownStoryTranslation,
+  CountdownStoryVersion,
   CountdownWish,
   CountdownWishReport,
 } from '../src/types/countdown.ts';
@@ -52,6 +56,7 @@ const VALID_THEMES = new Set([
   'personal-evergreen',
   'personal-midnight',
   'personal-rose',
+  'dawn-lilac',
 ]);
 const VALID_TIMING_MODES = new Set([
   'fixed-global',
@@ -84,6 +89,10 @@ interface PersistedCountdownDb {
   reports: CountdownWishReport[];
   invitations: Record<string, CountdownInvitation>; // token -> invitation
   ownerSecrets: Record<string, string>; // eventId -> sha256(ownerSecret)
+  passcodeSecrets?: Record<string, { salt: string; hash: string }>; // eventId -> scrypt hash (never serialized to client)
+  groups?: Record<string, CountdownGroup[]>; // eventId -> private groups
+  groupMembers?: Record<string, string[]>; // groupId -> participantId[]
+  stageReactions?: Record<string, Record<string, number>>; // eventId -> emoji -> count
   auditLogs: CountdownAuditLogEntry[];
   animationConfig?: PublishedAnimationConfig;
 }
@@ -229,6 +238,48 @@ function buildInitialGeneralEvents(nowIso: string): CountdownEvent[] {
         },
       ],
       encouragementCategory: 'new-beginnings',
+      wishPrompt: 'Share a hope, promise, or thank-you for 2027…',
+      story: {
+        purpose: 'Global New Year Gathering',
+        intro: 'Every timezone, one shared horizon as midnight travels around the world.',
+        welcomeMessage:
+          'Before midnight reaches your skyline, pause with friends and family to reflect on what carried you through the year.',
+        journeyMessages: [
+          'Across the world, lanterns, bells, and warm tables are getting ready for the final evening.',
+          'Write down one intention you want to remember when the new year settles in.',
+        ],
+        encouragementMessages: [
+          'The final hours are here—gather close, call someone you love, and step onto the stage together.',
+        ],
+        finalAnticipationMessage:
+          'Moments away from midnight. Breathe in the stillness before the first chime of 2027.',
+        completionStory:
+          'Happy New Year 2027! Across every continent and timezone, a fresh chapter has begun. May the year ahead bring deep peace, courageous beginnings, steady health, and unforgettable memories with the people who mean the most to you.',
+        postEventMessage:
+          'The first hours of 2027 are unfolding. Read the wishes left by others around the world and save your favourite reflections into your Memory Library.',
+        approvalStatus: 'approved',
+        translations: {
+          es: {
+            locale: 'es',
+            label: 'Español',
+            welcomeMessage: 'Antes de la medianoche, comparte tu deseo para el nuevo año junto a quienes más quieres.',
+            finalAnticipationMessage: 'Faltan pocos minutos para la medianoche. Prepárate para recibir el 2027 juntos.',
+            completionStory: '¡Feliz Año Nuevo 2027! Que este nuevo capítulo traiga paz, alegría y recuerdos inolvidables.',
+            postEventMessage: 'Guarda tus recuerdos y deseos favoritos de esta celebración.',
+          },
+          fr: {
+            locale: 'fr',
+            label: 'Français',
+            welcomeMessage: 'Avant minuit, partagez un vœu pour la nouvelle année avec vos proches.',
+            finalAnticipationMessage: 'Plus que quelques minutes avant minuit. Accueillons 2027 ensemble.',
+            completionStory: 'Bonne Année 2027 ! Que ce nouveau chapitre vous apporte paix, lumière et moments précieux.',
+            postEventMessage: 'Conservez vos plus beaux souvenirs et messages de cette soirée.',
+          },
+        },
+        versions: [],
+        updatedAt: nowIso,
+        updatedBy: 'A Year of Us Editorial',
+      },
       metrics: emptyMetrics(),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -664,6 +715,10 @@ export class CountdownStore {
     reports: [],
     invitations: {},
     ownerSecrets: {},
+    passcodeSecrets: {},
+    groups: {},
+    groupMembers: {},
+    stageReactions: {},
     auditLogs: [],
   };
   // Ephemeral in-memory live viewer presence map: eventId -> Map<viewerId, lastSeenMs>
@@ -673,6 +728,13 @@ export class CountdownStore {
     string,
     { actorId: string; actorLabel: string; expiresAtMs: number }
   >();
+  // In-memory signed passcode unlock sessions: token -> { eventId, participantId, expiresAtMs }
+  private readonly passcodeSessions = new Map<
+    string,
+    { eventId: string; participantId: string; expiresAtMs: number }
+  >();
+  // Sliding-window timestamps for server-enforced stage live reaction throttling
+  private readonly stageReactionWindows = new Map<string, number[]>();
   private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(options?: { dataDir?: string; envAdminSecret?: string }) {
@@ -702,6 +764,10 @@ export class CountdownStore {
           reports: parsed.reports || [],
           invitations: parsed.invitations || {},
           ownerSecrets: parsed.ownerSecrets || {},
+          passcodeSecrets: parsed.passcodeSecrets || {},
+          groups: parsed.groups || {},
+          groupMembers: parsed.groupMembers || {},
+          stageReactions: parsed.stageReactions || {},
           auditLogs: parsed.auditLogs || [],
           animationConfig: parsed.animationConfig,
         };
@@ -715,6 +781,19 @@ export class CountdownStore {
     if (this.db.events.length === 0) {
       this.db.events = buildInitialGeneralEvents(new Date().toISOString());
       await this.persist();
+    } else {
+      const defaults = buildInitialGeneralEvents(new Date().toISOString());
+      const byId = new Map(defaults.map(e => [e.id, e]));
+      let dirty = false;
+      for (let i = 0; i < this.db.events.length; i += 1) {
+        const cur = this.db.events[i];
+        const def = byId.get(cur.id);
+        if (def?.story && !cur.story) {
+          this.db.events[i] = { ...cur, story: def.story };
+          dirty = true;
+        }
+      }
+      if (dirty) await this.persist();
     }
     this.initialized = true;
   }
@@ -742,20 +821,27 @@ export class CountdownStore {
   private hydrateEventMetrics(event: CountdownEvent, nowMs = Date.now()): CountdownEvent {
     const memberMap = this.db.members[event.id] || {};
     const members = Object.values(memberMap);
-    const wishes = (this.db.wishes[event.id] || []).filter(w => w.moderationStatus === 'approved');
-    const reactionCount = wishes.reduce(
+    const wishes = (this.db.wishes[event.id] || []).filter(
+      w => w.moderationStatus === 'approved' && w.groupScope !== 'group'
+    );
+    const wishReactionCount = wishes.reduce(
       (sum, w) => sum + Object.values(w.reactionCounts || {}).reduce((a, b) => a + b, 0),
+      0
+    );
+    const stageReactionCount = Object.values(this.db.stageReactions?.[event.id] || {}).reduce(
+      (a, b) => a + b,
       0
     );
     return {
       ...event,
+      passcodeProtected: Boolean(this.db.passcodeSecrets?.[event.id]?.hash),
       metrics: {
         ...event.metrics,
         verifiedParticipants: members.length,
         activeMembers: members.length,
         liveViewers: this.countLiveViewers(event.id, nowMs),
         wishCount: wishes.length,
-        reactionCount,
+        reactionCount: wishReactionCount + stageReactionCount,
       },
     };
   }
@@ -1041,12 +1127,24 @@ export class CountdownStore {
     return true;
   }
 
+  private hasValidPasscodeToken(eventId: string, passcodeToken?: string): boolean {
+    if (!passcodeToken || !passcodeToken.trim()) return false;
+    const session = this.passcodeSessions.get(passcodeToken.trim());
+    if (!session || session.eventId !== eventId) return false;
+    if (Date.now() > session.expiresAtMs) {
+      this.passcodeSessions.delete(passcodeToken.trim());
+      return false;
+    }
+    return true;
+  }
+
   canAccessEvent(
     event: CountdownEvent,
     context: {
       participantId?: string;
       ownerSecret?: string;
       inviteToken?: string;
+      passcodeToken?: string;
       isAdmin?: boolean;
     }
   ): boolean {
@@ -1054,9 +1152,61 @@ export class CountdownStore {
     if (this.isEventOwner(event, context.participantId, context.ownerSecret)) return true;
     if (event.lifecycleStatus !== 'published') return false;
     if (event.privacy === 'public' || event.privacy === 'unlisted') return true;
-    // Private event requires membership or valid invite token
+    // Private event requires membership, valid invite token, or verified passcode session token
     if (context.participantId && this.db.members[event.id]?.[context.participantId]) return true;
+    if (this.hasValidPasscodeToken(event.id, context.passcodeToken)) return true;
     return this.hasValidInvite(event.id, context.inviteToken);
+  }
+
+  async unlockEventWithPasscode(
+    eventIdOrSlug: string,
+    passcode: string,
+    participantId?: string
+  ): Promise<{ unlocked: true; passcodeToken: string; eventId: string; expiresInSec: number }> {
+    await this.init();
+    if (!isValidSafeCountdownId(eventIdOrSlug)) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const found = this.db.events.find(e => e.id === eventIdOrSlug || e.slug === eventIdOrSlug);
+    if (!found) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const secret = this.db.passcodeSecrets?.[found.id];
+    if (!secret?.hash || !secret?.salt) {
+      const err = new Error('This private countdown uses invitation links instead of a passcode.');
+      (err as { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+    const candidate = typeof passcode === 'string' ? passcode.trim() : '';
+    if (candidate.length < 4 || candidate.length > 64) {
+      const err = new Error('Invalid passcode.');
+      (err as { statusCode?: number }).statusCode = 401;
+      throw err;
+    }
+    const derived = crypto.scryptSync(candidate, secret.salt, 64);
+    const expected = Buffer.from(secret.hash, 'hex');
+    if (derived.length !== expected.length || !crypto.timingSafeEqual(derived, expected)) {
+      const err = new Error('Incorrect passcode. Please check with the host and try again.');
+      (err as { statusCode?: number }).statusCode = 401;
+      throw err;
+    }
+    const raw = crypto.randomBytes(24).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', this.sessionSecret)
+      .update(`passcode:${found.id}:${raw}`)
+      .digest('base64url');
+    const passcodeToken = `${raw}.${sig}`;
+    const expiresInSec = 6 * 3600;
+    this.passcodeSessions.set(passcodeToken, {
+      eventId: found.id,
+      participantId: participantId || 'guest',
+      expiresAtMs: Date.now() + expiresInSec * 1000,
+    });
+    return { unlocked: true, passcodeToken, eventId: found.id, expiresInSec };
   }
 
   async getEventDetail(
@@ -1065,6 +1215,7 @@ export class CountdownStore {
       participantId?: string;
       ownerSecret?: string;
       inviteToken?: string;
+      passcodeToken?: string;
       isAdmin?: boolean;
     } = {}
   ): Promise<{
@@ -1074,14 +1225,22 @@ export class CountdownStore {
     isOwner: boolean;
     countryBreakdown: { countryCode: string; count: number }[];
     recentParticipants: { displayName: string; countryCode?: string; joinedAt: string }[];
+    stageReactions: Record<string, number>;
   } | null> {
     await this.init();
     if (!isValidSafeCountdownId(eventId)) return null;
     const found = this.db.events.find(e => e.id === eventId || e.slug === eventId);
     if (!found) return null;
     if (!this.canAccessEvent(found, context)) {
-      const err = new Error('This countdown is private. Ask the host for an invitation link.');
-      (err as { statusCode?: number }).statusCode = 403;
+      const hasPasscode = Boolean(this.db.passcodeSecrets?.[found.id]?.hash);
+      const err = new Error(
+        hasPasscode
+          ? 'This private countdown is passcode-protected. Enter the host passcode or use an invitation link.'
+          : 'This countdown is private. Ask the host for an invitation link.'
+      ) as Error & { statusCode?: number; passcodeProtected?: boolean; eventId?: string };
+      err.statusCode = 403;
+      err.passcodeProtected = hasPasscode;
+      err.eventId = found.id;
       throw err;
     }
 
@@ -1118,6 +1277,7 @@ export class CountdownStore {
       isOwner,
       countryBreakdown,
       recentParticipants: recentParticipants.slice(0, 16),
+      stageReactions: { ...(this.db.stageReactions?.[found.id] || {}) },
     };
   }
 
@@ -1253,6 +1413,19 @@ export class CountdownStore {
       ownerDisplayName:
         sanitizePlainText(payload.ownerDisplayName || context.ownerDisplayName, 80) || 'A Year of Us Host',
       personalMessage: personalMessage || undefined,
+      wishPrompt: sanitizePlainText(payload.wishPrompt, 140) || undefined,
+      preferredPresetId:
+        typeof payload.preferredPresetId === 'string' && payload.preferredPresetId.trim()
+          ? sanitizePlainText(payload.preferredPresetId, 64)
+          : undefined,
+      preferredAnimationId:
+        typeof payload.preferredAnimationId === 'string' && VALID_ANIMATION_IDS.has(payload.preferredAnimationId)
+          ? payload.preferredAnimationId
+          : undefined,
+      story:
+        payload.story && typeof payload.story === 'object'
+          ? this.sanitizeStoryInput(payload.story as Record<string, unknown>, nowIso, context.actorLabel || 'Creator')
+          : undefined,
       visual: {
         themeId,
         artworkPreset:
@@ -1315,10 +1488,10 @@ export class CountdownStore {
         showNextCelebrations: afterglowInput.showNextCelebrations !== false,
       },
       milestones: Array.isArray(payload.milestones)
-        ? (payload.milestones.filter((m): m is CountdownEvent['milestones'][number] => typeof m === 'string').slice(0, 10))
+        ? (payload.milestones.filter((m): m is CountdownEvent['milestones'][number] => typeof m === 'string').slice(0, 13))
         : [...DEFAULT_MILESTONES],
       milestoneMessages: Array.isArray(payload.milestoneMessages)
-        ? payload.milestoneMessages.slice(0, 10).map((m: Record<string, unknown>) => ({
+        ? payload.milestoneMessages.slice(0, 13).map((m: Record<string, unknown>) => ({
             milestone: String(m.milestone || '1d') as CountdownEvent['milestones'][number],
             headline: sanitizePlainText(m.headline, 120),
             body: sanitizePlainText(m.body, 320),
@@ -1332,6 +1505,19 @@ export class CountdownStore {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+
+    // Optional private event passcode: hashed immediately with scrypt + random salt; never returned or stored in plaintext
+    if (typeof payload.passcode === 'string' && payload.passcode.trim().length > 0) {
+      const cleanPasscode = payload.passcode.trim();
+      if (cleanPasscode.length < 4 || cleanPasscode.length > 64) {
+        throw new Error('Event passcode must be between 4 and 64 characters.');
+      }
+      if (!this.db.passcodeSecrets) this.db.passcodeSecrets = {};
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hash = crypto.scryptSync(cleanPasscode, salt, 64).toString('hex');
+      this.db.passcodeSecrets[id] = { salt, hash };
+      event.passcodeProtected = true;
+    }
 
     this.db.events.unshift(event);
     this.db.ownerSecrets[id] = sha256(ownerSecret);
@@ -1476,6 +1662,49 @@ export class CountdownStore {
           : {}),
       };
     }
+    if (patch.audio && typeof patch.audio === 'object') {
+      const a = patch.audio as Record<string, unknown>;
+      next.audio = {
+        ...next.audio,
+        ...(typeof a.ambientTrackId === 'string' ? { ambientTrackId: a.ambientTrackId.slice(0, 80) || undefined } : {}),
+        ...(typeof a.finalCountdownTrackId === 'string'
+          ? { finalCountdownTrackId: a.finalCountdownTrackId.slice(0, 80) || undefined }
+          : {}),
+        ...(typeof a.celebrationTrackId === 'string'
+          ? { celebrationTrackId: a.celebrationTrackId.slice(0, 80) || undefined }
+          : {}),
+        ...(typeof a.arrivalSfxId === 'string' ? { arrivalSfxId: a.arrivalSfxId.slice(0, 80) || undefined } : {}),
+        ...(typeof a.defaultVolume === 'number'
+          ? { defaultVolume: Math.max(0.1, Math.min(1, a.defaultVolume)) }
+          : {}),
+        ...(typeof a.silentByDefault === 'boolean' ? { silentByDefault: a.silentByDefault } : {}),
+      };
+    }
+    if (typeof patch.wishPrompt === 'string') {
+      next.wishPrompt = sanitizePlainText(patch.wishPrompt, 140) || undefined;
+    }
+    if (typeof patch.preferredPresetId === 'string') {
+      next.preferredPresetId = sanitizePlainText(patch.preferredPresetId, 64) || undefined;
+    }
+    if (typeof patch.preferredAnimationId === 'string') {
+      next.preferredAnimationId = VALID_ANIMATION_IDS.has(patch.preferredAnimationId)
+        ? patch.preferredAnimationId
+        : undefined;
+    }
+    if (patch.clearPasscode === true && this.db.passcodeSecrets?.[eventId]) {
+      delete this.db.passcodeSecrets[eventId];
+      next.passcodeProtected = false;
+    } else if (typeof patch.passcode === 'string' && patch.passcode.trim().length > 0) {
+      const cleanPasscode = patch.passcode.trim();
+      if (cleanPasscode.length < 4 || cleanPasscode.length > 64) {
+        throw new Error('Event passcode must be between 4 and 64 characters.');
+      }
+      if (!this.db.passcodeSecrets) this.db.passcodeSecrets = {};
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hash = crypto.scryptSync(cleanPasscode, salt, 64).toString('hex');
+      this.db.passcodeSecrets[eventId] = { salt, hash };
+      next.passcodeProtected = true;
+    }
     if (context.isAdmin && typeof patch.featured === 'boolean') {
       next.featured = patch.featured;
     }
@@ -1525,6 +1754,14 @@ export class CountdownStore {
     delete this.db.members[eventId];
     delete this.db.wishes[eventId];
     delete this.db.ownerSecrets[eventId];
+    if (this.db.passcodeSecrets) delete this.db.passcodeSecrets[eventId];
+    if (this.db.groups) {
+      for (const g of this.db.groups[eventId] || []) {
+        if (this.db.groupMembers) delete this.db.groupMembers[g.id];
+      }
+      delete this.db.groups[eventId];
+    }
+    if (this.db.stageReactions) delete this.db.stageReactions[eventId];
     if (context.isAdmin) {
       this.appendAudit({
         actorId: context.participantId || 'admin',
@@ -1551,6 +1788,7 @@ export class CountdownStore {
       countryCode?: string;
       notificationsEnabled?: boolean;
       inviteToken?: string;
+      passcodeToken?: string;
       ownerSecret?: string;
       isAdmin?: boolean;
     }
@@ -1559,12 +1797,13 @@ export class CountdownStore {
     if (!isValidSafeCountdownId(params.participantId)) {
       throw new Error('Invalid participant identifier.');
     }
-    const event = this.db.events.find(e => e.id === eventId);
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
     if (!event) {
       const err = new Error('Countdown not found.');
       (err as { statusCode?: number }).statusCode = 404;
       throw err;
     }
+    eventId = event.id;
     if (!event.participation.allowJoin) {
       const err = new Error('Joining is disabled for this countdown.');
       (err as { statusCode?: number }).statusCode = 403;
@@ -1657,11 +1896,54 @@ export class CountdownStore {
 
   async listWishes(
     eventId: string,
-    options: { page?: number; pageSize?: number; participantId?: string; includePending?: boolean } = {}
+    options: {
+      page?: number;
+      pageSize?: number;
+      participantId?: string;
+      includePending?: boolean;
+      groupId?: string;
+      ownerSecret?: string;
+      inviteToken?: string;
+      passcodeToken?: string;
+      isAdmin?: boolean;
+    } = {}
   ): Promise<{ wishes: CountdownWish[]; total: number; page: number; pageSize: number }> {
     await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      return { wishes: [], total: 0, page: 1, pageSize: 12 };
+    }
+    eventId = event.id;
+    if (!this.canAccessEvent(event, options)) {
+      const err = new Error('You do not have permission to view wishes on this private countdown.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+
+    const isOwner = this.isEventOwner(event, options.participantId, options.ownerSecret);
+    const requestedGroupId = typeof options.groupId === 'string' && options.groupId.trim() ? options.groupId.trim() : '';
+    if (requestedGroupId) {
+      const group = (this.db.groups?.[eventId] || []).find(g => g.id === requestedGroupId);
+      if (!group) {
+        const err = new Error('Private group not found.');
+        (err as { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+      const members = this.db.groupMembers?.[requestedGroupId] || [];
+      const isMember = Boolean(options.participantId && members.includes(options.participantId));
+      if (!isMember && !isOwner && !options.isAdmin) {
+        const err = new Error('Only members of this private group can read its wishes.');
+        (err as { statusCode?: number }).statusCode = 403;
+        throw err;
+      }
+    }
+
     const all = this.db.wishes[eventId] || [];
-    const visible = all.filter(w =>
+    const scoped = requestedGroupId
+      ? all.filter(w => w.groupScope === 'group' && w.groupId === requestedGroupId)
+      : all.filter(w => w.groupScope !== 'group');
+
+    const visible = scoped.filter(w =>
       options.includePending
         ? w.moderationStatus !== 'removed'
         : w.moderationStatus === 'approved' ||
@@ -1686,27 +1968,47 @@ export class CountdownStore {
       authorName?: string;
       countryCode?: string;
       message: string;
+      groupId?: string;
       inviteToken?: string;
+      passcodeToken?: string;
       ownerSecret?: string;
       isAdmin?: boolean;
     }
   ): Promise<CountdownWish> {
     await this.init();
-    const event = this.db.events.find(e => e.id === eventId);
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
     if (!event) {
       const err = new Error('Countdown not found.');
       (err as { statusCode?: number }).statusCode = 404;
       throw err;
     }
+    eventId = event.id;
     if (!event.participation.allowWishes) {
       const err = new Error('The wish wall is closed for this event.');
       (err as { statusCode?: number }).statusCode = 403;
       throw err;
     }
     if (!this.canAccessEvent(event, params)) {
-      const err = new Error('Invitation required to post a wish on this private countdown.');
+      const err = new Error('Invitation or passcode required to post a wish on this private countdown.');
       (err as { statusCode?: number }).statusCode = 403;
       throw err;
+    }
+
+    const requestedGroupId = typeof params.groupId === 'string' && params.groupId.trim() ? params.groupId.trim() : '';
+    if (requestedGroupId) {
+      const group = (this.db.groups?.[eventId] || []).find(g => g.id === requestedGroupId);
+      if (!group) {
+        const err = new Error('Private group not found.');
+        (err as { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+      const members = this.db.groupMembers?.[requestedGroupId] || [];
+      const isOwner = this.isEventOwner(event, params.participantId, params.ownerSecret);
+      if (!members.includes(params.participantId) && !isOwner && !params.isAdmin) {
+        const err = new Error('Join this private group first before posting a group wish.');
+        (err as { statusCode?: number }).statusCode = 403;
+        throw err;
+      }
     }
 
     const raw = typeof params.message === 'string' ? params.message.trim() : '';
@@ -1730,6 +2032,8 @@ export class CountdownStore {
       authorName,
       countryCode,
       message: cleanMessage,
+      groupScope: requestedGroupId ? 'group' : 'global',
+      groupId: requestedGroupId || undefined,
       moderationStatus: event.participation.wishModerationMode === 'pre-moderated' ? 'pending' : 'approved',
       reactionCounts: {},
       reportCount: 0,
@@ -1739,6 +2043,225 @@ export class CountdownStore {
     this.db.wishes[eventId].unshift(wish);
     await this.persist();
     return { ...wish, reactedByMe: [] };
+  }
+
+  async deleteWish(
+    eventId: string,
+    wishId: string,
+    context: {
+      participantId?: string;
+      ownerSecret?: string;
+      isAdmin?: boolean;
+      actorLabel?: string;
+    }
+  ): Promise<{ deleted: true; wishId: string }> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const list = this.db.wishes[event.id] || [];
+    const idx = list.findIndex(w => w.id === wishId);
+    if (idx === -1) {
+      const err = new Error('Wish not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const target = list[idx];
+    const isAuthor = Boolean(context.participantId && target.authorId === context.participantId);
+    const isOwner = this.isEventOwner(event, context.participantId, context.ownerSecret);
+    if (!isAuthor && !isOwner && !context.isAdmin) {
+      const err = new Error('You can only delete your own wishes.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+    list.splice(idx, 1);
+    delete this.db.wishReactions[wishId];
+    if (context.isAdmin) {
+      this.appendAudit({
+        actorId: context.participantId || 'admin',
+        actorLabel: context.actorLabel || 'Administrator',
+        action: 'wish.delete',
+        targetType: 'wish',
+        targetId: wishId,
+        summary: `Deleted wish ${wishId} from ${event.id}.`,
+      });
+    }
+    await this.persist();
+    return { deleted: true, wishId };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Private Groups (Backend-Enforced Private Group Wish Wall)
+  // ---------------------------------------------------------------------------
+
+  async createPrivateGroup(
+    eventId: string,
+    params: {
+      participantId: string;
+      ownerDisplayName?: string;
+      name: string;
+      description?: string;
+      inviteToken?: string;
+      passcodeToken?: string;
+      ownerSecret?: string;
+      isAdmin?: boolean;
+    }
+  ): Promise<CountdownGroup> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    if (!this.canAccessEvent(event, params)) {
+      const err = new Error('Access required before creating a private group on this countdown.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+    const cleanName = sanitizePlainText(params.name, 72);
+    if (cleanName.length < 2) {
+      throw new Error('Group name must be at least 2 characters.');
+    }
+    if (!this.db.groups) this.db.groups = {};
+    if (!this.db.groupMembers) this.db.groupMembers = {};
+    if (!this.db.groups[event.id]) this.db.groups[event.id] = [];
+
+    const id = `grp-${crypto.randomBytes(6).toString('hex')}`;
+    const joinCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const group: CountdownGroup = {
+      id,
+      eventId: event.id,
+      name: cleanName,
+      description: sanitizePlainText(params.description, 180) || undefined,
+      ownerId: params.participantId,
+      ownerDisplayName: sanitizePlainText(params.ownerDisplayName, 60) || 'Group Host',
+      joinCode,
+      memberCount: 1,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.groups[event.id].unshift(group);
+    this.db.groupMembers[id] = [params.participantId];
+    await this.persist();
+    return group;
+  }
+
+  async joinPrivateGroup(
+    eventId: string,
+    joinCode: string,
+    participantId: string
+  ): Promise<CountdownGroup> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const normalized = typeof joinCode === 'string' ? joinCode.trim().toUpperCase() : '';
+    if (normalized.length < 4 || normalized.length > 24) {
+      const err = new Error('Invalid private group code.');
+      (err as { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+    const groups = this.db.groups?.[event.id] || [];
+    const found = groups.find(g => {
+      const a = Buffer.from(g.joinCode.toUpperCase());
+      const b = Buffer.from(normalized);
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    });
+    if (!found) {
+      const err = new Error('No private group matches that join code.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    if (!this.db.groupMembers) this.db.groupMembers = {};
+    const members = this.db.groupMembers[found.id] || [];
+    if (!members.includes(participantId)) {
+      members.push(participantId);
+      this.db.groupMembers[found.id] = members;
+      found.memberCount = members.length;
+      await this.persist();
+    }
+    return { ...found, memberCount: members.length };
+  }
+
+  async listMyGroups(
+    eventId: string,
+    participantId?: string,
+    context: { ownerSecret?: string; isAdmin?: boolean } = {}
+  ): Promise<CountdownGroup[]> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) return [];
+    const groups = this.db.groups?.[event.id] || [];
+    const isOwner = this.isEventOwner(event, participantId, context.ownerSecret);
+    return groups
+      .filter(g => {
+        if (context.isAdmin || isOwner) return true;
+        if (!participantId) return false;
+        return (this.db.groupMembers?.[g.id] || []).includes(participantId);
+      })
+      .map(g => ({
+        ...g,
+        memberCount: (this.db.groupMembers?.[g.id] || []).length,
+      }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Server-Enforced Stage Live Reactions (Rate-Limited, Genuine Counts)
+  // ---------------------------------------------------------------------------
+
+  async recordStageReaction(
+    eventId: string,
+    participantId: string,
+    emoji: string,
+    context: { inviteToken?: string; passcodeToken?: string; ownerSecret?: string; isAdmin?: boolean } = {}
+  ): Promise<{ reactionCounts: Record<string, number>; totalReactions: number }> {
+    await this.init();
+    const allowed = new Set(['❤️', '🎉', '🙌', '✨', '🥂']);
+    if (!allowed.has(emoji)) {
+      throw new Error('Unsupported celebration reaction.');
+    }
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    if (!event.participation.allowReactions) {
+      const err = new Error('Reactions are disabled for this countdown.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+    if (!this.canAccessEvent(event, { participantId, ...context })) {
+      const err = new Error('Access required to send reactions on this private countdown.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+    // Sliding-window server-side throttle: max 12 stage reactions per participant per 60 seconds
+    const key = `${event.id}:${participantId}`;
+    const now = Date.now();
+    const recent = (this.stageReactionWindows.get(key) || []).filter(ts => now - ts < 60_000);
+    if (recent.length >= 12) {
+      const err = new Error('Reaction burst limit reached. Please pause a few seconds before sending more.');
+      (err as { statusCode?: number }).statusCode = 429;
+      throw err;
+    }
+    recent.push(now);
+    this.stageReactionWindows.set(key, recent);
+
+    if (!this.db.stageReactions) this.db.stageReactions = {};
+    if (!this.db.stageReactions[event.id]) this.db.stageReactions[event.id] = {};
+    this.db.stageReactions[event.id][emoji] = (this.db.stageReactions[event.id][emoji] || 0) + 1;
+    await this.persist();
+
+    const reactionCounts = { ...this.db.stageReactions[event.id] };
+    const totalReactions = Object.values(reactionCounts).reduce((a, b) => a + b, 0);
+    return { reactionCounts, totalReactions };
   }
 
   async toggleWishReaction(
@@ -1904,6 +2427,284 @@ export class CountdownStore {
     const event = this.db.events.find(e => e.id === inv.eventId);
     if (!event) return { valid: false, reason: 'The associated countdown no longer exists.' };
     return { valid: true, invitation: inv, event: this.hydrateEventMetrics(event) };
+  }
+
+  async listInvitations(
+    eventId: string,
+    context: { participantId?: string; ownerSecret?: string; isAdmin?: boolean }
+  ): Promise<CountdownInvitation[]> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const isOwner = this.isEventOwner(event, context.participantId, context.ownerSecret);
+    if (!isOwner && !context.isAdmin) {
+      const err = new Error('Only the host or an administrator can list invitations.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+    return Object.values(this.db.invitations)
+      .filter(inv => inv.eventId === event.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  async revokeInvitation(
+    eventId: string,
+    token: string,
+    context: { participantId?: string; ownerSecret?: string; isAdmin?: boolean; actorLabel?: string }
+  ): Promise<CountdownInvitation> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const isOwner = this.isEventOwner(event, context.participantId, context.ownerSecret);
+    if (!isOwner && !context.isAdmin) {
+      const err = new Error('Only the host or an administrator can revoke invitations.');
+      (err as { statusCode?: number }).statusCode = 403;
+      throw err;
+    }
+    const inv = this.db.invitations[token];
+    if (!inv || inv.eventId !== event.id) {
+      const err = new Error('Invitation not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    inv.revoked = true;
+    this.appendAudit({
+      actorId: context.participantId || 'admin',
+      actorLabel: context.actorLabel || 'Host',
+      action: 'invitation.revoke',
+      targetType: 'invitation',
+      targetId: token.slice(0, 12),
+      summary: `Revoked invitation "${inv.label}" for "${event.title}".`,
+    });
+    await this.persist();
+    return inv;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Message Studio — Event Story Versioning, Translations & Restore (Admin Only)
+  // ---------------------------------------------------------------------------
+
+  private sanitizeStoryInput(
+    raw: Record<string, unknown>,
+    nowIso: string,
+    actorLabel: string,
+    existingVersions: CountdownStoryVersion[] = []
+  ): CountdownStoryProfile {
+    const cleanStringList = (input: unknown, maxItems: number, maxLen: number): string[] =>
+      Array.isArray(input)
+        ? input
+            .filter((x): x is string => typeof x === 'string')
+            .map(s => sanitizePlainText(s, maxLen))
+            .filter(Boolean)
+            .slice(0, maxItems)
+        : [];
+
+    const translations: Record<string, CountdownStoryTranslation> = {};
+    if (raw.translations && typeof raw.translations === 'object') {
+      for (const [loc, val] of Object.entries(raw.translations as Record<string, unknown>).slice(0, 12)) {
+        const cleanLoc = sanitizePlainText(loc, 12).toLowerCase();
+        if (!cleanLoc || !val || typeof val !== 'object') continue;
+        const t = val as Record<string, unknown>;
+        translations[cleanLoc] = {
+          locale: cleanLoc,
+          label: sanitizePlainText(t.label, 32) || cleanLoc.toUpperCase(),
+          welcomeMessage: sanitizePlainText(t.welcomeMessage, 600) || undefined,
+          finalAnticipationMessage: sanitizePlainText(t.finalAnticipationMessage, 600) || undefined,
+          completionStory: sanitizePlainText(t.completionStory, 1600) || undefined,
+          postEventMessage: sanitizePlainText(t.postEventMessage, 800) || undefined,
+        };
+      }
+    }
+
+    return {
+      purpose: sanitizePlainText(raw.purpose, 140),
+      intro: sanitizePlainText(raw.intro, 240),
+      welcomeMessage: sanitizePlainText(raw.welcomeMessage, 700),
+      journeyMessages: cleanStringList(raw.journeyMessages, 10, 400),
+      encouragementMessages: cleanStringList(raw.encouragementMessages, 10, 400),
+      finalAnticipationMessage: sanitizePlainText(raw.finalAnticipationMessage, 700),
+      completionStory: sanitizePlainText(raw.completionStory, 2000),
+      postEventMessage: sanitizePlainText(raw.postEventMessage, 900),
+      approvalStatus: raw.approvalStatus === 'draft' ? 'draft' : 'approved',
+      scheduledReleaseIso:
+        typeof raw.scheduledReleaseIso === 'string' && Number.isFinite(Date.parse(raw.scheduledReleaseIso))
+          ? new Date(Date.parse(raw.scheduledReleaseIso)).toISOString()
+          : undefined,
+      translations: Object.keys(translations).length > 0 ? translations : undefined,
+      versions: existingVersions.slice(0, 25),
+      updatedAt: nowIso,
+      updatedBy: actorLabel,
+    };
+  }
+
+  async updateEventStory(
+    eventId: string,
+    storyPayload: Record<string, unknown>,
+    admin: { actorId: string; actorLabel: string }
+  ): Promise<CountdownEvent> {
+    await this.init();
+    const idx = this.db.events.findIndex(e => e.id === eventId || e.slug === eventId);
+    if (idx === -1) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const existing = this.db.events[idx];
+    const nowIso = new Date().toISOString();
+    const prevVersions = existing.story?.versions ? [...existing.story.versions] : [];
+
+    // Snapshot previous story into immutable version history before overwriting
+    if (existing.story) {
+      prevVersions.unshift({
+        versionId: `ver-${crypto.randomBytes(4).toString('hex')}`,
+        savedAt: existing.story.updatedAt || existing.updatedAt,
+        savedBy: existing.story.updatedBy || 'Editorial',
+        note: sanitizePlainText(storyPayload.versionNote, 120) || 'Saved snapshot before update',
+        purpose: existing.story.purpose,
+        intro: existing.story.intro,
+        welcomeMessage: existing.story.welcomeMessage,
+        journeyMessages: [...existing.story.journeyMessages],
+        encouragementMessages: [...existing.story.encouragementMessages],
+        finalAnticipationMessage: existing.story.finalAnticipationMessage,
+        completionStory: existing.story.completionStory,
+        postEventMessage: existing.story.postEventMessage,
+      });
+    }
+
+    const nextStory = this.sanitizeStoryInput(storyPayload, nowIso, admin.actorLabel, prevVersions);
+    const next: CountdownEvent = {
+      ...existing,
+      story: nextStory,
+      updatedAt: nowIso,
+    };
+    this.db.events[idx] = next;
+    this.appendAudit({
+      actorId: admin.actorId,
+      actorLabel: admin.actorLabel,
+      action: 'story.update',
+      targetType: 'story',
+      targetId: existing.id,
+      summary: `Updated countdown story for "${existing.title}" (${nextStory.approvalStatus}, ${nextStory.versions?.length || 0} saved versions).`,
+    });
+    await this.persist();
+    return this.hydrateEventMetrics(next);
+  }
+
+  async restoreEventStoryVersion(
+    eventId: string,
+    versionId: string,
+    admin: { actorId: string; actorLabel: string }
+  ): Promise<CountdownEvent> {
+    await this.init();
+    const idx = this.db.events.findIndex(e => e.id === eventId || e.slug === eventId);
+    if (idx === -1) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const existing = this.db.events[idx];
+    const versions = existing.story?.versions || [];
+    const target = versions.find(v => v.versionId === versionId);
+    if (!target || !existing.story) {
+      const err = new Error('Story version not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+
+    const nowIso = new Date().toISOString();
+    const backupCurrent: CountdownStoryVersion = {
+      versionId: `ver-${crypto.randomBytes(4).toString('hex')}`,
+      savedAt: nowIso,
+      savedBy: admin.actorLabel,
+      note: `Auto-backup before restoring ${versionId}`,
+      purpose: existing.story.purpose,
+      intro: existing.story.intro,
+      welcomeMessage: existing.story.welcomeMessage,
+      journeyMessages: [...existing.story.journeyMessages],
+      encouragementMessages: [...existing.story.encouragementMessages],
+      finalAnticipationMessage: existing.story.finalAnticipationMessage,
+      completionStory: existing.story.completionStory,
+      postEventMessage: existing.story.postEventMessage,
+    };
+
+    const next: CountdownEvent = {
+      ...existing,
+      story: {
+        ...existing.story,
+        purpose: target.purpose,
+        intro: target.intro,
+        welcomeMessage: target.welcomeMessage,
+        journeyMessages: [...target.journeyMessages],
+        encouragementMessages: [...target.encouragementMessages],
+        finalAnticipationMessage: target.finalAnticipationMessage,
+        completionStory: target.completionStory,
+        postEventMessage: target.postEventMessage,
+        versions: [backupCurrent, ...versions].slice(0, 25),
+        updatedAt: nowIso,
+        updatedBy: admin.actorLabel,
+      },
+      updatedAt: nowIso,
+    };
+    this.db.events[idx] = next;
+    this.appendAudit({
+      actorId: admin.actorId,
+      actorLabel: admin.actorLabel,
+      action: 'story.restore',
+      targetType: 'story',
+      targetId: existing.id,
+      summary: `Restored story version ${versionId} for "${existing.title}".`,
+    });
+    await this.persist();
+    return this.hydrateEventMetrics(next);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Explicit Admin-Only Official Catalog Seeding & Migration (Idempotent)
+  // ---------------------------------------------------------------------------
+
+  async seedOfficialCatalog(admin: {
+    actorId: string;
+    actorLabel: string;
+  }): Promise<{ addedCount: number; updatedStoryCount: number; totalGeneralEvents: number }> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    const defaults = buildInitialGeneralEvents(nowIso);
+    let addedCount = 0;
+    let updatedStoryCount = 0;
+
+    for (const def of defaults) {
+      const existing = this.db.events.find(e => e.id === def.id);
+      if (!existing) {
+        this.db.events.push(def);
+        addedCount += 1;
+      } else if (!existing.story && def.story) {
+        existing.story = def.story;
+        updatedStoryCount += 1;
+      }
+    }
+
+    this.appendAudit({
+      actorId: admin.actorId,
+      actorLabel: admin.actorLabel,
+      action: 'catalog.seed',
+      targetType: 'catalog',
+      targetId: 'official-general-catalog',
+      summary: `Synced official catalog (+${addedCount} restored, ${updatedStoryCount} story profiles backfilled).`,
+    });
+    await this.persist();
+    return {
+      addedCount,
+      updatedStoryCount,
+      totalGeneralEvents: this.db.events.filter(e => e.kind === 'general').length,
+    };
   }
 
   // ---------------------------------------------------------------------------

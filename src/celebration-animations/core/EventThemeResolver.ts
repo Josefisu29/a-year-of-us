@@ -36,6 +36,14 @@ export function resolveEventThemeAnimations(
     }
   }
 
+  // 1b. Respect event creator's chosen choreography preset when available
+  if (event.preferredPresetId) {
+    const creatorPreset = presets.find(p => p.id === event.preferredPresetId);
+    if (creatorPreset) {
+      return deriveRolesFromPreset(creatorPreset, event);
+    }
+  }
+
   // 2. Match by event title / subtitle / slug keywords first (e.g. Graduation, Birthday, Christmas)
   const haystack = `${event.title} ${event.subtitle} ${event.slug} ${event.category}`.toLowerCase();
   for (const preset of presets) {

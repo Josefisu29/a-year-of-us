@@ -153,6 +153,12 @@ const THEME_PREVIEW_META: Record<
     greeting: 'Forever Begins Today',
     category: 'personal',
   },
+  'dawn-lilac': {
+    title: 'Dawn Lilac Celebration',
+    subtitle: 'Soft violet twilight welcoming a fresh chapter together',
+    greeting: 'A Bright New Dawn',
+    category: 'personal',
+  },
 };
 
 function buildSyntheticPreviewEvent(themeId: CountdownThemeId): CountdownEvent {

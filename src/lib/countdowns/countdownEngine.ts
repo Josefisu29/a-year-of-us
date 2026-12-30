@@ -196,6 +196,18 @@ export const COUNTDOWN_THEMES: Record<CountdownThemeId, CountdownThemeDefinition
     scrim: 'linear-gradient(180deg, rgba(38,18,24,0.55) 0%, rgba(38,18,24,0.4) 45%, rgba(38,18,24,0.85) 100%)',
     defaultParticles: 'petals',
   },
+  'dawn-lilac': {
+    id: 'dawn-lilac',
+    label: 'Dawn Lilac',
+    description: 'Soft twilight lavender rising into warm sunrise gold and champagne mist.',
+    surfaceBg: 'linear-gradient(155deg, #1d1830 0%, #3a2d57 52%, #4a353a 100%)',
+    accent: '#ebd2ff',
+    accentSoft: 'rgba(235, 210, 255, 0.22)',
+    textPrimary: '#fcfaff',
+    textMuted: '#ded6ec',
+    scrim: 'linear-gradient(180deg, rgba(24,18,40,0.54) 0%, rgba(24,18,40,0.38) 45%, rgba(24,18,40,0.84) 100%)',
+    defaultParticles: 'gold-motes',
+  },
 };
 
 export interface PersonalCountdownTemplate {
@@ -280,9 +292,12 @@ export const PERSONAL_COUNTDOWN_TEMPLATES: PersonalCountdownTemplate[] = [
 ];
 
 export const DEFAULT_MILESTONES: MilestoneKey[] = [
+  '30d',
+  '14d',
   '7d',
   '3d',
   '1d',
+  '12h',
   '6h',
   '1h',
   '30m',
@@ -721,4 +736,136 @@ export function getStageLabel(stage: CountdownStage): string {
     case 'completed':
       return 'Celebrated';
   }
+}
+
+export interface GlobalWaveZone {
+  id: string;
+  city: string;
+  regionCode: string;
+}
+
+export const GLOBAL_WAVE_ZONES: GlobalWaveZone[] = [
+  { id: 'Pacific/Kiritimati', city: 'Kiritimati', regionCode: 'KI' },
+  { id: 'Pacific/Auckland', city: 'Auckland', regionCode: 'NZ' },
+  { id: 'Australia/Sydney', city: 'Sydney', regionCode: 'AU' },
+  { id: 'Asia/Tokyo', city: 'Tokyo', regionCode: 'JP' },
+  { id: 'Asia/Singapore', city: 'Singapore', regionCode: 'SG' },
+  { id: 'Asia/Kolkata', city: 'Mumbai', regionCode: 'IN' },
+  { id: 'Asia/Dubai', city: 'Dubai', regionCode: 'AE' },
+  { id: 'Africa/Lagos', city: 'Lagos', regionCode: 'NG' },
+  { id: 'Europe/London', city: 'London', regionCode: 'GB' },
+  { id: 'America/Sao_Paulo', city: 'São Paulo', regionCode: 'BR' },
+  { id: 'America/New_York', city: 'New York', regionCode: 'US' },
+  { id: 'America/Los_Angeles', city: 'Los Angeles', regionCode: 'US' },
+  { id: 'Pacific/Honolulu', city: 'Honolulu', regionCode: 'US' },
+];
+
+export interface GlobalWaveZoneStatus {
+  id: string;
+  city: string;
+  regionCode: string;
+  state: 'celebrating' | 'arriving-next' | 'upcoming';
+  remainingMs: number;
+  targetInstantMs: number;
+}
+
+export interface GlobalCelebrationWaveSummary {
+  totalZones: number;
+  celebratingCount: number;
+  progressPercent: number;
+  firstZoneCity: string;
+  nextZone: GlobalWaveZoneStatus | null;
+  zones: GlobalWaveZoneStatus[];
+}
+
+/**
+ * Computes real timezone-by-timezone Global Celebration Wave progress using IANA
+ * wall-clock resolution from Pacific/Kiritimati (UTC+14) to Pacific/Honolulu (UTC-10),
+ * so global local-time celebrations reflect the real sweeping wave across Earth.
+ */
+export function computeGlobalCelebrationWave(
+  event: CountdownEvent,
+  authoritativeNowMs: number
+): GlobalCelebrationWaveSummary {
+  const wc = event.wallClock;
+  const isLocalWave =
+    Boolean(wc) &&
+    (event.timingMode === 'local-time' ||
+      (event.timingMode === 'recurring' && event.allowTimezoneSwitch));
+
+  // Determine the anchor year for the current wave using the earliest zone (Kiritimati)
+  let anchorYear = getZonedParts(authoritativeNowMs, 'Pacific/Kiritimati').year;
+  if (wc) {
+    if (wc.year && event.recurrence !== 'annual' && event.timingMode !== 'recurring') {
+      anchorYear = wc.year;
+    } else {
+      // If Honolulu has already finished its celebration window for anchorYear, advance wave to next year
+      const honoluluTarget = resolveWallClockToUtcMs(
+        anchorYear,
+        wc.month,
+        wc.day,
+        wc.hour ?? 0,
+        wc.minute ?? 0,
+        wc.second ?? 0,
+        'Pacific/Honolulu'
+      );
+      const afterglowMs = Math.max(1, event.afterglow?.durationHours ?? 24) * 3600 * 1000;
+      if (Number.isFinite(honoluluTarget) && authoritativeNowMs >= honoluluTarget + afterglowMs) {
+        anchorYear += 1;
+      }
+    }
+  }
+
+  const zones: GlobalWaveZoneStatus[] = GLOBAL_WAVE_ZONES.map(zone => {
+    let targetMs: number;
+    if (isLocalWave && wc) {
+      targetMs = resolveWallClockToUtcMs(
+        anchorYear,
+        wc.month,
+        wc.day,
+        wc.hour ?? 0,
+        wc.minute ?? 0,
+        wc.second ?? 0,
+        zone.id
+      );
+    } else {
+      const snap = computeEventWindow(event, authoritativeNowMs, zone.id, zone.id);
+      targetMs = snap.targetInstantMs;
+    }
+
+    const remainingMs = Number.isFinite(targetMs) ? Math.max(0, targetMs - authoritativeNowMs) : 0;
+    return {
+      id: zone.id,
+      city: zone.city,
+      regionCode: zone.regionCode,
+      state: remainingMs === 0 ? 'celebrating' : 'upcoming',
+      remainingMs,
+      targetInstantMs: targetMs,
+    };
+  });
+
+  // Mark the nearest upcoming zone as 'arriving-next'
+  let nextZone: GlobalWaveZoneStatus | null = null;
+  for (const z of zones) {
+    if (z.state === 'upcoming') {
+      if (!nextZone || z.remainingMs < nextZone.remainingMs) {
+        nextZone = z;
+      }
+    }
+  }
+  if (nextZone) {
+    nextZone.state = 'arriving-next';
+  }
+
+  const celebratingCount = zones.filter(z => z.state === 'celebrating').length;
+  const progressPercent = Math.round((celebratingCount / zones.length) * 100);
+
+  return {
+    totalZones: zones.length,
+    celebratingCount,
+    progressPercent,
+    firstZoneCity: GLOBAL_WAVE_ZONES[0].city,
+    nextZone,
+    zones,
+  };
 }

@@ -39,40 +39,51 @@ export function mapCountdownStageToStoryStage(stage: CountdownStage): StoryMessa
 export function resolveStoryMessageForStage(
   event: CountdownEvent,
   snapshot: CountdownSnapshot,
-  effectiveStage: CountdownStage
+  effectiveStage: CountdownStage,
+  locale?: string
 ): StoryMessagePayload {
   const storyStage = mapCountdownStageToStoryStage(effectiveStage);
   const customMilestone = (k: string) =>
     event.milestoneMessages.find(m => m.milestone === k);
+  const story = event.story;
+  const translation = locale && story?.translations?.[locale] ? story.translations[locale] : undefined;
 
   switch (storyStage) {
     case 'welcome':
       return {
         stage: 'welcome',
-        kicker: 'MESSAGE OF THE MOMENT · ANTICIPATION',
-        headline: event.subtitle || `Looking ahead to ${event.title}`,
+        kicker: story?.purpose ? `PURPOSE · ${story.purpose.slice(0, 64).toUpperCase()}` : 'MESSAGE OF THE MOMENT · ANTICIPATION',
+        headline: story?.intro?.trim() || event.subtitle || `Looking ahead to ${event.title}`,
         body:
+          translation?.welcomeMessage?.trim() ||
+          story?.welcomeMessage?.trim() ||
           event.personalMessage ||
           `Every day brings us closer to ${snapshot.targetDateFormatted}. Gather your people and leave a wish for the moment.`,
       };
     case 'journey': {
-      const m = customMilestone('7d') || customMilestone('3d');
+      const m = customMilestone('14d') || customMilestone('7d') || customMilestone('3d');
+      const journeyPool = story?.journeyMessages?.filter(Boolean) || [];
+      const journeyPick = journeyPool.length > 0 ? journeyPool[snapshot.days % journeyPool.length] : '';
       return {
         stage: 'journey',
         kicker: 'MESSAGE OF THE MOMENT · ON THE WAY',
         headline: m?.headline || `${snapshot.days} ${snapshot.days === 1 ? 'day' : 'days'} until ${event.title}`,
         body:
+          journeyPick ||
           m?.body ||
           'The horizon is taking shape—invite loved ones to count down together across every timezone.',
       };
     }
     case 'milestone': {
-      const m = customMilestone('1d') || customMilestone('6h') || customMilestone('1h');
+      const m = customMilestone('1d') || customMilestone('12h') || customMilestone('6h') || customMilestone('1h');
+      const encPool = story?.encouragementMessages?.filter(Boolean) || [];
+      const encPick = encPool.length > 0 ? encPool[snapshot.hours % encPool.length] : '';
       return {
         stage: 'milestone',
         kicker: 'MESSAGE OF THE MOMENT · MILESTONE REACHED',
         headline: m?.headline || `Final hours before ${event.title}`,
         body:
+          encPick ||
           m?.body ||
           'Pause, take a breath, and soak in the quiet excitement before the celebration unfolds.',
       };
@@ -84,6 +95,8 @@ export function resolveStoryMessageForStage(
         kicker: 'MESSAGE OF THE MOMENT · FINAL ANTICIPATION',
         headline: m?.headline || 'Almost time — gather close',
         body:
+          translation?.finalAnticipationMessage?.trim() ||
+          story?.finalAnticipationMessage?.trim() ||
           m?.body ||
           'Minutes remain. Turn on stage ambience if you wish and welcome the final stretch together.',
       };
@@ -101,6 +114,8 @@ export function resolveStoryMessageForStage(
         kicker: 'GRAND REVEAL · THE MOMENT HAS ARRIVED',
         headline: event.afterglow.greetingHeadline || `Happy ${event.title}!`,
         body:
+          translation?.completionStory?.trim() ||
+          story?.completionStory?.trim() ||
           event.afterglow.celebrationMessage ||
           'Celebrating this shared milestone with everyone counting down together.',
       };
@@ -110,6 +125,8 @@ export function resolveStoryMessageForStage(
         kicker: 'AFTERGLOW · MEMORY PRESERVATION',
         headline: event.afterglow.greetingHeadline || `${event.title} — Celebrated`,
         body:
+          translation?.postEventMessage?.trim() ||
+          story?.postEventMessage?.trim() ||
           event.afterglow.thankYouMessage ||
           'Thank you for sharing this moment. Preserve your favorite wishes and memories to revisit later.',
       };
@@ -124,6 +141,7 @@ export interface DirectAnimationInput {
   manualPrimaryOverride?: AnimationId | 'auto';
   motionPreference: MotionPreference;
   performanceProfile: PerformanceProfile;
+  locale?: string;
 }
 
 /**
@@ -139,11 +157,12 @@ export function directEventAnimations(input: DirectAnimationInput): DirectedAnim
     manualPrimaryOverride,
     motionPreference,
     performanceProfile,
+    locale,
   } = input;
 
   const theme = COUNTDOWN_THEMES[event.visual.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
   const resolved = resolveEventThemeAnimations(event, publishedConfig);
-  const storyMessage = resolveStoryMessageForStage(event, snapshot, effectiveStage);
+  const storyMessage = resolveStoryMessageForStage(event, snapshot, effectiveStage, locale);
   const assignment = publishedConfig?.assignments?.[event.id];
   const disabledSet = new Set<AnimationId>([
     ...(publishedConfig?.disabledGlobalIds || []),
@@ -158,10 +177,19 @@ export function directEventAnimations(input: DirectAnimationInput): DirectedAnim
   );
   const stageMatchingStep = enabledPresetSteps.find(s => s.storyStage === storyMessage.stage);
 
+  const creatorPreferred = event.preferredAnimationId as AnimationId | undefined;
   if (manualPrimaryOverride && manualPrimaryOverride !== 'auto' && !disabledSet.has(manualPrimaryOverride)) {
     primary = manualPrimaryOverride;
   } else if (assignment?.primaryOverride && !disabledSet.has(assignment.primaryOverride)) {
     primary = assignment.primaryOverride;
+  } else if (
+    creatorPreferred &&
+    getAnimationById(creatorPreferred) &&
+    !disabledSet.has(creatorPreferred) &&
+    storyMessage.stage !== 'final-countdown' &&
+    storyMessage.stage !== 'completion'
+  ) {
+    primary = creatorPreferred;
   } else {
     switch (storyMessage.stage) {
       case 'welcome':

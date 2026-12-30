@@ -30,6 +30,9 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
   const getOwnerSecret = (req: Request): string =>
     String(req.headers['x-countdown-owner-secret'] || '').trim();
 
+  const getPasscodeToken = (req: Request): string =>
+    String(req.headers['x-countdown-passcode-token'] || '').trim();
+
   const getOwnerTokenMap = (req: Request): Record<string, string> => {
     const raw = req.headers['x-countdown-owner-map'];
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 8000) return {};
@@ -163,6 +166,58 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
   });
 
+  // Admin Message Studio — Story update & version restore
+  app.put('/api/countdowns/admin/events/:id/story', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    if (!admin) {
+      res.status(403).json({ error: 'Administrator authentication is required.' });
+      return;
+    }
+    try {
+      const payload = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const event = await store.updateEventStory(String(req.params.id || ''), payload, admin);
+      res.json({ event });
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not save event story.' });
+    }
+  });
+
+  app.post('/api/countdowns/admin/events/:id/story/restore', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    if (!admin) {
+      res.status(403).json({ error: 'Administrator authentication is required.' });
+      return;
+    }
+    try {
+      const versionId = String(req.body?.versionId || '').trim();
+      if (!versionId) {
+        res.status(400).json({ error: 'versionId is required.' });
+        return;
+      }
+      const event = await store.restoreEventStoryVersion(String(req.params.id || ''), versionId, admin);
+      res.json({ event });
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not restore story version.' });
+    }
+  });
+
+  // Admin-only explicit official catalog seed/migration
+  app.post('/api/countdowns/admin/seed-catalog', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    if (!admin) {
+      res.status(403).json({ error: 'Administrator authentication is required.' });
+      return;
+    }
+    try {
+      const result = await store.seedOfficialCatalog(admin);
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Catalog sync failed.' });
+    }
+  });
+
   // Personal dashboard: created + joined countdowns for current participant
   app.get('/api/countdowns/mine', async (req: Request, res: Response) => {
     const participantId = getParticipantId(req);
@@ -239,7 +294,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
   });
 
-  // Single event detail (privacy-enforced)
+  // Single event detail (privacy & passcode-enforced; accepts id or slug)
   app.get('/api/countdowns/:id', async (req: Request, res: Response) => {
     const admin = store.verifyAdminBearerToken(getBearer(req));
     try {
@@ -247,6 +302,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         participantId: getParticipantId(req),
         ownerSecret: getOwnerSecret(req),
         inviteToken: typeof req.query.invite === 'string' ? req.query.invite : undefined,
+        passcodeToken: getPasscodeToken(req),
         isAdmin: Boolean(admin),
       });
       if (!detail) {
@@ -256,8 +312,30 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
       res.setHeader('Cache-Control', 'no-store');
       res.json(detail);
     } catch (error) {
-      const status = (error as { statusCode?: number })?.statusCode || 400;
-      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not load countdown.' });
+      const typed = error as Error & { statusCode?: number; passcodeProtected?: boolean; eventId?: string };
+      const status = typed.statusCode || 400;
+      res.status(status).json({
+        error: typed instanceof Error ? typed.message : 'Could not load countdown.',
+        passcodeProtected: Boolean(typed.passcodeProtected),
+        eventId: typed.eventId,
+      });
+    }
+  });
+
+  // Unlock passcode-protected private countdown (rate-limited, scrypt verified)
+  app.post('/api/countdowns/:id/unlock', async (req: Request, res: Response) => {
+    if (!checkRate(adminLoginRateLimiter, req, res, 'Passcode unlock')) return;
+    try {
+      const result = await store.unlockEventWithPasscode(
+        String(req.params.id || ''),
+        String(req.body?.passcode || ''),
+        getParticipantId(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 401;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Invalid passcode.' });
     }
   });
 
@@ -318,6 +396,7 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         notificationsEnabled:
           typeof req.body?.notificationsEnabled === 'boolean' ? req.body.notificationsEnabled : undefined,
         inviteToken: typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : undefined,
+        passcodeToken: getPasscodeToken(req),
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
       });
@@ -353,17 +432,27 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     res.json({ liveViewers });
   });
 
-  // Wish wall: list, post, react, report
+  // Wish wall: list, post, delete, react, report (with backend-enforced private group isolation)
   app.get('/api/countdowns/:id/wishes', async (req: Request, res: Response) => {
     const admin = store.verifyAdminBearerToken(getBearer(req));
-    const result = await store.listWishes(String(req.params.id || ''), {
-      page: Number(req.query.page || 1),
-      pageSize: Number(req.query.pageSize || 12),
-      participantId: getParticipantId(req),
-      includePending: Boolean(admin),
-    });
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(result);
+    try {
+      const result = await store.listWishes(String(req.params.id || ''), {
+        page: Number(req.query.page || 1),
+        pageSize: Number(req.query.pageSize || 12),
+        participantId: getParticipantId(req),
+        includePending: Boolean(admin),
+        groupId: typeof req.query.groupId === 'string' ? req.query.groupId : undefined,
+        ownerSecret: getOwnerSecret(req),
+        inviteToken: typeof req.query.invite === 'string' ? req.query.invite : undefined,
+        passcodeToken: getPasscodeToken(req),
+        isAdmin: Boolean(admin),
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 403;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not load wishes.' });
+    }
   });
 
   app.post('/api/countdowns/:id/wishes', async (req: Request, res: Response) => {
@@ -380,7 +469,9 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         authorName: typeof req.body?.authorName === 'string' ? req.body.authorName : undefined,
         countryCode: typeof req.body?.countryCode === 'string' ? req.body.countryCode : undefined,
         message: String(req.body?.message || ''),
+        groupId: typeof req.body?.groupId === 'string' ? req.body.groupId : undefined,
         inviteToken: typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : undefined,
+        passcodeToken: getPasscodeToken(req),
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
       });
@@ -388,6 +479,110 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
       res.status(status).json({ error: error instanceof Error ? error.message : 'Could not post wish.' });
+    }
+  });
+
+  app.delete('/api/countdowns/:id/wishes/:wishId', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    try {
+      const result = await store.deleteWish(
+        String(req.params.id || ''),
+        String(req.params.wishId || ''),
+        {
+          participantId: getParticipantId(req),
+          ownerSecret: getOwnerSecret(req),
+          isAdmin: Boolean(admin),
+          actorLabel: admin?.actorLabel,
+        }
+      );
+      res.json(result);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 403;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not delete wish.' });
+    }
+  });
+
+  // Private Groups for backend-enforced Private Group Wishes
+  app.get('/api/countdowns/:id/groups', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    const groups = await store.listMyGroups(String(req.params.id || ''), getParticipantId(req), {
+      ownerSecret: getOwnerSecret(req),
+      isAdmin: Boolean(admin),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ groups });
+  });
+
+  app.post('/api/countdowns/:id/groups', async (req: Request, res: Response) => {
+    if (!checkRate(writeRateLimiter, req, res, 'Private group creation')) return;
+    const participantId = getParticipantId(req);
+    if (!participantId) {
+      res.status(400).json({ error: 'Participant session header is required.' });
+      return;
+    }
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    try {
+      const group = await store.createPrivateGroup(String(req.params.id || ''), {
+        participantId,
+        ownerDisplayName: typeof req.body?.ownerDisplayName === 'string' ? req.body.ownerDisplayName : undefined,
+        name: String(req.body?.name || ''),
+        description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+        inviteToken: typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : undefined,
+        passcodeToken: getPasscodeToken(req),
+        ownerSecret: getOwnerSecret(req),
+        isAdmin: Boolean(admin),
+      });
+      res.status(201).json({ group });
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not create private group.' });
+    }
+  });
+
+  app.post('/api/countdowns/:id/groups/join', async (req: Request, res: Response) => {
+    if (!checkRate(writeRateLimiter, req, res, 'Private group join')) return;
+    const participantId = getParticipantId(req);
+    if (!participantId) {
+      res.status(400).json({ error: 'Participant session header is required.' });
+      return;
+    }
+    try {
+      const group = await store.joinPrivateGroup(
+        String(req.params.id || ''),
+        String(req.body?.joinCode || ''),
+        participantId
+      );
+      res.json({ group });
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not join private group.' });
+    }
+  });
+
+  // Server-enforced Stage Live Reactions
+  app.post('/api/countdowns/:id/reactions', async (req: Request, res: Response) => {
+    const participantId = getParticipantId(req);
+    if (!participantId) {
+      res.status(400).json({ error: 'Participant session header is required.' });
+      return;
+    }
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    try {
+      const result = await store.recordStageReaction(
+        String(req.params.id || ''),
+        participantId,
+        String(req.body?.emoji || ''),
+        {
+          inviteToken: typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : undefined,
+          passcodeToken: getPasscodeToken(req),
+          ownerSecret: getOwnerSecret(req),
+          isAdmin: Boolean(admin),
+        }
+      );
+      res.json(result);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not record reaction.' });
     }
   });
 
@@ -432,7 +627,23 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
   });
 
-  // Create secure cryptographic invitation token
+  // Invitation list, create & revoke (owner / admin enforced)
+  app.get('/api/countdowns/:id/invitations', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    try {
+      const invitations = await store.listInvitations(String(req.params.id || ''), {
+        participantId: getParticipantId(req),
+        ownerSecret: getOwnerSecret(req),
+        isAdmin: Boolean(admin),
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ invitations });
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 403;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not load invitations.' });
+    }
+  });
+
   app.post('/api/countdowns/:id/invitations', async (req: Request, res: Response) => {
     if (!checkRate(writeRateLimiter, req, res, 'Invitation creation')) return;
     const admin = store.verifyAdminBearerToken(getBearer(req));
@@ -449,6 +660,26 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 403;
       res.status(status).json({ error: error instanceof Error ? error.message : 'Could not create invitation.' });
+    }
+  });
+
+  app.delete('/api/countdowns/:id/invitations/:token', async (req: Request, res: Response) => {
+    const admin = store.verifyAdminBearerToken(getBearer(req));
+    try {
+      const invitation = await store.revokeInvitation(
+        String(req.params.id || ''),
+        String(req.params.token || ''),
+        {
+          participantId: getParticipantId(req),
+          ownerSecret: getOwnerSecret(req),
+          isAdmin: Boolean(admin),
+          actorLabel: admin?.actorLabel,
+        }
+      );
+      res.json({ invitation });
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 403;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not revoke invitation.' });
     }
   });
 

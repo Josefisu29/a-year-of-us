@@ -39,6 +39,8 @@ import {
   getAuthoritativeNowMs,
   updateCountdown,
 } from '../../lib/countdowns/countdownClient';
+import { DEFAULT_CHOREOGRAPHY_PRESETS } from '../../celebration-animations/presets/choreographyPresets';
+import { ANIMATION_REGISTRY } from '../../celebration-animations/core/AnimationRegistry';
 
 interface CountdownCreationStudioProps {
   firebaseUid?: string | null;
@@ -51,9 +53,12 @@ interface CountdownCreationStudioProps {
 }
 
 const ALL_MILESTONES: MilestoneKey[] = [
+  '30d',
+  '14d',
   '7d',
   '3d',
   '1d',
+  '12h',
   '6h',
   '1h',
   '30m',
@@ -168,8 +173,15 @@ export default function CountdownCreationStudio({
     editingEvent?.visual.particleStyle || 'gold-motes'
   );
   const [ambientTrackId, setAmbientTrackId] = useState(editingEvent?.audio.ambientTrackId || 'amb-gentle-hearth');
+  const [preferredPresetId, setPreferredPresetId] = useState(editingEvent?.preferredPresetId || '');
+  const [preferredAnimationId, setPreferredAnimationId] = useState(editingEvent?.preferredAnimationId || '');
 
   const [personalMessage, setPersonalMessage] = useState(editingEvent?.personalMessage || '');
+  const [storyPurpose, setStoryPurpose] = useState(editingEvent?.story?.purpose || '');
+  const [completionStory, setCompletionStory] = useState(
+    editingEvent?.story?.completionStory || editingEvent?.afterglow.celebrationMessage || ''
+  );
+  const [wishPrompt, setWishPrompt] = useState(editingEvent?.wishPrompt || '');
   const [greetingHeadline, setGreetingHeadline] = useState(
     editingEvent?.afterglow.greetingHeadline || 'The moment has arrived!'
   );
@@ -184,12 +196,14 @@ export default function CountdownCreationStudio({
     editingEvent?.encouragementCategory || 'celebration'
   );
   const [milestones, setMilestones] = useState<MilestoneKey[]>(
-    editingEvent?.milestones || ['7d', '1d', '1h', '10m', 'arrival', 'post-event']
+    editingEvent?.milestones || ['14d', '7d', '1d', '12h', '1h', '10m', 'arrival', 'post-event']
   );
 
   const [privacy, setPrivacy] = useState<CountdownPrivacy>(
     editingEvent?.privacy || (adminGeneralMode ? 'public' : 'private')
   );
+  const [privatePasscode, setPrivatePasscode] = useState('');
+  const [clearExistingPasscode, setClearExistingPasscode] = useState(false);
   const [featured, setFeatured] = useState(editingEvent?.featured ?? false);
   const [allowJoin, setAllowJoin] = useState(editingEvent?.participation.allowJoin ?? true);
   const [allowWishes, setAllowWishes] = useState(editingEvent?.participation.allowWishes ?? true);
@@ -422,7 +436,13 @@ export default function CountdownCreationStudio({
     }
     setSaving(true);
     try {
-      const payload = {
+      if (privacy === 'private' && privatePasscode.trim() && privatePasscode.trim().length < 4) {
+        onToast('Private event passcode must be at least 4 characters.');
+        setStep(5);
+        setSaving(false);
+        return;
+      }
+      const payload: Record<string, unknown> = {
         kind,
         title: title.trim(),
         subtitle: subtitle.trim(),
@@ -443,6 +463,20 @@ export default function CountdownCreationStudio({
         featured: adminGeneralMode ? featured : false,
         ownerDisplayName: ownerDisplayName.trim() || defaultDisplayName || 'Community Member',
         personalMessage: personalMessage.trim() || undefined,
+        wishPrompt: wishPrompt.trim() || undefined,
+        preferredPresetId: preferredPresetId || undefined,
+        preferredAnimationId: preferredAnimationId || undefined,
+        story: {
+          purpose: storyPurpose.trim() || `${title.trim()} Celebration`,
+          intro: subtitle.trim() || `Counting down to ${title.trim()}`,
+          welcomeMessage: personalMessage.trim(),
+          journeyMessages: [],
+          encouragementMessages: [],
+          finalAnticipationMessage: `Almost time for ${title.trim()} — gather close!`,
+          completionStory: completionStory.trim() || celebrationMessage.trim(),
+          postEventMessage: thankYouMessage.trim(),
+          approvalStatus: 'approved',
+        },
         visual: previewEvent.visual,
         audio: previewEvent.audio,
         participation: previewEvent.participation,
@@ -450,6 +484,11 @@ export default function CountdownCreationStudio({
         milestones,
         encouragementCategory,
       };
+      if (privacy === 'private' && privatePasscode.trim()) {
+        payload.passcode = privatePasscode.trim();
+      } else if (clearExistingPasscode) {
+        payload.clearPasscode = true;
+      }
 
       if (editingEvent) {
         const res = await updateCountdown(editingEvent.id, payload, {
@@ -771,6 +810,31 @@ export default function CountdownCreationStudio({
                 </label>
               </div>
 
+              <div className="cd-form-two-col">
+                <label className="cd-field">
+                  <span>Choreography preset</span>
+                  <select value={preferredPresetId} onChange={e => setPreferredPresetId(e.target.value)}>
+                    <option value="">Director Auto (theme-matched)</option>
+                    {DEFAULT_CHOREOGRAPHY_PRESETS.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} — {p.subtitle}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="cd-field">
+                  <span>Primary celebration animation (30 available)</span>
+                  <select value={preferredAnimationId} onChange={e => setPreferredAnimationId(e.target.value)}>
+                    <option value="">Director Auto</option>
+                    {ANIMATION_REGISTRY.map(a => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} · {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
               <div className="cd-upload-row">
                 <label className="btn btn-soft btn-sm cd-upload-btn">
                   <Upload size={14} /> Upload custom cover photo (JPG/PNG/WebP ≤ 2MB)
@@ -819,6 +883,29 @@ export default function CountdownCreationStudio({
                 />
               </label>
 
+              <div className="cd-form-two-col">
+                <label className="cd-field">
+                  <span>Event purpose (short narrative label)</span>
+                  <input
+                    type="text"
+                    value={storyPurpose}
+                    onChange={e => setStoryPurpose(e.target.value)}
+                    placeholder="e.g., Family Reunion, Milestone Birthday, Wedding"
+                    maxLength={140}
+                  />
+                </label>
+                <label className="cd-field">
+                  <span>Wish Wall prompt</span>
+                  <input
+                    type="text"
+                    value={wishPrompt}
+                    onChange={e => setWishPrompt(e.target.value)}
+                    placeholder="Leave a blessing, toast, or memory…"
+                    maxLength={140}
+                  />
+                </label>
+              </div>
+
               <label className="cd-field">
                 <span>Grand Reveal headline (shown at zero)</span>
                 <input
@@ -830,12 +917,16 @@ export default function CountdownCreationStudio({
               </label>
 
               <label className="cd-field">
-                <span>Celebration & Afterglow message</span>
+                <span>Full completion story (revealed at arrival)</span>
                 <textarea
                   rows={3}
-                  value={celebrationMessage}
-                  onChange={e => setCelebrationMessage(e.target.value)}
-                  maxLength={600}
+                  value={completionStory}
+                  onChange={e => {
+                    setCompletionStory(e.target.value);
+                    setCelebrationMessage(e.target.value);
+                  }}
+                  placeholder="Write the full message or story revealed when the countdown reaches zero…"
+                  maxLength={1600}
                 />
               </label>
 
@@ -936,6 +1027,41 @@ export default function CountdownCreationStudio({
                   })}
                 </div>
               </div>
+
+              {privacy === 'private' && (
+                <div className="cd-subblock">
+                  <label className="cd-field">
+                    <span>
+                      Optional private passcode (hashed on server with scrypt; never stored in plaintext)
+                    </span>
+                    <input
+                      type="password"
+                      value={privatePasscode}
+                      onChange={e => {
+                        setPrivatePasscode(e.target.value);
+                        setClearExistingPasscode(false);
+                      }}
+                      placeholder={
+                        editingEvent?.passcodeProtected
+                          ? 'Enter a new passcode to replace existing (or leave blank to keep)'
+                          : 'Optional 4–64 char passcode for guests without an invite token'
+                      }
+                      maxLength={64}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  {editingEvent?.passcodeProtected && (
+                    <label className="cd-check-row" style={{ marginTop: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={clearExistingPasscode}
+                        onChange={e => setClearExistingPasscode(e.target.checked)}
+                      />
+                      <span>Remove existing passcode protection</span>
+                    </label>
+                  )}
+                </div>
+              )}
 
               <div className="cd-subblock">
                 <label className="cd-field-label">Gathering & Wish Wall Settings</label>

@@ -104,11 +104,48 @@
         "shareCount": 1,
         "impressions": 0,
         "visits": 0,
-        "stageVisits": 24,
+        "stageVisits": 32,
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "story": {
+        "purpose": "Global New Year Gathering",
+        "intro": "Every timezone, one shared horizon as midnight travels around the world.",
+        "welcomeMessage": "Before midnight reaches your skyline, pause with friends and family to reflect on what carried you through the year.",
+        "journeyMessages": [
+          "Across the world, lanterns, bells, and warm tables are getting ready for the final evening.",
+          "Write down one intention you want to remember when the new year settles in."
+        ],
+        "encouragementMessages": [
+          "The final hours are here—gather close, call someone you love, and step onto the stage together."
+        ],
+        "finalAnticipationMessage": "Moments away from midnight. Breathe in the stillness before the first chime of 2027.",
+        "completionStory": "Happy New Year 2027! Across every continent and timezone, a fresh chapter has begun. May the year ahead bring deep peace, courageous beginnings, steady health, and unforgettable memories with the people who mean the most to you.",
+        "postEventMessage": "The first hours of 2027 are unfolding. Read the wishes left by others around the world and save your favourite reflections into your Memory Library.",
+        "approvalStatus": "approved",
+        "translations": {
+          "es": {
+            "locale": "es",
+            "label": "Español",
+            "welcomeMessage": "Antes de la medianoche, comparte tu deseo para el nuevo año junto a quienes más quieres.",
+            "finalAnticipationMessage": "Faltan pocos minutos para la medianoche. Prepárate para recibir el 2027 juntos.",
+            "completionStory": "¡Feliz Año Nuevo 2027! Que este nuevo capítulo traiga paz, alegría y recuerdos inolvidables.",
+            "postEventMessage": "Guarda tus recuerdos y deseos favoritos de esta celebración."
+          },
+          "fr": {
+            "locale": "fr",
+            "label": "Français",
+            "welcomeMessage": "Avant minuit, partagez un vœu pour la nouvelle année avec vos proches.",
+            "finalAnticipationMessage": "Plus que quelques minutes avant minuit. Accueillons 2027 ensemble.",
+            "completionStory": "Bonne Année 2027 ! Que ce nouveau chapitre vous apporte paix, lumière et moments précieux.",
+            "postEventMessage": "Conservez vos plus beaux souvenirs et messages de cette soirée."
+          }
+        },
+        "versions": [],
+        "updatedAt": "2026-12-30T11:35:40.797Z",
+        "updatedBy": "A Year of Us Editorial"
+      }
     },
     {
       "id": "gen-valentines-day",
@@ -741,5 +778,13 @@
   "reports": [],
   "invitations": {},
   "ownerSecrets": {},
+  "passcodeSecrets": {},
+  "groups": {},
+  "groupMembers": {},
+  "stageReactions": {
+    "gen-new-year-2027": {
+      "❤️": 1
+    }
+  },
   "auditLogs": []
 }

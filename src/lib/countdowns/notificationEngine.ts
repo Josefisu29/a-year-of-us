@@ -9,9 +9,12 @@ import type {
 import { getBrowserTimeZone, getZonedParts } from './countdownEngine';
 
 export const MILESTONE_THRESHOLDS_SEC: Record<MilestoneKey, number> = {
+  '30d': 30 * 86400,
+  '14d': 14 * 86400,
   '7d': 7 * 86400,
   '3d': 3 * 86400,
   '1d': 86400,
+  '12h': 12 * 3600,
   '6h': 6 * 3600,
   '1h': 3600,
   '30m': 1800,
@@ -22,9 +25,12 @@ export const MILESTONE_THRESHOLDS_SEC: Record<MilestoneKey, number> = {
 };
 
 export const MILESTONE_LABELS: Record<MilestoneKey, string> = {
+  '30d': '30 days before',
+  '14d': '14 days before',
   '7d': '7 days before',
   '3d': '3 days before',
   '1d': '1 day before',
+  '12h': '12 hours before',
   '6h': '6 hours before',
   '1h': '1 hour before',
   '30m': '30 minutes before',
@@ -171,8 +177,8 @@ export function getAllowedMilestonesForFrequency(
   frequency: CountdownNotificationPrefs['frequency']
 ): MilestoneKey[] {
   if (frequency === 'arrival-only') return ['arrival', 'post-event'];
-  if (frequency === 'key-only') return ['7d', '1d', '1h', '10m', 'arrival', 'post-event'];
-  return ['7d', '3d', '1d', '6h', '1h', '30m', '10m', '1m', 'arrival', 'post-event'];
+  if (frequency === 'key-only') return ['14d', '7d', '1d', '1h', '10m', 'arrival', 'post-event'];
+  return ['30d', '14d', '7d', '3d', '1d', '12h', '6h', '1h', '30m', '10m', '1m', 'arrival', 'post-event'];
 }
 
 export function buildDeliveryKey(

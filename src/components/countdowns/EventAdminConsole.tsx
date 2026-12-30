@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
+  BookOpen,
   Check,
+  Database,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   Lock,
   LogOut,
   Pencil,
@@ -15,6 +18,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import CelebrationMotionStudio from './CelebrationMotionStudio';
+import CountdownMessageStudio from './CountdownMessageStudio';
+import CountdownMediaStudio from './CountdownMediaStudio';
 import type {
   CountdownAuditLogEntry,
   CountdownEvent,
@@ -29,6 +34,7 @@ import {
   loginAdminPasscode,
   moderateAdminWish,
   setAdminSessionToken,
+  triggerAdminCatalogSeed,
   updateCountdown,
 } from '../../lib/countdowns/countdownClient';
 
@@ -72,8 +78,11 @@ export default function EventAdminConsole({
   const [openReports, setOpenReports] = useState<CountdownWishReport[]>([]);
   const [regionalBreakdown, setRegionalBreakdown] = useState<{ countryCode: string; count: number }[]>([]);
   const [auditLogs, setAuditLogs] = useState<CountdownAuditLogEntry[]>([]);
-  const [activeTab, setActiveTab] = useState<'events' | 'motion-studio' | 'moderation' | 'audit'>('events');
+  const [activeTab, setActiveTab] = useState<
+    'events' | 'motion-studio' | 'message-studio' | 'media-studio' | 'moderation' | 'audit'
+  >('events');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [seedingCatalog, setSeedingCatalog] = useState(false);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -198,6 +207,21 @@ export default function EventAdminConsole({
     }
   };
 
+  const handleSyncCatalog = async () => {
+    setSeedingCatalog(true);
+    try {
+      const res = await triggerAdminCatalogSeed();
+      await loadOverview();
+      onToast(
+        `Official catalog synced: +${res.addedCount} restored, ${res.updatedStoryCount} stories updated (${res.totalGeneralEvents} official events).`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Catalog sync failed.');
+    } finally {
+      setSeedingCatalog(false);
+    }
+  };
+
   if (statusLoading) {
     return (
       <div className="cd-empty-panel" role="status">
@@ -278,9 +302,17 @@ export default function EventAdminConsole({
             Manage official general events, feature spotlights, moderate Wish Wall reports, and inspect real platform analytics.
           </p>
         </div>
-        <div className="row gap-sm">
+        <div className="row gap-sm" style={{ flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-primary" onClick={onCreateGeneralEvent}>
             <Plus size={15} /> Create General Event
+          </button>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => void handleSyncCatalog()}
+            disabled={seedingCatalog}
+          >
+            <Database size={15} /> {seedingCatalog ? 'Syncing…' : 'Sync Official Catalog'}
           </button>
           <button type="button" className="btn btn-soft" onClick={() => void loadOverview()}>
             <RefreshCw size={15} /> Refresh
@@ -317,7 +349,7 @@ export default function EventAdminConsole({
         </div>
       </div>
 
-      {/* Sub-navigation */}
+      {/* Sub-navigation across all 6 Admin Studios */}
       <div className="cd-category-strip" role="tablist">
         <button
           type="button"
@@ -326,7 +358,7 @@ export default function EventAdminConsole({
           className={`cd-cat-btn ${activeTab === 'events' ? 'active' : ''}`}
           onClick={() => setActiveTab('events')}
         >
-          Events Manager ({events.length})
+          Event Studio ({events.length})
         </button>
         <button
           type="button"
@@ -335,7 +367,25 @@ export default function EventAdminConsole({
           className={`cd-cat-btn ${activeTab === 'motion-studio' ? 'active' : ''}`}
           onClick={() => setActiveTab('motion-studio')}
         >
-          <Sparkles size={14} /> Celebration Motion Studio (30)
+          <Sparkles size={14} /> Motion Studio (30)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'message-studio'}
+          className={`cd-cat-btn ${activeTab === 'message-studio' ? 'active' : ''}`}
+          onClick={() => setActiveTab('message-studio')}
+        >
+          <BookOpen size={14} /> Message Studio
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'media-studio'}
+          className={`cd-cat-btn ${activeTab === 'media-studio' ? 'active' : ''}`}
+          onClick={() => setActiveTab('media-studio')}
+        >
+          <ImageIcon size={14} /> Media Studio
         </button>
         <button
           type="button"
@@ -344,7 +394,7 @@ export default function EventAdminConsole({
           className={`cd-cat-btn ${activeTab === 'moderation' ? 'active' : ''}`}
           onClick={() => setActiveTab('moderation')}
         >
-          Moderation & Reports ({pendingWishes.length + openReports.length})
+          Moderation ({pendingWishes.length + openReports.length})
         </button>
         <button
           type="button"
@@ -353,7 +403,7 @@ export default function EventAdminConsole({
           className={`cd-cat-btn ${activeTab === 'audit' ? 'active' : ''}`}
           onClick={() => setActiveTab('audit')}
         >
-          Audit Log ({auditLogs.length})
+          Analytics & Audit ({auditLogs.length})
         </button>
       </div>
 
@@ -363,6 +413,22 @@ export default function EventAdminConsole({
           events={events}
           onPublished={() => void loadOverview()}
           onOpenStage={onOpenStage}
+          onToast={onToast}
+        />
+      )}
+
+      {activeTab === 'message-studio' && (
+        <CountdownMessageStudio
+          events={events}
+          onUpdated={() => void loadOverview()}
+          onToast={onToast}
+        />
+      )}
+
+      {activeTab === 'media-studio' && (
+        <CountdownMediaStudio
+          events={events}
+          onUpdated={() => void loadOverview()}
           onToast={onToast}
         />
       )}
