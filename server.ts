@@ -18,6 +18,8 @@ import { registerAudioDiscoveryRoutes, type AudioRoutesDependencies } from './se
 import type { Server as HttpServer } from 'node:http';
 import { CountdownStore } from './server/countdownStore.ts';
 import { CountdownRealtimeHub } from './server/countdownRealtime.ts';
+import { CountdownSchedulerService } from './server/countdownScheduler.ts';
+import { WebPushService } from './server/webPushService.ts';
 import { registerCountdownRoutes } from './server/routes/countdowns.routes.ts';
 import type { AcquisitionConfirmationPayload, UniversalSearchCategory } from './src/types/universalAudio.ts';
 
@@ -48,6 +50,8 @@ export function createApiApp(
     audioDiscovery?: Omit<AudioRoutesDependencies, 'getClientIp'>;
     countdownStore?: CountdownStore;
     countdownRealtime?: CountdownRealtimeHub;
+    webPushService?: WebPushService;
+    countdownScheduler?: CountdownSchedulerService;
   }
 ) {
   const aiRateLimiter = options?.aiRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
@@ -57,8 +61,18 @@ export function createApiApp(
     new UniversalAudioService({ musicDiscovery: musicService, ffmpegExtractor });
   const countdownStore = options?.countdownStore ?? new CountdownStore();
   const countdownRealtime = options?.countdownRealtime ?? new CountdownRealtimeHub(countdownStore);
+  const webPushService = options?.webPushService ?? new WebPushService();
+  const countdownScheduler =
+    options?.countdownScheduler ??
+    new CountdownSchedulerService({
+      store: countdownStore,
+      pushService: webPushService,
+      realtimeHub: countdownRealtime,
+    });
   const app = express();
   app.locals.countdownRealtime = countdownRealtime;
+  app.locals.countdownScheduler = countdownScheduler;
+  app.locals.webPushService = webPushService;
   app.set('trust proxy', 1);
 
   // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly;
@@ -648,6 +662,8 @@ export function createApiApp(
     store: countdownStore,
     getClientIp,
     realtimeHub: countdownRealtime,
+    pushService: webPushService,
+    scheduler: countdownScheduler,
   });
 
   app.get('/api/audio/universal/status', (_req: Request, res: Response) => {
@@ -1069,9 +1085,12 @@ async function startServer() {
     console.log(`A Year of Us v3.4.0 server listening on http://localhost:${PORT}`);
   });
   const countdownHub = attachCountdownWebSocketServer(server, app);
+  const countdownScheduler = app.locals?.countdownScheduler as CountdownSchedulerService | undefined;
+  countdownScheduler?.start(15_000);
 
   const shutdown = (signal: string) => {
     clearInterval(sweepTimer);
+    countdownScheduler?.stop();
     countdownHub?.close();
     console.log(`Received ${signal}; shutting down gracefully...`);
     server.close(() => process.exit(0));

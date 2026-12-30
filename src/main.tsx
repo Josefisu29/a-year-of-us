@@ -28,9 +28,9 @@ if (typeof window !== 'undefined') {
   });
 }
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register(new URL('./sw.js', document.baseURI).toString()).catch(() => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
       // The app remains usable online if offline caching is unavailable.
     });
   });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Archive,
   BookOpen,
   Check,
@@ -9,6 +10,7 @@ import {
   Image as ImageIcon,
   Lock,
   LogOut,
+  MailCheck,
   Pencil,
   Plus,
   RefreshCw,
@@ -16,10 +18,16 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Users,
 } from 'lucide-react';
 import CelebrationMotionStudio from './CelebrationMotionStudio';
 import CountdownMessageStudio from './CountdownMessageStudio';
 import CountdownMediaStudio from './CountdownMediaStudio';
+import {
+  AdminDeliveryMonitorPanel,
+  AdminGoodwillStudioPanel,
+  AdminParticipantsPanel,
+} from './AdminOperationsPanels';
 import type {
   CountdownAuditLogEntry,
   CountdownEvent,
@@ -84,7 +92,15 @@ export default function EventAdminConsole({
   const [regionalBreakdown, setRegionalBreakdown] = useState<{ countryCode: string; count: number }[]>([]);
   const [auditLogs, setAuditLogs] = useState<CountdownAuditLogEntry[]>([]);
   const [activeTab, setActiveTab] = useState<
-    'events' | 'motion-studio' | 'message-studio' | 'media-studio' | 'moderation' | 'audit'
+    | 'events'
+    | 'participants'
+    | 'goodwill'
+    | 'monitor'
+    | 'motion-studio'
+    | 'message-studio'
+    | 'media-studio'
+    | 'moderation'
+    | 'audit'
   >('events');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [seedingCatalog, setSeedingCatalog] = useState(false);
@@ -414,7 +430,7 @@ export default function EventAdminConsole({
         </div>
       </div>
 
-      {/* Sub-navigation across all 6 Admin Studios */}
+      {/* Sub-navigation across Admin Studios & Operations */}
       <div className="cd-category-strip" role="tablist">
         <button
           type="button"
@@ -424,6 +440,33 @@ export default function EventAdminConsole({
           onClick={() => setActiveTab('events')}
         >
           Event Studio ({events.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'participants'}
+          className={`cd-cat-btn ${activeTab === 'participants' ? 'active' : ''}`}
+          onClick={() => setActiveTab('participants')}
+        >
+          <Users size={14} /> Participants
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'goodwill'}
+          className={`cd-cat-btn ${activeTab === 'goodwill' ? 'active' : ''}`}
+          onClick={() => setActiveTab('goodwill')}
+        >
+          <MailCheck size={14} /> Goodwill & Templates
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'monitor'}
+          className={`cd-cat-btn ${activeTab === 'monitor' ? 'active' : ''}`}
+          onClick={() => setActiveTab('monitor')}
+        >
+          <Activity size={14} /> Delivery & Ops
         </button>
         <button
           type="button"
@@ -471,6 +514,22 @@ export default function EventAdminConsole({
           Analytics & Audit ({auditLogs.length})
         </button>
       </div>
+
+      {activeTab === 'participants' && (
+        <AdminParticipantsPanel events={events} onToast={onToast} />
+      )}
+
+      {activeTab === 'goodwill' && (
+        <AdminGoodwillStudioPanel
+          events={events}
+          onUpdated={() => void loadOverview(true)}
+          onToast={onToast}
+        />
+      )}
+
+      {activeTab === 'monitor' && (
+        <AdminDeliveryMonitorPanel onToast={onToast} />
+      )}
 
       {activeTab === 'motion-studio' && (
         <CelebrationMotionStudio

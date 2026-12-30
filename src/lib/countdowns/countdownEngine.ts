@@ -869,3 +869,129 @@ export function computeGlobalCelebrationWave(
     zones,
   };
 }
+
+export interface ParticipantArrivalComputation {
+  effectiveTimeZone: string;
+  targetInstantMs: number;
+  endInstantMs: number;
+  afterglowEndsMs: number;
+  occurrenceKey: string;
+  arrivalUtc: string;
+  isInvalidDate: boolean;
+  isLocalMidnightMode: boolean;
+}
+
+/**
+ * Computes a participant's exact authoritative UTC arrival instant using their stored
+ * IANA timezone (DST-aware via Intl.DateTimeFormat, never manual offset math).
+ * - In 'local-time' mode (default for worldwide New Year 2027), celebrates at
+ *   Jan 1 00:00:00 in the participant's chosen IANA timezone.
+ * - In 'fixed-global' mode, every participant shares the creator's exact UTC instant.
+ */
+export function computeParticipantArrivalUtcMs(
+  event: CountdownEvent,
+  participantTimeZone: string | undefined,
+  referenceNowMs: number
+): ParticipantArrivalComputation {
+  const safeParticipantTz = isValidIanaTimeZone(participantTimeZone)
+    ? participantTimeZone!
+    : isValidIanaTimeZone(event.timeZone)
+      ? event.timeZone
+      : 'UTC';
+
+  const override = event.timingMode === 'fixed-global' ? undefined : safeParticipantTz;
+  const win = computeEventWindow(event, referenceNowMs, safeParticipantTz, override);
+
+  return {
+    effectiveTimeZone: win.effectiveTimeZone,
+    targetInstantMs: win.targetInstantMs,
+    endInstantMs: win.endInstantMs,
+    afterglowEndsMs: win.afterglowEndsMs,
+    occurrenceKey: win.occurrenceKey,
+    arrivalUtc: Number.isFinite(win.targetInstantMs)
+      ? new Date(win.targetInstantMs).toISOString()
+      : '',
+    isInvalidDate: win.isInvalidDate,
+    isLocalMidnightMode: event.timingMode === 'local-time',
+  };
+}
+
+export function resolveTimingModeLabel(timingMode: CountdownTimingMode): string {
+  switch (timingMode) {
+    case 'local-time':
+      return 'Your local midnight';
+    case 'fixed-global':
+      return 'Shared global moment';
+    case 'selected-location':
+      return 'Event location time';
+    case 'multi-day':
+      return 'Multi-day celebration';
+    case 'recurring':
+      return 'Annual celebration';
+  }
+}
+
+export const SCHEDULED_MILESTONE_OFFSETS_MS: Record<
+  Exclude<import('../../types/countdown').ScheduledNotificationMilestone, 'confirmation'>,
+  number
+> = {
+  '1d': 24 * 60 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '10m': 10 * 60 * 1000,
+  '1m': 60 * 1000,
+  arrival: 0,
+};
+
+export interface ReminderScheduleEntry {
+  milestone: Exclude<import('../../types/countdown').ScheduledNotificationMilestone, 'confirmation'>;
+  scheduledForMs: number;
+  scheduledForUtc: string;
+}
+
+/**
+ * Returns authoritative UTC schedule instants for a participant's reminders based on their
+ * exact arrival UTC instant. Skips any pre-arrival reminder that already passed before `joinedAtMs`.
+ */
+export function computeReminderScheduleTimestamps(
+  targetInstantMs: number,
+  joinedAtMs: number
+): ReminderScheduleEntry[] {
+  if (!Number.isFinite(targetInstantMs)) return [];
+  const order: Array<Exclude<import('../../types/countdown').ScheduledNotificationMilestone, 'confirmation'>> = [
+    '1d',
+    '1h',
+    '10m',
+    '1m',
+    'arrival',
+  ];
+  const entries: ReminderScheduleEntry[] = [];
+  for (const milestone of order) {
+    const scheduledForMs = targetInstantMs - SCHEDULED_MILESTONE_OFFSETS_MS[milestone];
+    // Never schedule pre-arrival reminders that have already passed before the participant joined
+    if (milestone !== 'arrival' && scheduledForMs < joinedAtMs) {
+      continue;
+    }
+    entries.push({
+      milestone,
+      scheduledForMs,
+      scheduledForUtc: new Date(scheduledForMs).toISOString(),
+    });
+  }
+  return entries;
+}
+
+export function isWithinQuietHours(
+  nowMs: number,
+  timeZone: string,
+  startHour: number,
+  endHour: number
+): boolean {
+  const parts = getZonedParts(nowMs, timeZone);
+  const hour = parts.hour;
+  const s = ((Math.floor(startHour) % 24) + 24) % 24;
+  const e = ((Math.floor(endHour) % 24) + 24) % 24;
+  if (s === e) return false;
+  if (s < e) return hour >= s && hour < e;
+  return hour >= s || hour < e;
+}
+

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'a-year-of-us-shell-v3.4.1';
+const CACHE_NAME = 'a-year-of-us-shell-v3.5.0';
 const SHELL = ['./', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 const MAX_RUNTIME_ENTRIES = 180;
 
@@ -76,19 +76,44 @@ self.addEventListener('message', event => {
   event.waitUntil(self.registration.showNotification(title || 'A Year of Us', options || {}));
 });
 
-// Optional standards-based Web Push receive handler. A separately operated
-// sender and private VAPID key are required before a push can arrive.
+// Standards-based Web Push receive handler for countdown reminders & New Year arrival celebrations.
+// Always notifies any open app window so the Celebration Inbox stays synchronized in real time.
 self.addEventListener('push', event => {
   let payload = {};
   try { payload = event.data ? event.data.json() : {}; }
   catch { payload = { body: event.data?.text() || '' }; }
-  event.waitUntil(self.registration.showNotification(payload.title || 'A Year of Us', {
+
+  const isArrival = payload.milestone === 'arrival' || Boolean(payload.celebrationId);
+  const title = payload.title || (isArrival ? 'Your Celebration Has Arrived!' : 'A Year of Us');
+  const options = {
     body: payload.body || 'You have a new moment to see.',
     icon: new URL('icon-192.png', self.registration.scope).toString(),
     badge: new URL('icon-192.png', self.registration.scope).toString(),
-    data: { url: payload.url || './' },
+    data: {
+      url: payload.url || './',
+      eventId: payload.eventId || null,
+      celebrationId: payload.celebrationId || null,
+      milestone: payload.milestone || null,
+    },
     tag: payload.tag || 'a-year-of-us-push',
-  }));
+    renotify: Boolean(isArrival),
+    requireInteraction: Boolean(isArrival),
+    actions: isArrival
+      ? [{ action: 'open-inbox', title: 'Open Celebration' }]
+      : [{ action: 'open-stage', title: 'View Countdown' }],
+  };
+
+  event.waitUntil((async () => {
+    await self.registration.showNotification(title, options);
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      try {
+        client.postMessage({ type: 'AYOU_PUSH_RECEIVED', payload });
+      } catch {
+        // ignore detached client
+      }
+    }
+  })());
 });
 
 self.addEventListener('notificationclick', event => {
@@ -97,14 +122,28 @@ self.addEventListener('notificationclick', event => {
   let destination = scopeUrl.href;
   try {
     const requested = new URL(event.notification.data?.url || scopeUrl.href, scopeUrl);
-    if (requested.origin === scopeUrl.origin && requested.pathname.startsWith(scopeUrl.pathname)) destination = requested.href;
-  } catch { destination = scopeUrl.href; }
+    if (requested.origin === scopeUrl.origin && requested.pathname.startsWith(scopeUrl.pathname)) {
+      destination = requested.href;
+    }
+  } catch {
+    destination = scopeUrl.href;
+  }
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {
       if ('focus' in client) {
         await client.focus();
-        if ('navigate' in client) await client.navigate(destination);
+        try {
+          client.postMessage({
+            type: 'AYOU_NOTIFICATION_CLICKED',
+            data: event.notification.data || {},
+          });
+        } catch {
+          // ignore
+        }
+        if ('navigate' in client && event.notification.data?.url) {
+          await client.navigate(destination).catch(() => undefined);
+        }
         return;
       }
     }

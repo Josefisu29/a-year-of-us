@@ -838,4 +838,18 @@ export class CountdownRealtimeHub {
       }
     }
   }
+
+  broadcastToParticipant(participantId: string, payload: RealtimeOutboundMessage): number {
+    if (!participantId) return 0;
+    const serverNowMs = payload.serverNowMs ?? Date.now();
+    let delivered = 0;
+    for (const [ws, session] of this.sessions.entries()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (session.participantId === participantId || session.subscribedMineId === participantId) {
+        this.send(ws, { ...payload, serverNowMs });
+        delivered += 1;
+      }
+    }
+    return delivered;
+  }
 }

@@ -19,8 +19,8 @@
         "JP",
         "ZA"
       ],
-      "locationLabel": "Global · Choose your midnight city",
-      "timingMode": "selected-location",
+      "locationLabel": "Your local midnight · Timezone-aware",
+      "timingMode": "local-time",
       "targetUtc": "2027-01-01T00:00:00.000Z",
       "wallClock": {
         "month": 1,
@@ -29,7 +29,7 @@
         "minute": 0,
         "second": 0
       },
-      "timeZone": "Africa/Lagos",
+      "timeZone": "UTC",
       "allowTimezoneSwitch": true,
       "recurrence": "annual",
       "privacy": "public",
@@ -104,7 +104,7 @@
         "shareCount": 1,
         "impressions": 0,
         "visits": 0,
-        "stageVisits": 46,
+        "stageVisits": 52,
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
@@ -145,6 +145,57 @@
         "versions": [],
         "updatedAt": "2026-12-30T11:35:40.797Z",
         "updatedBy": "A Year of Us Editorial"
+      },
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "new-year-warm",
+        "heading": "Welcome to {{year}}",
+        "greetingLine": "Happy New Year, {{participantName}}!",
+        "bodyParagraphs": [
+          "May this new chapter carry peace, bold beginnings, and unforgettable moments with the people you cherish.",
+          "Thank you for counting down with A Year of Us. Preserve your wishes and explore the celebrations ahead."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "Moments We Count Together",
+          "signature": "With warmth, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official 2027 Goodwill"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
       }
     },
     {
@@ -241,7 +292,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "personal-milestone",
+        "heading": "The Moment Has Arrived",
+        "greetingLine": "Well done, {{participantName}}!",
+        "bodyParagraphs": [
+          "Honouring every quiet gesture of love, friendship, and steadfast care.",
+          "Save a love note or appreciation card to your Memory Library to keep this day close."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "WORLDWIDE",
+          "signature": "Warmly, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     },
     {
       "id": "gen-eid-al-fitr",
@@ -328,7 +430,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "cultural-blessing",
+        "heading": "{{eventTitle}} Has Arrived",
+        "greetingLine": "Warmest blessings, {{participantName}}",
+        "bodyParagraphs": [
+          "Wishing peace, abundance, and warmth to every household celebrating together.",
+          "Preserve your Eid greetings and family photographs in your Memory Library."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "RELIGIOUS",
+          "signature": "With gratitude, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     },
     {
       "id": "gen-easter-sunday",
@@ -422,7 +575,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "cultural-blessing",
+        "heading": "{{eventTitle}} Has Arrived",
+        "greetingLine": "Warmest blessings, {{participantName}}",
+        "bodyParagraphs": [
+          "May this day fill your home with quiet hope, grace, and renewed joy.",
+          "Share an Easter greeting card with friends and family."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "RELIGIOUS",
+          "signature": "With gratitude, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     },
     {
       "id": "gen-nigeria-independence",
@@ -513,7 +717,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "personal-milestone",
+        "heading": "The Moment Has Arrived",
+        "greetingLine": "Well done, {{participantName}}!",
+        "bodyParagraphs": [
+          "Celebrating unity, creativity, culture, and the spirit of generations past and future.",
+          "Thank you for sharing your message of hope and pride."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "NATIONAL",
+          "signature": "Warmly, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     },
     {
       "id": "gen-christmas-day",
@@ -610,7 +865,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "personal-milestone",
+        "heading": "The Moment Has Arrived",
+        "greetingLine": "Well done, {{participantName}}!",
+        "bodyParagraphs": [
+          "Wishing peace, laughter, and comforting warmth to you and everyone you love.",
+          "Create a Christmas keepsake card or save today’s favourite memory."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "WORLDWIDE",
+          "signature": "Warmly, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     },
     {
       "id": "gen-summer-solstice",
@@ -685,7 +991,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "personal-milestone",
+        "heading": "The Moment Has Arrived",
+        "greetingLine": "Well done, {{participantName}}!",
+        "bodyParagraphs": [
+          "A turning point of light across both hemispheres.",
+          "Note a reflection for the season ahead."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Editorial",
+          "brandSubtitle": "SEASONAL",
+          "signature": "Warmly, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     },
     {
       "id": "gen-year-end-gratitude",
@@ -769,7 +1126,58 @@
         "completions": 0
       },
       "createdAt": "2026-12-30T10:16:45.682Z",
-      "updatedAt": "2026-12-30T10:16:45.682Z"
+      "updatedAt": "2026-12-30T10:16:45.682Z",
+      "goodwillConfig": {
+        "enabled": true,
+        "activeSource": "official-approved",
+        "approvalStatus": "approved",
+        "selectedTemplateId": "personal-milestone",
+        "heading": "The Moment Has Arrived",
+        "greetingLine": "Well done, {{participantName}}!",
+        "bodyParagraphs": [
+          "Thank you for naming the people and moments that defined your year.",
+          "Carry this warmth into the New Year countdown."
+        ],
+        "branding": {
+          "brandName": "A Year of Us Community",
+          "brandSubtitle": "COMMUNITY",
+          "signature": "Warmly, {{brandName}}",
+          "accentColor": "#e2bc72",
+          "badgeText": "Official Keepsake"
+        },
+        "allowAiPersonalization": true,
+        "aiPromptContext": "",
+        "reminderTemplates": {
+          "confirmation": {
+            "headline": "You are counted in for {{eventTitle}}",
+            "body": "We will remind you at key moments leading up to {{arrivalDate}} ({{timeZone}}) and deliver your keepsake greeting at arrival."
+          },
+          "1d": {
+            "headline": "24 hours until {{eventTitle}}",
+            "body": "One final day to go in {{timeZone}}. Leave a wish on the wall and invite the people you want beside you."
+          },
+          "1h": {
+            "headline": "One hour until {{eventTitle}}",
+            "body": "The final hour has begun in {{timeZone}}. Step onto the live stage whenever you are ready."
+          },
+          "10m": {
+            "headline": "10 minutes remaining",
+            "body": "Almost time for {{eventTitle}}! Gather close and open the live countdown stage."
+          },
+          "1m": {
+            "headline": "Final minute until {{eventTitle}}",
+            "body": "Get ready—just 60 seconds left until your moment arrives in {{timeZone}}."
+          },
+          "arrival": {
+            "headline": "{{greetingHeadline}}",
+            "body": "Your celebration message for {{eventTitle}} has arrived and is saved permanently in your Celebration Inbox."
+          }
+        },
+        "versionNumber": 1,
+        "versions": [],
+        "updatedAt": "2026-12-30T10:16:45.682Z",
+        "updatedBy": "system-ayearofus"
+      }
     }
   ],
   "members": {
@@ -781,7 +1189,44 @@
         "showDisplayName": true,
         "notificationsEnabled": true,
         "joinedAt": "2026-12-30T16:54:39.705Z",
-        "updatedAt": "2026-12-30T16:54:39.705Z"
+        "updatedAt": "2026-12-30T20:04:28.050Z",
+        "timeZone": "UTC",
+        "arrivalUtc": "2027-01-01T00:00:00.000Z",
+        "occurrenceKey": "2027-01-01"
+      },
+      "guest_zq8f4yonmyakdk9c": {
+        "eventId": "gen-new-year-2027",
+        "participantId": "guest_zq8f4yonmyakdk9c",
+        "displayName": "QA Timezone Traveler",
+        "showDisplayName": true,
+        "timeZone": "Asia/Tokyo",
+        "arrivalUtc": "2026-12-31T15:00:00.000Z",
+        "occurrenceKey": "2027-01-01",
+        "status": "active",
+        "isAuthenticated": false,
+        "notificationsEnabled": true,
+        "notificationPrefs": {
+          "enabled": true,
+          "channels": {
+            "inApp": true,
+            "webPush": true
+          },
+          "milestones": {
+            "confirmation": true,
+            "1d": true,
+            "1h": true,
+            "10m": true,
+            "1m": true,
+            "arrival": true
+          },
+          "quietHoursEnabled": false,
+          "quietHoursStart": 22,
+          "quietHoursEnd": 7,
+          "timeZone": "Asia/Tokyo",
+          "updatedAt": "2026-12-30T20:05:27.137Z"
+        },
+        "joinedAt": "2026-12-30T20:05:27.137Z",
+        "updatedAt": "2026-12-30T20:05:27.137Z"
       }
     }
   },
@@ -814,5 +1259,53 @@
       "🎉": 1
     }
   },
-  "auditLogs": []
+  "auditLogs": [],
+  "pushSubscriptions": {},
+  "scheduledNotifications": [
+    {
+      "id": "notif-a3c2b49e6cff",
+      "deliveryKey": "gen-new-year-2027:guest_zq8f4yonmyakdk9c:confirmation:2027-01-01",
+      "eventId": "gen-new-year-2027",
+      "eventTitle": "New Year 2027",
+      "participantId": "guest_zq8f4yonmyakdk9c",
+      "participantTimeZone": "Asia/Tokyo",
+      "occurrenceKey": "2027-01-01",
+      "milestone": "confirmation",
+      "scheduledForUtc": "2026-12-30T20:05:27.142Z",
+      "headline": "You are counted in for New Year 2027",
+      "body": "We will remind you at key moments leading up to Fri, January 1, 2027 at 12:00 AM GMT+9 (Asia/Tokyo) and deliver your keepsake greeting at arrival.",
+      "channel": "in-app",
+      "status": "delivered",
+      "attempts": 1,
+      "maxAttempts": 3,
+      "deliveredAt": "2026-12-30T20:05:27.142Z",
+      "read": false,
+      "createdAt": "2026-12-30T20:05:27.142Z",
+      "updatedAt": "2026-12-30T20:05:27.142Z"
+    }
+  ],
+  "celebrationDeliveries": [],
+  "participantPrefs": {
+    "guest_zq8f4yonmyakdk9c": {
+      "enabled": true,
+      "channels": {
+        "inApp": true,
+        "webPush": true
+      },
+      "milestones": {
+        "confirmation": true,
+        "1d": true,
+        "1h": true,
+        "10m": true,
+        "1m": true,
+        "arrival": true
+      },
+      "quietHoursEnabled": false,
+      "quietHoursStart": 22,
+      "quietHoursEnd": 7,
+      "timeZone": "Asia/Tokyo",
+      "updatedAt": "2026-12-30T20:05:27.137Z"
+    }
+  },
+  "operationalErrors": []
 }

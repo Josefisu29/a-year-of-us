@@ -252,6 +252,7 @@ export interface CountdownEvent {
   preferredPresetId?: string;
   preferredAnimationId?: string;
   story?: CountdownStoryProfile;
+  goodwillConfig?: GoodwillMessageConfig;
   visual: CountdownVisualConfig;
   audio: CountdownAudioConfig;
   participation: CountdownParticipationConfig;
@@ -264,13 +265,242 @@ export interface CountdownEvent {
   updatedAt: string;
 }
 
+export type CelebrationOccasionType =
+  | 'new-year'
+  | 'birthday'
+  | 'anniversary'
+  | 'graduation'
+  | 'wedding'
+  | 'holiday'
+  | 'cultural'
+  | 'achievement'
+  | 'milestone'
+  | 'general';
+
+export type ScheduledNotificationMilestone =
+  | 'confirmation'
+  | '1d'
+  | '1h'
+  | '10m'
+  | '1m'
+  | 'arrival';
+
+export type ScheduledNotificationStatus =
+  | 'pending'
+  | 'sent'
+  | 'delivered'
+  | 'failed'
+  | 'expired'
+  | 'skipped'
+  | 'deferred-quiet-hours';
+
+export type GoodwillMessageSource =
+  | 'official-approved'
+  | 'prepared-template'
+  | 'ai-prepared';
+
+export type GoodwillTemplateId =
+  | 'new-year-warm'
+  | 'new-year-community'
+  | 'new-year-executive'
+  | 'birthday-heartfelt'
+  | 'anniversary-keepsake'
+  | 'graduation-proud'
+  | 'cultural-blessing'
+  | 'personal-milestone';
+
+export interface GoodwillMessageBranding {
+  brandName: string;
+  brandSubtitle?: string;
+  signature?: string;
+  accentColor?: string;
+  badgeText?: string;
+}
+
+export interface GoodwillMessageVersion {
+  versionId: string;
+  versionNumber: number;
+  source: GoodwillMessageSource;
+  heading: string;
+  greetingLine: string;
+  bodyParagraphs: string[];
+  branding: GoodwillMessageBranding;
+  savedAt: string;
+  savedBy: string;
+  note?: string;
+}
+
+export interface ReminderTemplateEntry {
+  headline: string;
+  body: string;
+}
+
+export type ReminderTemplateMap = Partial<Record<ScheduledNotificationMilestone, ReminderTemplateEntry>>;
+
+export interface GoodwillMessageConfig {
+  enabled: boolean;
+  activeSource: GoodwillMessageSource;
+  approvalStatus: 'draft' | 'approved';
+  selectedTemplateId: GoodwillTemplateId;
+  heading: string;
+  greetingLine: string;
+  bodyParagraphs: string[];
+  branding: GoodwillMessageBranding;
+  allowAiPersonalization: boolean;
+  aiPromptContext?: string;
+  reminderTemplates?: ReminderTemplateMap;
+  versionNumber: number;
+  versions: GoodwillMessageVersion[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface ParticipantMilestonePrefs {
+  confirmation: boolean;
+  '1d': boolean;
+  '1h': boolean;
+  '10m': boolean;
+  '1m': boolean;
+  arrival: boolean;
+}
+
+export interface CountdownParticipantPreferences {
+  enabled: boolean;
+  channels: {
+    inApp: boolean;
+    webPush: boolean;
+  };
+  milestones: ParticipantMilestonePrefs;
+  quietHoursEnabled: boolean;
+  quietHoursStart: number; // 0..23 in participant's timezone
+  quietHoursEnd: number; // 0..23 in participant's timezone
+  timeZone: string;
+  updatedAt: string;
+}
+
+export interface ParticipantPushSubscriptionKeys {
+  p256dh: string;
+  auth: string;
+}
+
+export interface ParticipantPushSubscriptionRecord {
+  id: string;
+  participantId: string;
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: ParticipantPushSubscriptionKeys;
+  userAgent?: string;
+  active: boolean;
+  failureCount: number;
+  lastError?: string;
+  lastSentAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PreparedPersonalGoodwill {
+  heading: string;
+  greetingLine: string;
+  bodyParagraphs: string[];
+  source: GoodwillMessageSource;
+  model?: string;
+  generatedAt: string;
+  occurrenceKey: string;
+  versionNumber: number;
+}
+
+export interface ScheduledNotificationRecord {
+  id: string;
+  deliveryKey: string; // `${eventId}:${participantId}:${milestone}:${occurrenceKey}`
+  eventId: string;
+  eventTitle: string;
+  participantId: string;
+  participantTimeZone: string;
+  occurrenceKey: string;
+  milestone: ScheduledNotificationMilestone;
+  scheduledForUtc: string;
+  headline: string;
+  body: string;
+  channel: 'in-app' | 'web-push' | 'live-ws';
+  status: ScheduledNotificationStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt?: string;
+  lastError?: string;
+  deliveredAt?: string;
+  read: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CelebrationDeliveryMessageSnapshot {
+  heading: string;
+  greetingLine: string;
+  bodyParagraphs: string[];
+  branding: GoodwillMessageBranding;
+  source: GoodwillMessageSource;
+  versionNumber: number;
+  fallbackUsed: boolean;
+  resolvedAt: string;
+}
+
+export interface CelebrationDeliveryState {
+  inApp: 'delivered';
+  liveWs: 'pending' | 'sent' | 'no-active-client';
+  webPush: 'not-subscribed' | 'pending' | 'sent' | 'failed' | 'expired' | 'disabled';
+  lastUpdatedAt: string;
+}
+
+export interface CelebrationDelivery {
+  id: string;
+  deliveryKey: string; // `${eventId}:${participantId}:${occurrenceKey}`
+  eventId: string;
+  eventTitle: string;
+  eventSlug: string;
+  occasionType: CelebrationOccasionType;
+  themeId: CountdownThemeId;
+  occurrenceKey: string;
+  participantId: string;
+  participantName: string;
+  participantTimeZone: string;
+  arrivalUtc: string;
+  deliveredAt: string;
+  seenAt?: string;
+  readAt?: string;
+  saved: boolean;
+  sharedCount: number;
+  message: CelebrationDeliveryMessageSnapshot;
+  deliveryState: CelebrationDeliveryState;
+}
+
+export interface OperationalErrorRecord {
+  id: string;
+  scope: 'scheduler' | 'web-push' | 'goodwill-ai' | 'realtime' | 'participant';
+  severity: 'warn' | 'error';
+  eventId?: string;
+  participantId?: string;
+  message: string;
+  details?: string;
+  createdAt: string;
+}
+
 export interface CountdownMemberRecord {
   eventId: string;
   participantId: string;
   displayName: string;
   showDisplayName: boolean;
   countryCode?: string;
+  timeZone?: string;
+  arrivalUtc?: string;
+  occurrenceKey?: string;
+  status?: 'active' | 'celebrated' | 'unsubscribed';
+  isAuthenticated?: boolean;
+  authUid?: string;
   notificationsEnabled: boolean;
+  notificationPrefs?: CountdownParticipantPreferences;
+  preparedPersonalMessage?: PreparedPersonalGoodwill;
+  celebrationDeliveredAt?: string;
+  lastReminderAt?: string;
   joinedAt: string;
   updatedAt: string;
 }
@@ -319,7 +549,18 @@ export interface CountdownAuditLogEntry {
   actorId: string;
   actorLabel: string;
   action: string;
-  targetType: 'event' | 'wish' | 'report' | 'invitation' | 'admin' | 'group' | 'story' | 'catalog';
+  targetType:
+    | 'event'
+    | 'wish'
+    | 'report'
+    | 'invitation'
+    | 'admin'
+    | 'group'
+    | 'story'
+    | 'catalog'
+    | 'goodwill'
+    | 'scheduler'
+    | 'participant';
   targetId: string;
   summary: string;
   createdAt: string;

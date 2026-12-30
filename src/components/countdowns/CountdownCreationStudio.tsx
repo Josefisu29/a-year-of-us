@@ -686,12 +686,19 @@ export default function CountdownCreationStudio({
                   value={timingMode}
                   onChange={e => setTimingMode(e.target.value as CountdownTimingMode)}
                 >
-                  <option value="selected-location">Selected Location Timezone (recommended)</option>
-                  <option value="local-time">User Local Time (celebrates at chosen wall-clock time everywhere)</option>
-                  <option value="fixed-global">Fixed Global Moment (same instant worldwide)</option>
+                  <option value="local-time">Participant Local Time (each person celebrates at this wall-clock time — recommended for New Year)</option>
+                  <option value="fixed-global">Fixed Global Moment (one shared instant worldwide)</option>
+                  <option value="selected-location">Selected Location Timezone (tied to primary city below)</option>
                   <option value="multi-day">Multi-Day Celebration (has start & end date)</option>
                   <option value="recurring">Recurring Annual Celebration (auto-rolls next year)</option>
                 </select>
+                <small className="muted">
+                  {timingMode === 'local-time'
+                    ? 'Each participant receives reminders and their arrival celebration according to their own IANA timezone.'
+                    : timingMode === 'fixed-global'
+                      ? 'Everyone worldwide reaches zero at the exact same UTC instant.'
+                      : 'Counts down to the wall-clock time in the primary location timezone selected below.'}
+                </small>
               </label>
 
               {timingMode === 'multi-day' && (

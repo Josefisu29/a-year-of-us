@@ -21,8 +21,13 @@ import {
 } from './lib/sharing';
 import { requestLocalNotificationPermission, showLocalNotification } from './lib/localNotifications';
 import {
-  getRemotePushConfiguration, getExistingRemotePushSubscription, isRemotePushSupported,
-  subscribeForRemotePush, unsubscribeFromRemotePush, exportRemotePushSubscription
+  fetchServerVapidPublicKey,
+  getExistingRemotePushSubscription,
+  getRemotePushServerStatus,
+  isRemotePushSupported,
+  subscribeForRemotePush,
+  unsubscribeFromRemotePush,
+  exportRemotePushSubscription,
 } from './lib/remotePush';
 import { signPayload, verifySignedPayload } from './lib/cryptoIdentity';
 import { decryptPackage, encryptPackage, isEncryptedPackage } from './lib/backupCrypto';
@@ -103,18 +108,28 @@ const CountdownCreationStudio = lazy(() => import('./components/countdowns/Count
 const MyCountdownsDashboard = lazy(() => import('./components/countdowns/MyCountdownsDashboard'));
 const EventAdminConsole = lazy(() => import('./components/countdowns/EventAdminConsole'));
 const CelebrationMotionStudio = lazy(() => import('./components/countdowns/CelebrationMotionStudio'));
-import type { CountdownEvent } from './types/countdown';
+import CelebrationInbox from './components/countdowns/CelebrationInbox';
+import MidnightArrivalExperience from './components/countdowns/MidnightArrivalExperience';
+import GlobalArrivalBanner from './components/countdowns/GlobalArrivalBanner';
+import type { CelebrationDelivery, CountdownEvent, ScheduledNotificationRecord } from './types/countdown';
 import { computeCountdownSnapshot, getBrowserTimeZone } from './lib/countdowns/countdownEngine';
 import { evaluateDueNotifications } from './lib/countdowns/notificationEngine';
 import {
+  fetchCelebrationInbox,
   fetchMyCountdowns,
+  fetchServerNotifications,
   getAuthoritativeNowMs,
   getOrCreateParticipantId,
   loadNotificationLog,
   loadNotificationPrefs,
+  markAllServerNotificationsRead,
+  markCelebrationRead,
+  markCelebrationSeen,
+  recordCelebrationShare,
   saveNotificationLog,
   subscribeAuthoritativeTick,
   syncServerClock,
+  toggleCelebrationSaved,
 } from './lib/countdowns/countdownClient';
 import { subscribeLocalSync, subscribeMineRealtime } from './lib/countdowns/countdownRealtime';
 
@@ -766,6 +781,13 @@ function WorkspaceApp({
   const [contributionMessage, setContributionMessage] = useState('');
   const [remotePushSubscribed, setRemotePushSubscribed] = useState(false);
   const [remotePushBusy, setRemotePushBusy] = useState(false);
+  const [serverVapidReady, setServerVapidReady] = useState(false);
+  const [celebrations, setCelebrations] = useState<CelebrationDelivery[]>([]);
+  const [celebrationsOffline, setCelebrationsOffline] = useState(false);
+  const [serverNotifications, setServerNotifications] = useState<ScheduledNotificationRecord[]>([]);
+  const [activeArrivalCelebration, setActiveArrivalCelebration] = useState<CelebrationDelivery | null>(null);
+  const [arrivalInitialStage, setArrivalInitialStage] = useState<'complete' | 'message'>('complete');
+  const [dismissedBannerIds, setDismissedBannerIds] = useState<string[]>([]);
   const [cloudSyncing, setCloudSyncing] = useState(false);
 
   // Deep-link focus states for CommandPalette & PersonDetailModal
@@ -894,6 +916,22 @@ function WorkspaceApp({
     });
 
     const participantId = getOrCreateParticipantId(user?.uid || null);
+    const refreshCelebrationInbox = async () => {
+      try {
+        const [inbox, notifs] = await Promise.all([
+          fetchCelebrationInbox(user?.uid || null),
+          fetchServerNotifications(user?.uid || null),
+        ]);
+        if (!active) return;
+        setCelebrations(inbox.celebrations || []);
+        setCelebrationsOffline(Boolean(inbox.offlineFallback));
+        setServerNotifications(notifs.notifications || []);
+      } catch {
+        // ignore offline errors
+      }
+    };
+    void refreshCelebrationInbox();
+
     const unsubMine = subscribeMineRealtime(
       participantId,
       msg => {
@@ -904,9 +942,35 @@ function WorkspaceApp({
         ) {
           scheduleEvaluate(250);
         }
+        if (msg.type === 'celebration:arrived' && msg.celebration) {
+          const cel = msg.celebration as CelebrationDelivery;
+          setCelebrations(prev => {
+            const exists = prev.some(c => c.id === cel.id);
+            return exists ? prev.map(c => (c.id === cel.id ? cel : c)) : [cel, ...prev];
+          });
+          notify(`${cel.message.heading} — Saved in your Celebration Inbox.`);
+        }
+        if (msg.type === 'celebration:updated' && msg.celebration) {
+          const cel = msg.celebration as CelebrationDelivery;
+          setCelebrations(prev => prev.map(c => (c.id === cel.id ? cel : c)));
+        }
+        if (msg.type === 'notification:received') {
+          void refreshCelebrationInbox();
+        }
       },
-      () => scheduleEvaluate(250)
+      () => {
+        scheduleEvaluate(250);
+        void refreshCelebrationInbox();
+      }
     );
+
+    const onSwMessage = (ev: MessageEvent) => {
+      const msgData = ev.data as { type?: string } | null;
+      if (msgData?.type === 'AYOU_PUSH_RECEIVED' || msgData?.type === 'AYOU_NOTIFICATION_CLICK') {
+        void refreshCelebrationInbox();
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
 
     const unsubLocal = subscribeLocalSync(sig => {
       if (
@@ -924,6 +988,7 @@ function WorkspaceApp({
       unsubTick();
       unsubMine();
       unsubLocal();
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
       if (debounceTimer !== null) clearTimeout(debounceTimer);
     };
   }, [user?.uid, notify]);
@@ -992,7 +1057,25 @@ function WorkspaceApp({
 
   useEffect(() => {
     let mounted = true;
-    getExistingRemotePushSubscription().then(subscription => { if (mounted) setRemotePushSubscribed(Boolean(subscription)); });
+    const pid = getOrCreateParticipantId(user?.uid || null);
+    getExistingRemotePushSubscription().then(subscription => {
+      if (mounted) setRemotePushSubscribed(Boolean(subscription));
+    });
+    fetchServerVapidPublicKey()
+      .then(info => {
+        if (mounted) setServerVapidReady(Boolean(info.configured && info.publicKey));
+      })
+      .catch(() => {
+        // leave false if backend unavailable
+      });
+    getRemotePushServerStatus(pid)
+      .then(st => {
+        if (mounted) {
+          setServerVapidReady(Boolean(st.vapidConfigured));
+          setRemotePushSubscribed(Boolean(st.subscribed));
+        }
+      })
+      .catch(() => {});
     loadWorkspace()
       .then(saved => { if (mounted) setData(saved || createEmptyWorkspace()); })
       .catch(error => { if (mounted) setStorageError(error instanceof Error ? error.message : 'The local workspace could not be opened.'); });
@@ -2623,9 +2706,10 @@ function WorkspaceApp({
   const enableRemotePush = async () => {
     setRemotePushBusy(true);
     try {
-      const result = await subscribeForRemotePush();
+      const pid = getOrCreateParticipantId(user?.uid || null);
+      const result = await subscribeForRemotePush(pid);
       setRemotePushSubscribed(true);
-      if (result.registeredWithSender) notify('This device is subscribed and registered with the configured push sender.');
+      if (result.registeredWithSender) notify('This device is subscribed for server-scheduled Web Push reminders and arrivals.');
       else {
         const exported = await exportRemotePushSubscription();
         if (exported) downloadFile('a-year-of-us-push-subscription.json', exported, 'application/json');
@@ -2650,7 +2734,8 @@ function WorkspaceApp({
   const disableRemotePush = async () => {
     setRemotePushBusy(true);
     try {
-      await unsubscribeFromRemotePush();
+      const pid = getOrCreateParticipantId(user?.uid || null);
+      await unsubscribeFromRemotePush(pid);
       setRemotePushSubscribed(false);
       notify('This browser has been unsubscribed from Web Push.');
     } catch {
@@ -3203,20 +3288,78 @@ function WorkspaceApp({
     />
   );
 
+  const handleShareCelebration = async (cel: CelebrationDelivery) => {
+    const sig = cel.message.branding.signature ? `\n\n— ${cel.message.branding.signature}` : '';
+    const text = `${cel.message.heading}\n\n${cel.message.greetingLine}\n\n${cel.message.bodyParagraphs.join('\n\n')}${sig}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: cel.message.heading, text });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+        notify('Celebration message copied to share.');
+      }
+      const { celebration: updated } = await recordCelebrationShare(cel.id, user?.uid || null);
+      setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+    } catch {
+      // User dismissed native share dialog
+    }
+  };
+
   const renderInbox = () => {
     const activeLeads = data?.notificationSettings.leadDays || [7, 1, 0];
     return (
       <>
         <div className="page-intro">
           <div>
-            <span className="eyebrow-small">NOTES, INVITATIONS & REMINDERS</span>
+            <span className="eyebrow-small">CELEBRATIONS, KEEPSAKES & REMINDERS</span>
             <h1>{pageTitles.inbox}</h1>
-            <p>A quiet place for Circle updates and configurable advance reminders.</p>
+            <p>Your permanent celebration messages, Circle updates, and configurable advance reminders.</p>
           </div>
-          <button className="btn btn-outline" onClick={() => updateData({ inbox: data!.inbox.map(x => ({ ...x, unread: false })) })}>
+          <button
+            className="btn btn-outline"
+            onClick={() => {
+              updateData({ inbox: data!.inbox.map(x => ({ ...x, unread: false })) });
+              void markAllServerNotificationsRead(user?.uid || null)
+                .then(() => {
+                  setServerNotifications(prev => prev.map(n => (n.read ? n : { ...n, read: true })));
+                })
+                .catch(() => {});
+            }}
+          >
             <Check size={15} /> Mark all read
           </button>
         </div>
+
+        <section className="mb-8">
+          <CelebrationInbox
+            celebrations={celebrations}
+            notifications={serverNotifications}
+            offlineFallback={celebrationsOffline}
+            onMarkSeen={async id => {
+              const { celebration: updated } = await markCelebrationSeen(id, user?.uid || null);
+              setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+            }}
+            onMarkRead={async (id, read) => {
+              const { celebration: updated } = await markCelebrationRead(id, read, user?.uid || null);
+              setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+            }}
+            onToggleSave={async (id, saved) => {
+              const { celebration: updated } = await toggleCelebrationSaved(id, saved, user?.uid || null);
+              setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+              notify(saved ? 'Celebration saved to keepsakes.' : 'Removed from saved keepsakes.');
+            }}
+            onShare={handleShareCelebration}
+            onReplayArrival={cel => {
+              setArrivalInitialStage('complete');
+              setActiveArrivalCelebration(cel);
+            }}
+            onMarkAllNotificationsRead={async () => {
+              await markAllServerNotificationsRead(user?.uid || null);
+              setServerNotifications(prev => prev.map(n => (n.read ? n : { ...n, read: true })));
+            }}
+            onOpenStage={evId => openCountdownStage(evId)}
+          />
+        </section>
 
         <section className="notification-settings-card">
           <div className="notification-settings-icon"><BellRing size={21} /></div>
@@ -3265,7 +3408,7 @@ function WorkspaceApp({
             <div>
               <span className="eyebrow-small">CROSS-DEVICE DELIVERY · WEB PUSH</span>
               <h3>Remote notifications</h3>
-              <p>Subscribe this browser to a standards-based Web Push service when configured in your deployment.</p>
+              <p>Subscribe this browser to receive scheduled countdown reminders and arrival messages even when the app is closed.</p>
             </div>
           </div>
           <div className="remote-push-actions">
@@ -3276,7 +3419,7 @@ function WorkspaceApp({
                 <button className="btn btn-outline" disabled={remotePushBusy} onClick={disableRemotePush}>Unsubscribe</button>
               </>
             ) : (
-              <button className="btn btn-dark" disabled={remotePushBusy || !getRemotePushConfiguration().vapidPublicKey || !isRemotePushSupported()} onClick={enableRemotePush}>
+              <button className="btn btn-dark" disabled={remotePushBusy || !serverVapidReady || !isRemotePushSupported()} onClick={enableRemotePush}>
                 {remotePushBusy ? 'Connecting…' : 'Enable remote push'}
               </button>
             )}
@@ -3284,9 +3427,9 @@ function WorkspaceApp({
           <small className="notification-status">
             {!isRemotePushSupported()
               ? 'This browser context does not support Web Push.'
-              : !getRemotePushConfiguration().vapidPublicKey
-                ? 'Optional: configure VITE_WEB_PUSH_VAPID_PUBLIC_KEY in environment settings to activate.'
-                : 'VAPID key configured.'}
+              : !serverVapidReady
+                ? 'Connect to the backend server with Web Push VAPID keys active to enable background delivery.'
+                : 'Server Web Push (VAPID) ready for countdown confirmations, reminders, and arrivals.'}
           </small>
         </section>
 
@@ -4462,6 +4605,55 @@ function WorkspaceApp({
         }}
         onClose={() => setOnlinePickerExp(null)}
       />
+
+      {(() => {
+        const unseenBanner = celebrations.find(
+          c =>
+            !c.seenAt &&
+            !dismissedBannerIds.includes(c.id) &&
+            activeArrivalCelebration?.id !== c.id
+        );
+        if (!unseenBanner || page === 'countdown-stage') return null;
+        return (
+          <GlobalArrivalBanner
+            celebration={unseenBanner}
+            onOpenWelcome={cel => {
+              setArrivalInitialStage('complete');
+              setActiveArrivalCelebration(cel);
+            }}
+            onDismiss={() => setDismissedBannerIds(prev => [...prev, unseenBanner.id])}
+          />
+        );
+      })()}
+
+      {activeArrivalCelebration && (
+        <MidnightArrivalExperience
+          celebration={activeArrivalCelebration}
+          initialStage={arrivalInitialStage}
+          onMarkSeen={async id => {
+            try {
+              const { celebration: updated } = await markCelebrationSeen(id, user?.uid || null);
+              setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+              setActiveArrivalCelebration(updated);
+            } catch {
+              const fallbackIso = new Date().toISOString();
+              setCelebrations(prev => prev.map(c => (c.id === id ? { ...c, seenAt: fallbackIso } : c)));
+            }
+          }}
+          onToggleSave={async (id, saved) => {
+            try {
+              const { celebration: updated } = await toggleCelebrationSaved(id, saved, user?.uid || null);
+              setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+              setActiveArrivalCelebration(updated);
+              notify(saved ? 'Celebration saved to keepsakes.' : 'Removed from saved keepsakes.');
+            } catch {
+              notify('Could not update saved state right now.');
+            }
+          }}
+          onShare={handleShareCelebration}
+          onClose={() => setActiveArrivalCelebration(null)}
+        />
+      )}
 
       {toast && <div className="toast-message" role="status"><CheckCircle2 size={17} />{toast}</div>}
     </div>

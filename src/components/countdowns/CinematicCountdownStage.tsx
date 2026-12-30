@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CelebrationDelivery,
   CelebrationMode,
   CountdownEvent,
   CountdownGroup,
@@ -37,6 +38,7 @@ import type {
   CountdownStage,
   CountdownWish,
 } from '../../types/countdown';
+import MidnightArrivalExperience from './MidnightArrivalExperience';
 import {
   COMMON_TIMEZONES,
   COUNTDOWN_CATEGORIES,
@@ -47,6 +49,7 @@ import {
   formatCountdownCompact,
   getBrowserTimeZone,
   getStageLabel,
+  resolveTimingModeLabel,
 } from '../../lib/countdowns/countdownEngine';
 import { isSafeMediaUrl, resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
 import { AtmosphereSynth, resolveMoodForTheme } from '../../lib/countdowns/atmosphereSynth';
@@ -55,6 +58,7 @@ import {
   createCountdownInvitation,
   createPrivateGroup,
   deleteWish,
+  fetchCelebrationInbox,
   fetchCountdownDetail,
   fetchCountdowns,
   fetchPrivateGroups,
@@ -67,17 +71,21 @@ import {
   leaveCountdown,
   listCountdownInvitations,
   loadSavedEventIds,
+  markCelebrationSeen,
   postWish,
   reactToWish,
+  recordCelebrationShare,
   reportWish,
   revokeCountdownInvitation,
   sendLiveHeartbeat,
   sendStageReaction,
   subscribeAuthoritativeTick,
   syncServerClock,
+  toggleCelebrationSaved,
   toggleSavedEventId,
   trackCountdownAnalytics,
   unlockCountdownPasscode,
+  updateEventMembership,
 } from '../../lib/countdowns/countdownClient';
 import { getBackendMountedHint } from '../../lib/countdowns/countdownClock';
 import {
@@ -197,7 +205,12 @@ export default function CinematicCountdownStage({
   const [displayName, setDisplayName] = useState(defaultDisplayName || '');
   const [showDisplayName, setShowDisplayName] = useState(true);
   const [countryCode, setCountryCode] = useState('');
+  const [participantTimeZone, setParticipantTimeZone] = useState<string>(() => getBrowserTimeZone());
   const [joinBusy, setJoinBusy] = useState(false);
+  const [eventCelebration, setEventCelebration] = useState<CelebrationDelivery | null>(null);
+  const [showArrivalModal, setShowArrivalModal] = useState(false);
+  const [arrivalInitialStage, setArrivalInitialStage] = useState<'complete' | 'message'>('complete');
+  const arrivalAutoShownRef = useRef<string>('');
 
   // Private Groups & Wish Wall state
   const [groups, setGroups] = useState<CountdownGroup[]>([]);
@@ -285,10 +298,30 @@ export default function CinematicCountdownStage({
           setDisplayName(detail.myMembership.displayName);
           setShowDisplayName(detail.myMembership.showDisplayName);
           setCountryCode(detail.myMembership.countryCode || '');
+          if (detail.myMembership.timeZone) {
+            setParticipantTimeZone(detail.myMembership.timeZone);
+            if (detail.event.timingMode === 'local-time') {
+              setSelectedTimeZone(detail.myMembership.timeZone);
+            }
+          }
         }
         setNowMs(getAuthoritativeNowMs());
         if (!silent) {
           void trackCountdownAnalytics(detail.event.id, 'stage_visit');
+          fetchCelebrationInbox(firebaseUid)
+            .then(inbox => {
+              const matched = inbox.celebrations.find(c => c.eventId === detail.event.id);
+              if (!matched) return;
+              setEventCelebration(matched);
+              if (!matched.seenAt && arrivalAutoShownRef.current !== matched.id) {
+                arrivalAutoShownRef.current = matched.id;
+                setArrivalInitialStage('complete');
+                setShowArrivalModal(true);
+              }
+            })
+            .catch(() => {
+              // Offline fallback
+            });
         }
         void loadGroups(detail.event.id);
       } catch (err) {
@@ -393,6 +426,19 @@ export default function CinematicCountdownStage({
 
       if (msg.type === 'animations:updated' && msg.config) {
         setPublishedAnimConfig(msg.config);
+        return;
+      }
+
+      if (msg.type === 'celebration:arrived' && msg.celebration) {
+        const incoming = msg.celebration as CelebrationDelivery;
+        if (incoming.eventId === targetId) {
+          setEventCelebration(incoming);
+          if (!incoming.seenAt && arrivalAutoShownRef.current !== incoming.id) {
+            arrivalAutoShownRef.current = incoming.id;
+            setArrivalInitialStage('complete');
+            setShowArrivalModal(true);
+          }
+        }
         return;
       }
 
@@ -929,12 +975,16 @@ export default function CinematicCountdownStage({
     if (!event || joinBusy) return;
     setJoinBusy(true);
     try {
+      const chosenTz = participantTimeZone || viewerTimeZone;
       const res = await joinCountdown(
         event.id,
         {
           displayName: displayName.trim() || defaultDisplayName || 'Community Member',
           showDisplayName,
           countryCode: countryCode || undefined,
+          timeZone: chosenTz,
+          isAuthenticated: Boolean(firebaseUid),
+          authUid: firebaseUid || undefined,
           notificationsEnabled: true,
           inviteToken,
         },
@@ -942,13 +992,34 @@ export default function CinematicCountdownStage({
       );
       setEvent(res.event);
       setJoined(true);
+      if (event.timingMode === 'local-time') {
+        setSelectedTimeZone(chosenTz);
+      }
       setShowJoinOptions(false);
       await loadDetail(true);
-      onToast(res.alreadyJoined ? 'Your gathering preferences were updated.' : `You joined ${event.title}.`);
+      onToast(
+        res.alreadyJoined
+          ? `Your gathering timezone (${chosenTz}) and preferences were updated.`
+          : `You joined ${event.title} for ${chosenTz}.`
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Unable to join right now.');
     } finally {
       setJoinBusy(false);
+    }
+  };
+
+  const handleTimeZoneSelection = async (nextTz: string) => {
+    setSelectedTimeZone(nextTz);
+    const resolvedTz = nextTz || viewerTimeZone;
+    setParticipantTimeZone(resolvedTz);
+    if (joined && event && event.timingMode === 'local-time') {
+      try {
+        await updateEventMembership(event.id, { timeZone: resolvedTz }, firebaseUid);
+        onToast(`Celebration timezone updated to ${resolvedTz}.`);
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Could not save timezone.');
+      }
     }
   };
 
@@ -1459,7 +1530,10 @@ export default function CinematicCountdownStage({
         <div className="cd-stage-content">
           <div className="cd-stage-header-meta">
             <span style={{ color: theme.accent }}>
-              {catLabel} · {event.locationLabel}
+              {catLabel} · {resolveTimingModeLabel(event.timingMode)}
+              {event.timingMode === 'local-time'
+                ? ` (${selectedTimeZone || participantTimeZone || viewerTimeZone})`
+                : ` · ${event.locationLabel}`}
             </span>
             <span className="cd-stage-phase-label">
               {getStageLabel(effectiveStage)}
@@ -1727,6 +1801,18 @@ export default function CinematicCountdownStage({
                 <Bookmark size={15} fill={isSaved ? 'currentColor' : 'none'} />
                 {isSaved ? 'Saved' : 'Save'}
               </button>
+              {eventCelebration && (
+                <button
+                  type="button"
+                  className="cd-btn-stage"
+                  onClick={() => {
+                    setArrivalInitialStage(eventCelebration.seenAt ? 'message' : 'complete');
+                    setShowArrivalModal(true);
+                  }}
+                >
+                  <Sparkles size={15} /> {eventCelebration.seenAt ? 'Open Keepsake Message' : 'Open Arrival Welcome'}
+                </button>
+              )}
             </div>
 
             <div className="cd-stage-utility-controls">
@@ -1758,12 +1844,12 @@ export default function CinematicCountdownStage({
                 )}
               </div>
 
-              {event.allowTimezoneSwitch && (
+              {(event.allowTimezoneSwitch || event.timingMode === 'local-time') && (
                 <select
-                  aria-label="Preview countdown in another timezone"
+                  aria-label="Preview or update celebration timezone"
                   className="cd-tz-select"
                   value={selectedTimeZone}
-                  onChange={e => setSelectedTimeZone(e.target.value)}
+                  onChange={e => void handleTimeZoneSelection(e.target.value)}
                 >
                   <option value="">My timezone ({viewerTimeZone})</option>
                   {COMMON_TIMEZONES.map(tz => (
@@ -1829,6 +1915,22 @@ export default function CinematicCountdownStage({
                     {REGION_OPTIONS.filter(r => r.code !== 'ALL' && r.code !== 'GLOBAL').map(r => (
                       <option key={r.code} value={r.code}>
                         {r.label} ({r.code})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Your celebration timezone</span>
+                  <select
+                    value={participantTimeZone}
+                    onChange={e => setParticipantTimeZone(e.target.value)}
+                  >
+                    {!COMMON_TIMEZONES.some(tz => tz.id === viewerTimeZone) && (
+                      <option value={viewerTimeZone}>Detected: {viewerTimeZone}</option>
+                    )}
+                    {COMMON_TIMEZONES.map(tz => (
+                      <option key={tz.id} value={tz.id}>
+                        {tz.label}
                       </option>
                     ))}
                   </select>
@@ -2428,6 +2530,46 @@ export default function CinematicCountdownStage({
         </div>,
           document.body
         )}
+
+      {showArrivalModal && eventCelebration && (
+        <MidnightArrivalExperience
+          celebration={eventCelebration}
+          initialStage={arrivalInitialStage}
+          onMarkSeen={async id => {
+            try {
+              const { celebration: updated } = await markCelebrationSeen(id, firebaseUid);
+              setEventCelebration(updated);
+            } catch {
+              setEventCelebration(prev => (prev ? { ...prev, seenAt: new Date().toISOString() } : prev));
+            }
+          }}
+          onToggleSave={async (id, saved) => {
+            try {
+              const { celebration: updated } = await toggleCelebrationSaved(id, saved, firebaseUid);
+              setEventCelebration(updated);
+              onToast(saved ? 'Saved to your Celebration Keepsakes.' : 'Removed from saved keepsakes.');
+            } catch {
+              onToast('Could not update saved state right now.');
+            }
+          }}
+          onShare={async cel => {
+            const sig = cel.message.branding.signature ? `\n\n— ${cel.message.branding.signature}` : '';
+            const text = `${cel.message.heading}\n\n${cel.message.greetingLine}\n\n${cel.message.bodyParagraphs.join('\n\n')}${sig}`;
+            try {
+              if (navigator.share) {
+                await navigator.share({ title: cel.message.heading, text });
+              } else if (navigator.clipboard) {
+                await navigator.clipboard.writeText(text);
+                onToast('Celebration message copied to share.');
+              }
+              await recordCelebrationShare(cel.id, firebaseUid);
+            } catch {
+              // User cancelled native share
+            }
+          }}
+          onClose={() => setShowArrivalModal(false)}
+        />
+      )}
     </div>
   );
 }

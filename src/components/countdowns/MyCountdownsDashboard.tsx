@@ -17,6 +17,7 @@ import type {
   CountdownEvent,
   CountdownNotificationPrefs,
   CountdownNotificationRecord,
+  ScheduledNotificationRecord,
 } from '../../types/countdown';
 import {
   COMMON_TIMEZONES,
@@ -28,14 +29,18 @@ import {
   deleteCountdown,
   fetchCountdowns,
   fetchMyCountdowns,
+  fetchParticipantPreferences,
+  fetchServerNotifications,
   getAuthoritativeNowMs,
   getOrCreateParticipantId,
   leaveCountdown,
   loadNotificationLog,
   loadNotificationPrefs,
   loadSavedEventIds,
+  markAllServerNotificationsRead,
   saveNotificationLog,
   saveNotificationPrefs,
+  saveParticipantPreferences,
   subscribeAuthoritativeTick,
   syncServerClock,
   toggleSavedEventId,
@@ -48,6 +53,12 @@ import {
   type CountdownRealtimeEventMessage,
 } from '../../lib/countdowns/countdownRealtime';
 import { requestLocalNotificationPermission } from '../../lib/localNotifications';
+import {
+  getRemotePushServerStatus,
+  isRemotePushSupported,
+  subscribeForRemotePush,
+  unsubscribeFromRemotePush,
+} from '../../lib/remotePush';
 
 interface MyCountdownsDashboardProps {
   firebaseUid?: string | null;
@@ -92,6 +103,12 @@ export default function MyCountdownsDashboard({
   const [nowMs, setNowMs] = useState(() => getAuthoritativeNowMs());
   const [prefs, setPrefs] = useState<CountdownNotificationPrefs>(() => loadNotificationPrefs());
   const [notifLog, setNotifLog] = useState<CountdownNotificationRecord[]>(() => loadNotificationLog());
+  const [serverNotifs, setServerNotifs] = useState<ScheduledNotificationRecord[]>([]);
+  const [pushStatus, setPushStatus] = useState<{
+    configured: boolean;
+    subscribed: boolean;
+    busy: boolean;
+  }>({ configured: false, subscribed: false, busy: false });
   const browserTz = useMemo(() => getBrowserTimeZone(), []);
   const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
@@ -103,9 +120,18 @@ export default function MyCountdownsDashboard({
       }
       try {
         await syncServerClock();
-        const [mine, catalog] = await Promise.all([
+        const [mine, catalog, serverNotifRes, pushSt] = await Promise.all([
           fetchMyCountdowns(firebaseUid),
           fetchCountdowns({ pageSize: 50 }, firebaseUid),
+          fetchServerNotifications(firebaseUid),
+          getRemotePushServerStatus(participantId).catch(() => ({
+            supported: isRemotePushSupported(),
+            vapidConfigured: false,
+            subscribed: false,
+            activeCount: 0,
+            expiredCount: 0,
+            permission: (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported') as NotificationPermission | 'unsupported',
+          })),
         ]);
         setCreated(Array.isArray(mine.created) ? mine.created : []);
         setJoined(Array.isArray(mine.joined) ? mine.joined : []);
@@ -116,6 +142,36 @@ export default function MyCountdownsDashboard({
         setSavedEvents(currentSaved.map(id => byId.get(id)).filter((e): e is CountdownEvent => Boolean(e)));
         setNowMs(getAuthoritativeNowMs());
         setNotifLog(loadNotificationLog());
+        setServerNotifs(serverNotifRes.notifications || []);
+        setPushStatus(prev => ({
+          ...prev,
+          configured: pushSt.vapidConfigured,
+          subscribed: pushSt.subscribed,
+        }));
+        fetchParticipantPreferences(firebaseUid)
+          .then(({ preferences }) => {
+            if (!preferences) return;
+            setPrefs(prev => {
+              const merged: CountdownNotificationPrefs = {
+                ...prev,
+                enabled: preferences.enabled,
+                timeZone: preferences.timeZone || prev.timeZone,
+                quietHoursEnabled: preferences.quietHoursEnabled,
+                quietHoursStart: preferences.quietHoursStart,
+                quietHoursEnd: preferences.quietHoursEnd,
+                channels: {
+                  ...prev.channels,
+                  inApp: preferences.channels.inApp,
+                  browserPush: preferences.channels.webPush,
+                },
+              };
+              saveNotificationPrefs(merged);
+              return merged;
+            });
+          })
+          .catch(() => {
+            // Backend offline — keep local preferences
+          });
       } catch (err) {
         if (!silent) {
           const msg = err instanceof Error ? err.message : 'Unable to load your countdowns.';
@@ -263,25 +319,67 @@ export default function MyCountdownsDashboard({
     });
   }, [created, joined, nowMs, browserTz]);
 
-  const unreadNotifCount = useMemo(() => notifLog.filter(n => !n.read).length, [notifLog]);
+  const unreadNotifCount = useMemo(
+    () => notifLog.filter(n => !n.read).length + serverNotifs.filter(n => !n.read).length,
+    [notifLog, serverNotifs]
+  );
 
   const updatePrefs = (patch: Partial<CountdownNotificationPrefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
     saveNotificationPrefs(next);
+    void saveParticipantPreferences(
+      {
+        enabled: next.enabled,
+        timeZone: next.timeZone,
+        quietHoursEnabled: next.quietHoursEnabled,
+        quietHoursStart: next.quietHoursStart,
+        quietHoursEnd: next.quietHoursEnd,
+        channels: {
+          inApp: next.channels.inApp,
+          webPush: next.channels.browserPush,
+        },
+      },
+      firebaseUid
+    ).catch(() => {
+      // Offline fallback remains stored locally
+    });
   };
 
   const handleToggleBrowserPush = async (checked: boolean) => {
-    if (checked) {
-      const perm = await requestLocalNotificationPermission();
-      if (perm !== 'granted') {
-        onToast('Browser notification permission was not granted—in-app reminders remain active.');
-        updatePrefs({ channels: { ...prefs.channels, browserPush: false } });
-        return;
+    setPushStatus(prev => ({ ...prev, busy: true }));
+    try {
+      if (checked) {
+        if (isRemotePushSupported() && pushStatus.configured) {
+          const result = await subscribeForRemotePush(participantId);
+          setPushStatus(prev => ({ ...prev, subscribed: true }));
+          onToast(
+            result.registeredWithSender
+              ? 'Background Web Push notifications enabled on this device.'
+              : 'Browser notification subscription created.'
+          );
+          updatePrefs({ channels: { ...prefs.channels, browserPush: true } });
+          return;
+        }
+        const perm = await requestLocalNotificationPermission();
+        if (perm !== 'granted') {
+          onToast('Browser notification permission was not granted—in-app reminders remain active.');
+          updatePrefs({ channels: { ...prefs.channels, browserPush: false } });
+          return;
+        }
+        onToast('Browser milestone notifications enabled.');
+      } else if (pushStatus.subscribed) {
+        await unsubscribeFromRemotePush(participantId).catch(() => {});
+        setPushStatus(prev => ({ ...prev, subscribed: false }));
+        onToast('Background Web Push disabled on this device.');
       }
-      onToast('Browser milestone notifications enabled.');
+      updatePrefs({ channels: { ...prefs.channels, browserPush: checked } });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not update Web Push subscription.');
+      updatePrefs({ channels: { ...prefs.channels, browserPush: false } });
+    } finally {
+      setPushStatus(prev => ({ ...prev, busy: false }));
     }
-    updatePrefs({ channels: { ...prefs.channels, browserPush: checked } });
   };
 
   const handleToggleEventNotif = (eventId: string) => {
@@ -299,6 +397,11 @@ export default function MyCountdownsDashboard({
     const next = notifLog.map(n => ({ ...n, read: true }));
     setNotifLog(next);
     saveNotificationLog(next);
+    void markAllServerNotificationsRead(firebaseUid)
+      .then(() => {
+        setServerNotifs(prev => prev.map(n => (n.read ? n : { ...n, read: true })));
+      })
+      .catch(() => {});
   };
 
   const handleLeave = async (ev: CountdownEvent) => {
@@ -644,10 +747,19 @@ export default function MyCountdownsDashboard({
                 <label className="cd-check-row">
                   <input
                     type="checkbox"
-                    checked={prefs.channels.browserPush}
+                    disabled={pushStatus.busy}
+                    checked={prefs.channels.browserPush || pushStatus.subscribed}
                     onChange={e => void handleToggleBrowserPush(e.target.checked)}
                   />
-                  <span>Browser desktop push notifications (opt-in)</span>
+                  <span>
+                    Browser Web Push notifications (opt-in)
+                    {pushStatus.configured && (
+                      <small className="muted">
+                        {' '}
+                        · {pushStatus.subscribed ? 'Server push active' : 'Server VAPID ready'}
+                      </small>
+                    )}
+                  </span>
                 </label>
 
                 <label className="cd-check-row">
@@ -749,15 +861,33 @@ export default function MyCountdownsDashboard({
                     </button>
                   )}
                 </div>
-                {notifLog.length === 0 ? (
+                {serverNotifs.length === 0 && notifLog.length === 0 ? (
                   <div className="cd-inline-empty">
                     <p>
-                      Milestone notifications will appear here automatically as your joined celebrations reach key moments.
+                      Server-scheduled confirmations and milestone reminders will appear here automatically as your joined celebrations reach key moments.
                     </p>
                   </div>
                 ) : (
                   <ul className="cd-notif-list">
-                    {notifLog.slice(0, 20).map(n => (
+                    {serverNotifs.slice(0, 15).map(n => (
+                      <li key={`srv-${n.id}`} className={`cd-notif-item ${n.read ? 'is-read' : ''}`}>
+                        <div>
+                          <strong>{n.headline}</strong>
+                          <p>{n.body}</p>
+                          <span className="muted">
+                            {n.milestone} · {n.status} · {new Date(n.deliveredAt || n.scheduledForUtc).toLocaleString()}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => onOpenStage(n.eventId)}
+                        >
+                          Open
+                        </button>
+                      </li>
+                    ))}
+                    {notifLog.slice(0, 15).map(n => (
                       <li key={n.id} className={`cd-notif-item ${n.read ? 'is-read' : ''}`}>
                         <div>
                           <strong>{n.headline}</strong>

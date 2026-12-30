@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  CelebrationDelivery,
   CountdownAuditLogEntry,
   CountdownCategory,
   CountdownEvent,
@@ -9,17 +10,31 @@ import type {
   CountdownInvitation,
   CountdownListQuery,
   CountdownMemberRecord,
+  CountdownParticipantPreferences,
   CountdownPrivacy,
   CountdownStoryProfile,
   CountdownStoryTranslation,
   CountdownStoryVersion,
   CountdownWish,
   CountdownWishReport,
+  GoodwillMessageConfig,
+  GoodwillMessageSource,
+  GoodwillTemplateId,
+  OperationalErrorRecord,
+  ParticipantPushSubscriptionRecord,
+  PreparedPersonalGoodwill,
+  ScheduledNotificationRecord,
 } from '../src/types/countdown.ts';
 import {
   DEFAULT_MILESTONES,
+  computeParticipantArrivalUtcMs,
   isValidIanaTimeZone,
 } from '../src/lib/countdowns/countdownEngine.ts';
+import {
+  GOODWILL_TEMPLATES,
+  getDefaultGoodwillConfig,
+  sanitizeGoodwillText,
+} from '../src/lib/countdowns/goodwillEngine.ts';
 import {
   buildInitialGeneralEvents,
   createEmptyCountdownMetrics as emptyMetrics,
@@ -99,6 +114,11 @@ interface PersistedCountdownDb {
   stageReactions?: Record<string, Record<string, number>>; // eventId -> emoji -> count
   auditLogs: CountdownAuditLogEntry[];
   animationConfig?: PublishedAnimationConfig;
+  pushSubscriptions?: Record<string, ParticipantPushSubscriptionRecord>; // id -> record
+  scheduledNotifications?: ScheduledNotificationRecord[];
+  celebrationDeliveries?: CelebrationDelivery[];
+  participantPrefs?: Record<string, CountdownParticipantPreferences>; // participantId -> prefs
+  operationalErrors?: OperationalErrorRecord[];
 }
 
 export function sanitizePlainText(value: unknown, maxLen: number): string {
@@ -225,6 +245,11 @@ export class CountdownStore {
           stageReactions: parsed.stageReactions || {},
           auditLogs: parsed.auditLogs || [],
           animationConfig: parsed.animationConfig,
+          pushSubscriptions: parsed.pushSubscriptions || {},
+          scheduledNotifications: parsed.scheduledNotifications || [],
+          celebrationDeliveries: parsed.celebrationDeliveries || [],
+          participantPrefs: parsed.participantPrefs || {},
+          operationalErrors: parsed.operationalErrors || [],
         };
       }
     } catch {
@@ -241,12 +266,32 @@ export class CountdownStore {
       const byId = new Map(defaults.map(e => [e.id, e]));
       let dirty = false;
       for (let i = 0; i < this.db.events.length; i += 1) {
-        const cur = this.db.events[i];
+        let cur = this.db.events[i];
         const def = byId.get(cur.id);
         if (def?.story && !cur.story) {
-          this.db.events[i] = { ...cur, story: def.story };
+          cur = { ...cur, story: def.story };
           dirty = true;
         }
+        // Migrate legacy New Year 2027 default to participant local midnight (Module 2)
+        if (
+          cur.id === 'gen-new-year-2027' &&
+          cur.timingMode === 'selected-location' &&
+          cur.timeZone === 'Africa/Lagos' &&
+          cur.locationLabel === 'Global · Choose your midnight city'
+        ) {
+          cur = {
+            ...cur,
+            timingMode: 'local-time',
+            timeZone: 'UTC',
+            locationLabel: 'Your local midnight · Timezone-aware',
+          };
+          dirty = true;
+        }
+        if (!cur.goodwillConfig) {
+          cur = { ...cur, goodwillConfig: getDefaultGoodwillConfig(cur) };
+          dirty = true;
+        }
+        this.db.events[i] = cur;
       }
       if (dirty) await this.persist();
     }
@@ -1246,7 +1291,11 @@ export class CountdownStore {
       displayName?: string;
       showDisplayName?: boolean;
       countryCode?: string;
+      timeZone?: string;
+      isAuthenticated?: boolean;
+      authUid?: string;
       notificationsEnabled?: boolean;
+      notificationPrefs?: Partial<CountdownParticipantPreferences>;
       inviteToken?: string;
       passcodeToken?: string;
       ownerSecret?: string;
@@ -1277,24 +1326,64 @@ export class CountdownStore {
 
     if (!this.db.members[eventId]) this.db.members[eventId] = {};
     const existing = this.db.members[eventId][params.participantId];
-    const nowIso = new Date().toISOString();
-    const safeName = sanitizePlainText(params.displayName, 60) || 'Community Member';
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const safeName = sanitizePlainText(params.displayName, 60) || existing?.displayName || 'Community Member';
     const safeCountry =
       typeof params.countryCode === 'string' && /^[A-Z]{2}$/.test(params.countryCode.trim().toUpperCase())
         ? params.countryCode.trim().toUpperCase()
         : undefined;
+    const savedGlobalPrefs = this.db.participantPrefs?.[params.participantId];
+    const rawTz = params.timeZone || params.notificationPrefs?.timeZone || existing?.timeZone || savedGlobalPrefs?.timeZone || event.timeZone || 'UTC';
+    const safeTz = isValidIanaTimeZone(rawTz) ? rawTz : 'UTC';
+    const arrival = computeParticipantArrivalUtcMs(event, safeTz, nowMs);
+
+    const buildPrefs = (prev?: CountdownParticipantPreferences): CountdownParticipantPreferences => {
+      const incoming = params.notificationPrefs;
+      const base = prev || savedGlobalPrefs;
+      const enabled = incoming?.enabled ?? params.notificationsEnabled ?? base?.enabled ?? true;
+      return {
+        enabled,
+        channels: {
+          inApp: incoming?.channels?.inApp ?? base?.channels?.inApp ?? true,
+          webPush: incoming?.channels?.webPush ?? base?.channels?.webPush ?? true,
+        },
+        milestones: {
+          confirmation: incoming?.milestones?.confirmation ?? base?.milestones?.confirmation ?? true,
+          '1d': incoming?.milestones?.['1d'] ?? base?.milestones?.['1d'] ?? true,
+          '1h': incoming?.milestones?.['1h'] ?? base?.milestones?.['1h'] ?? true,
+          '10m': incoming?.milestones?.['10m'] ?? base?.milestones?.['10m'] ?? true,
+          '1m': incoming?.milestones?.['1m'] ?? base?.milestones?.['1m'] ?? true,
+          arrival: incoming?.milestones?.arrival ?? base?.milestones?.arrival ?? true,
+        },
+        quietHoursEnabled: incoming?.quietHoursEnabled ?? base?.quietHoursEnabled ?? false,
+        quietHoursStart: Math.max(0, Math.min(23, Number(incoming?.quietHoursStart ?? base?.quietHoursStart ?? 22))),
+        quietHoursEnd: Math.max(0, Math.min(23, Number(incoming?.quietHoursEnd ?? base?.quietHoursEnd ?? 7))),
+        timeZone: safeTz,
+        updatedAt: nowIso,
+      };
+    };
 
     if (existing) {
-      // Idempotent join: update display preferences without duplicating membership or incrementing count!
+      const nextPrefs = buildPrefs(existing.notificationPrefs);
       const updated: CountdownMemberRecord = {
         ...existing,
         displayName: safeName,
         showDisplayName: params.showDisplayName ?? existing.showDisplayName,
         countryCode: safeCountry ?? existing.countryCode,
-        notificationsEnabled: params.notificationsEnabled ?? existing.notificationsEnabled,
+        timeZone: safeTz,
+        arrivalUtc: arrival.arrivalUtc,
+        occurrenceKey: arrival.occurrenceKey,
+        status: existing.celebrationDeliveredAt ? 'celebrated' : 'active',
+        isAuthenticated: params.isAuthenticated ?? existing.isAuthenticated,
+        authUid: params.authUid ? sanitizePlainText(params.authUid, 128) : existing.authUid,
+        notificationsEnabled: nextPrefs.enabled,
+        notificationPrefs: nextPrefs,
         updatedAt: nowIso,
       };
       this.db.members[eventId][params.participantId] = updated;
+      if (!this.db.participantPrefs) this.db.participantPrefs = {};
+      this.db.participantPrefs[params.participantId] = nextPrefs;
       await this.persist();
       return { event: this.hydrateEventMetrics(event), membership: updated, alreadyJoined: true };
     }
@@ -1304,17 +1393,27 @@ export class CountdownStore {
       this.db.invitations[params.inviteToken].uses += 1;
     }
 
+    const nextPrefs = buildPrefs();
     const membership: CountdownMemberRecord = {
       eventId,
       participantId: params.participantId,
       displayName: safeName,
       showDisplayName: params.showDisplayName !== false,
       countryCode: safeCountry,
-      notificationsEnabled: params.notificationsEnabled !== false,
+      timeZone: safeTz,
+      arrivalUtc: arrival.arrivalUtc,
+      occurrenceKey: arrival.occurrenceKey,
+      status: 'active',
+      isAuthenticated: Boolean(params.isAuthenticated || params.authUid),
+      authUid: params.authUid ? sanitizePlainText(params.authUid, 128) : undefined,
+      notificationsEnabled: nextPrefs.enabled,
+      notificationPrefs: nextPrefs,
       joinedAt: nowIso,
       updatedAt: nowIso,
     };
     this.db.members[eventId][params.participantId] = membership;
+    if (!this.db.participantPrefs) this.db.participantPrefs = {};
+    this.db.participantPrefs[params.participantId] = nextPrefs;
     await this.persist();
     return { event: this.hydrateEventMetrics(event), membership, alreadyJoined: false };
   }
@@ -2449,5 +2548,681 @@ export class CountdownStore {
     });
     await this.persist();
     return published;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Modules 1–8: Timezone-Aware Participants, Push Subscriptions, Scheduler
+  // Notifications, Celebration Deliveries, Goodwill Config & Ops Monitoring
+  // ---------------------------------------------------------------------------
+
+  getAllRawEvents(): CountdownEvent[] {
+    return this.db.events;
+  }
+
+  getEventMemberRecords(eventId: string): CountdownMemberRecord[] {
+    const map = this.db.members[eventId];
+    return map ? Object.values(map) : [];
+  }
+
+  getEventMembershipForParticipant(eventId: string, participantId: string): CountdownMemberRecord | null {
+    const resolved = this.resolveEventRecord(eventId);
+    if (!resolved) return null;
+    return this.db.members[resolved.id]?.[participantId] || null;
+  }
+
+  async updateMemberArrivalMeta(
+    eventId: string,
+    participantId: string,
+    meta: { timeZone: string; arrivalUtc: string; occurrenceKey: string }
+  ): Promise<void> {
+    const rec = this.db.members[eventId]?.[participantId];
+    if (!rec) return;
+    rec.timeZone = meta.timeZone;
+    rec.arrivalUtc = meta.arrivalUtc;
+    rec.occurrenceKey = meta.occurrenceKey;
+    rec.updatedAt = new Date().toISOString();
+    await this.persist();
+  }
+
+  async updateMemberCelebrationDelivered(
+    eventId: string,
+    participantId: string,
+    deliveredAtIso: string
+  ): Promise<void> {
+    const rec = this.db.members[eventId]?.[participantId];
+    if (!rec) return;
+    rec.celebrationDeliveredAt = deliveredAtIso;
+    rec.status = 'celebrated';
+    rec.updatedAt = deliveredAtIso;
+    await this.persist();
+  }
+
+  async getParticipantPreferences(participantId: string): Promise<CountdownParticipantPreferences> {
+    await this.init();
+    const existing = this.db.participantPrefs?.[participantId];
+    if (existing) return existing;
+    return {
+      enabled: true,
+      channels: { inApp: true, webPush: true },
+      milestones: {
+        confirmation: true,
+        '1d': true,
+        '1h': true,
+        '10m': true,
+        '1m': true,
+        arrival: true,
+      },
+      quietHoursEnabled: false,
+      quietHoursStart: 22,
+      quietHoursEnd: 7,
+      timeZone: 'UTC',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async saveParticipantPreferences(
+    participantId: string,
+    input: Partial<CountdownParticipantPreferences>
+  ): Promise<CountdownParticipantPreferences> {
+    await this.init();
+    if (!isValidSafeCountdownId(participantId)) {
+      throw new Error('Invalid participant identifier.');
+    }
+    const prev = await this.getParticipantPreferences(participantId);
+    const nextTz = input.timeZone && isValidIanaTimeZone(input.timeZone) ? input.timeZone : prev.timeZone;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const next: CountdownParticipantPreferences = {
+      enabled: input.enabled ?? prev.enabled,
+      channels: {
+        inApp: input.channels?.inApp ?? prev.channels.inApp,
+        webPush: input.channels?.webPush ?? prev.channels.webPush,
+      },
+      milestones: {
+        confirmation: input.milestones?.confirmation ?? prev.milestones.confirmation,
+        '1d': input.milestones?.['1d'] ?? prev.milestones['1d'],
+        '1h': input.milestones?.['1h'] ?? prev.milestones['1h'],
+        '10m': input.milestones?.['10m'] ?? prev.milestones['10m'],
+        '1m': input.milestones?.['1m'] ?? prev.milestones['1m'],
+        arrival: input.milestones?.arrival ?? prev.milestones.arrival,
+      },
+      quietHoursEnabled: input.quietHoursEnabled ?? prev.quietHoursEnabled,
+      quietHoursStart: Math.max(0, Math.min(23, Math.floor(Number(input.quietHoursStart ?? prev.quietHoursStart)))),
+      quietHoursEnd: Math.max(0, Math.min(23, Math.floor(Number(input.quietHoursEnd ?? prev.quietHoursEnd)))),
+      timeZone: nextTz,
+      updatedAt: nowIso,
+    };
+    if (!this.db.participantPrefs) this.db.participantPrefs = {};
+    this.db.participantPrefs[participantId] = next;
+
+    // Sync preferences & recalculate arrival UTC across all joined events for this participant
+    for (const event of this.db.events) {
+      const rec = this.db.members[event.id]?.[participantId];
+      if (!rec) continue;
+      const arrival = computeParticipantArrivalUtcMs(event, nextTz, nowMs);
+      rec.timeZone = arrival.effectiveTimeZone;
+      rec.arrivalUtc = arrival.arrivalUtc;
+      rec.occurrenceKey = arrival.occurrenceKey;
+      rec.notificationsEnabled = next.enabled;
+      rec.notificationPrefs = next;
+      rec.updatedAt = nowIso;
+    }
+
+    await this.persist();
+    return next;
+  }
+
+  async updateMemberTimezoneAndPrefs(
+    eventId: string,
+    participantId: string,
+    input: { timeZone?: string; notificationPrefs?: Partial<CountdownParticipantPreferences>; displayName?: string }
+  ): Promise<CountdownMemberRecord> {
+    await this.init();
+    const event = this.resolveEventRecord(eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const existing = this.db.members[event.id]?.[participantId];
+    if (!existing) {
+      const err = new Error('Participant membership not found for this countdown.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const candidateTz = input.timeZone || input.notificationPrefs?.timeZone || existing.timeZone || 'UTC';
+    if (!isValidIanaTimeZone(candidateTz)) {
+      const err = new Error(`Invalid IANA timezone identifier: ${candidateTz}`);
+      (err as { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+    const prevPrefs = existing.notificationPrefs || (await this.getParticipantPreferences(participantId));
+    const nextPrefs: CountdownParticipantPreferences = {
+      enabled: input.notificationPrefs?.enabled ?? prevPrefs.enabled,
+      channels: {
+        inApp: input.notificationPrefs?.channels?.inApp ?? prevPrefs.channels.inApp,
+        webPush: input.notificationPrefs?.channels?.webPush ?? prevPrefs.channels.webPush,
+      },
+      milestones: {
+        confirmation: input.notificationPrefs?.milestones?.confirmation ?? prevPrefs.milestones.confirmation,
+        '1d': input.notificationPrefs?.milestones?.['1d'] ?? prevPrefs.milestones['1d'],
+        '1h': input.notificationPrefs?.milestones?.['1h'] ?? prevPrefs.milestones['1h'],
+        '10m': input.notificationPrefs?.milestones?.['10m'] ?? prevPrefs.milestones['10m'],
+        '1m': input.notificationPrefs?.milestones?.['1m'] ?? prevPrefs.milestones['1m'],
+        arrival: input.notificationPrefs?.milestones?.arrival ?? prevPrefs.milestones.arrival,
+      },
+      quietHoursEnabled: input.notificationPrefs?.quietHoursEnabled ?? prevPrefs.quietHoursEnabled,
+      quietHoursStart: Math.max(0, Math.min(23, Math.floor(Number(input.notificationPrefs?.quietHoursStart ?? prevPrefs.quietHoursStart)))),
+      quietHoursEnd: Math.max(0, Math.min(23, Math.floor(Number(input.notificationPrefs?.quietHoursEnd ?? prevPrefs.quietHoursEnd)))),
+      timeZone: candidateTz,
+      updatedAt: nowIso,
+    };
+
+    const arrival = computeParticipantArrivalUtcMs(event, candidateTz, nowMs);
+    const updated: CountdownMemberRecord = {
+      ...existing,
+      displayName: input.displayName ? sanitizePlainText(input.displayName, 60) || existing.displayName : existing.displayName,
+      timeZone: arrival.effectiveTimeZone,
+      arrivalUtc: arrival.arrivalUtc,
+      occurrenceKey: arrival.occurrenceKey,
+      notificationsEnabled: nextPrefs.enabled,
+      notificationPrefs: nextPrefs,
+      updatedAt: nowIso,
+    };
+    this.db.members[event.id][participantId] = updated;
+    if (!this.db.participantPrefs) this.db.participantPrefs = {};
+    this.db.participantPrefs[participantId] = nextPrefs;
+    await this.persist();
+    return updated;
+  }
+
+  // Push Subscriptions
+  async savePushSubscription(params: {
+    participantId: string;
+    endpoint: string;
+    expirationTime?: number | null;
+    keys: { p256dh: string; auth: string };
+    userAgent?: string;
+  }): Promise<ParticipantPushSubscriptionRecord> {
+    await this.init();
+    if (!isValidSafeCountdownId(params.participantId)) {
+      throw new Error('Invalid participant identifier.');
+    }
+    if (!this.db.pushSubscriptions) this.db.pushSubscriptions = {};
+    const nowIso = new Date().toISOString();
+    const id = `push-${sha256(`${params.participantId}:${params.endpoint}`).slice(0, 16)}`;
+    const existing = this.db.pushSubscriptions[id];
+    const record: ParticipantPushSubscriptionRecord = {
+      id,
+      participantId: params.participantId,
+      endpoint: params.endpoint.trim(),
+      expirationTime: params.expirationTime ?? null,
+      keys: {
+        p256dh: String(params.keys.p256dh || '').trim(),
+        auth: String(params.keys.auth || '').trim(),
+      },
+      userAgent: params.userAgent ? sanitizePlainText(params.userAgent, 180) : existing?.userAgent,
+      active: true,
+      failureCount: 0,
+      lastError: undefined,
+      lastSentAt: existing?.lastSentAt,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    this.db.pushSubscriptions[id] = record;
+    await this.persist();
+    return record;
+  }
+
+  async removePushSubscription(participantId: string, endpoint: string): Promise<boolean> {
+    await this.init();
+    if (!this.db.pushSubscriptions) return false;
+    const id = `push-${sha256(`${participantId}:${endpoint.trim()}`).slice(0, 16)}`;
+    if (this.db.pushSubscriptions[id]) {
+      delete this.db.pushSubscriptions[id];
+      await this.persist();
+      return true;
+    }
+    return false;
+  }
+
+  async listPushSubscriptionsForParticipant(participantId: string): Promise<ParticipantPushSubscriptionRecord[]> {
+    await this.init();
+    return Object.values(this.db.pushSubscriptions || {}).filter(s => s.participantId === participantId);
+  }
+
+  async listActivePushSubscriptionsForParticipant(participantId: string): Promise<ParticipantPushSubscriptionRecord[]> {
+    const all = await this.listPushSubscriptionsForParticipant(participantId);
+    return all.filter(s => s.active);
+  }
+
+  async markPushSubscriptionResult(
+    id: string,
+    result: { ok: boolean; expired?: boolean; error?: string }
+  ): Promise<void> {
+    const sub = this.db.pushSubscriptions?.[id];
+    if (!sub) return;
+    const nowIso = new Date().toISOString();
+    if (result.ok) {
+      sub.active = true;
+      sub.failureCount = 0;
+      sub.lastError = undefined;
+      sub.lastSentAt = nowIso;
+    } else if (result.expired) {
+      sub.active = false;
+      sub.lastError = result.error || 'Push subscription expired (410/404).';
+    } else {
+      sub.failureCount += 1;
+      sub.lastError = result.error || 'Delivery error.';
+      if (sub.failureCount >= 5) {
+        sub.active = false;
+      }
+    }
+    sub.updatedAt = nowIso;
+    await this.persist();
+  }
+
+  // Scheduled Notifications (Idempotent persistence)
+  findScheduledNotificationByKey(deliveryKey: string): ScheduledNotificationRecord | undefined {
+    return (this.db.scheduledNotifications || []).find(n => n.deliveryKey === deliveryKey);
+  }
+
+  async upsertScheduledNotification(record: ScheduledNotificationRecord): Promise<ScheduledNotificationRecord> {
+    await this.init();
+    if (!this.db.scheduledNotifications) this.db.scheduledNotifications = [];
+    const idx = this.db.scheduledNotifications.findIndex(n => n.deliveryKey === record.deliveryKey);
+    if (idx >= 0) {
+      this.db.scheduledNotifications[idx] = record;
+    } else {
+      this.db.scheduledNotifications.unshift(record);
+      if (this.db.scheduledNotifications.length > 5000) {
+        this.db.scheduledNotifications = this.db.scheduledNotifications.slice(0, 5000);
+      }
+    }
+    await this.persist();
+    return record;
+  }
+
+  listRetryableScheduledNotifications(nowMs: number): ScheduledNotificationRecord[] {
+    return (this.db.scheduledNotifications || []).filter(n => {
+      if (n.status !== 'failed') return false;
+      if (n.attempts >= n.maxAttempts) return false;
+      if (!n.nextRetryAt) return false;
+      return Date.parse(n.nextRetryAt) <= nowMs;
+    });
+  }
+
+  async listScheduledNotificationsForParticipant(participantId: string): Promise<ScheduledNotificationRecord[]> {
+    await this.init();
+    return (this.db.scheduledNotifications || [])
+      .filter(n => n.participantId === participantId && n.status !== 'skipped')
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  async markScheduledNotificationRead(participantId: string, notificationId: string): Promise<boolean> {
+    await this.init();
+    const item = (this.db.scheduledNotifications || []).find(
+      n => n.id === notificationId && n.participantId === participantId
+    );
+    if (!item) return false;
+    item.read = true;
+    item.updatedAt = new Date().toISOString();
+    await this.persist();
+    return true;
+  }
+
+  async markAllScheduledNotificationsRead(participantId: string): Promise<number> {
+    await this.init();
+    let count = 0;
+    const nowIso = new Date().toISOString();
+    for (const item of this.db.scheduledNotifications || []) {
+      if (item.participantId === participantId && !item.read) {
+        item.read = true;
+        item.updatedAt = nowIso;
+        count += 1;
+      }
+    }
+    if (count > 0) await this.persist();
+    return count;
+  }
+
+  // Celebration Deliveries (Permanent Keepsake Inbox records)
+  findCelebrationByKey(deliveryKey: string): CelebrationDelivery | undefined {
+    return (this.db.celebrationDeliveries || []).find(c => c.deliveryKey === deliveryKey);
+  }
+
+  async upsertCelebrationDelivery(record: CelebrationDelivery): Promise<CelebrationDelivery> {
+    await this.init();
+    if (!this.db.celebrationDeliveries) this.db.celebrationDeliveries = [];
+    const idx = this.db.celebrationDeliveries.findIndex(c => c.deliveryKey === record.deliveryKey);
+    if (idx >= 0) {
+      this.db.celebrationDeliveries[idx] = record;
+    } else {
+      this.db.celebrationDeliveries.unshift(record);
+    }
+    await this.persist();
+    return record;
+  }
+
+  async listCelebrationsForParticipant(participantId: string): Promise<CelebrationDelivery[]> {
+    await this.init();
+    return (this.db.celebrationDeliveries || [])
+      .filter(c => c.participantId === participantId)
+      .sort((a, b) => Date.parse(b.deliveredAt) - Date.parse(a.deliveredAt));
+  }
+
+  async getCelebrationByIdForParticipant(id: string, participantId: string): Promise<CelebrationDelivery | null> {
+    await this.init();
+    const rec = (this.db.celebrationDeliveries || []).find(
+      c => c.id === id && c.participantId === participantId
+    );
+    return rec || null;
+  }
+
+  async markCelebrationSeen(id: string, participantId: string): Promise<CelebrationDelivery | null> {
+    const rec = await this.getCelebrationByIdForParticipant(id, participantId);
+    if (!rec) return null;
+    const nowIso = new Date().toISOString();
+    rec.seenAt = rec.seenAt || nowIso;
+    rec.readAt = rec.readAt || nowIso;
+    await this.persist();
+    return rec;
+  }
+
+  async markCelebrationRead(id: string, participantId: string, read: boolean): Promise<CelebrationDelivery | null> {
+    const rec = await this.getCelebrationByIdForParticipant(id, participantId);
+    if (!rec) return null;
+    rec.readAt = read ? (rec.readAt || new Date().toISOString()) : undefined;
+    await this.persist();
+    return rec;
+  }
+
+  async toggleCelebrationSaved(id: string, participantId: string, saved?: boolean): Promise<CelebrationDelivery | null> {
+    const rec = await this.getCelebrationByIdForParticipant(id, participantId);
+    if (!rec) return null;
+    rec.saved = typeof saved === 'boolean' ? saved : !rec.saved;
+    await this.persist();
+    return rec;
+  }
+
+  async incrementCelebrationShared(id: string, participantId: string): Promise<CelebrationDelivery | null> {
+    const rec = await this.getCelebrationByIdForParticipant(id, participantId);
+    if (!rec) return null;
+    rec.sharedCount = (rec.sharedCount || 0) + 1;
+    await this.persist();
+    return rec;
+  }
+
+  // Goodwill Config, Templates, Versions & Pre-generated Personalised AI Messages
+  async saveEventGoodwillConfig(
+    eventId: string,
+    input: Partial<GoodwillMessageConfig> & { note?: string },
+    admin: { actorId: string; actorLabel: string }
+  ): Promise<CountdownEvent> {
+    await this.init();
+    const event = this.resolveEventRecord(eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const nowIso = new Date().toISOString();
+    const prev = event.goodwillConfig || getDefaultGoodwillConfig(event);
+    const nextVersionNumber = (prev.versionNumber || 1) + 1;
+
+    const validSources = new Set<GoodwillMessageSource>([
+      'official-approved',
+      'prepared-template',
+      'ai-prepared',
+    ]);
+    const activeSource: GoodwillMessageSource =
+      input.activeSource && validSources.has(input.activeSource) ? input.activeSource : prev.activeSource;
+    const selectedTemplateId: GoodwillTemplateId =
+      input.selectedTemplateId && Object.prototype.hasOwnProperty.call(GOODWILL_TEMPLATES, input.selectedTemplateId)
+        ? input.selectedTemplateId
+        : prev.selectedTemplateId;
+
+    const archivedVersion = {
+      versionId: `gwv-${crypto.randomBytes(5).toString('hex')}`,
+      versionNumber: prev.versionNumber || 1,
+      source: prev.activeSource,
+      heading: prev.heading,
+      greetingLine: prev.greetingLine,
+      bodyParagraphs: [...prev.bodyParagraphs],
+      branding: { ...prev.branding },
+      savedAt: nowIso,
+      savedBy: admin.actorLabel,
+      note: input.note ? sanitizePlainText(input.note, 140) : 'Archived before update',
+    };
+
+    const nextConfig: GoodwillMessageConfig = {
+      enabled: input.enabled ?? prev.enabled,
+      activeSource,
+      approvalStatus: input.approvalStatus === 'draft' ? 'draft' : 'approved',
+      selectedTemplateId,
+      heading: sanitizeGoodwillText(input.heading ?? prev.heading, 140) || prev.heading,
+      greetingLine: sanitizeGoodwillText(input.greetingLine ?? prev.greetingLine, 160) || prev.greetingLine,
+      bodyParagraphs: Array.isArray(input.bodyParagraphs)
+        ? input.bodyParagraphs.map(p => sanitizeGoodwillText(p, 1000)).filter(Boolean).slice(0, 6)
+        : prev.bodyParagraphs,
+      branding: {
+        brandName: sanitizeGoodwillText(input.branding?.brandName ?? prev.branding.brandName, 80) || 'A Year of Us',
+        brandSubtitle: sanitizeGoodwillText(input.branding?.brandSubtitle ?? prev.branding.brandSubtitle, 100),
+        signature: sanitizeGoodwillText(input.branding?.signature ?? prev.branding.signature, 120),
+        accentColor: sanitizePlainText(input.branding?.accentColor ?? prev.branding.accentColor ?? '#e2bc72', 24),
+        badgeText: sanitizeGoodwillText(input.branding?.badgeText ?? prev.branding.badgeText, 40),
+      },
+      allowAiPersonalization: input.allowAiPersonalization ?? prev.allowAiPersonalization,
+      aiPromptContext: sanitizeGoodwillText(input.aiPromptContext ?? prev.aiPromptContext ?? '', 600),
+      reminderTemplates: input.reminderTemplates
+        ? Object.fromEntries(
+            Object.entries(input.reminderTemplates)
+              .filter(([k]) => ['confirmation', '1d', '1h', '10m', '1m', 'arrival'].includes(k))
+              .map(([k, v]) => [
+                k,
+                {
+                  headline: sanitizeGoodwillText(v?.headline, 120),
+                  body: sanitizeGoodwillText(v?.body, 320),
+                },
+              ])
+          )
+        : prev.reminderTemplates,
+      versionNumber: nextVersionNumber,
+      versions: [archivedVersion, ...(prev.versions || [])].slice(0, 20),
+      updatedAt: nowIso,
+      updatedBy: admin.actorLabel,
+    };
+
+    event.goodwillConfig = nextConfig;
+    event.updatedAt = nowIso;
+    this.appendAudit({
+      actorId: admin.actorId,
+      actorLabel: admin.actorLabel,
+      action: 'goodwill.update',
+      targetType: 'goodwill',
+      targetId: event.id,
+      summary: `Updated goodwill message for “${event.title}” (v${nextVersionNumber}, source: ${activeSource}).`,
+    });
+    await this.persist();
+    return this.hydrateEventMetrics(event);
+  }
+
+  async restoreEventGoodwillVersion(
+    eventId: string,
+    versionId: string,
+    admin: { actorId: string; actorLabel: string }
+  ): Promise<CountdownEvent> {
+    await this.init();
+    const event = this.resolveEventRecord(eventId);
+    if (!event || !event.goodwillConfig) {
+      const err = new Error('Event goodwill configuration not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const target = event.goodwillConfig.versions.find(v => v.versionId === versionId);
+    if (!target) {
+      const err = new Error('Goodwill version not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    return this.saveEventGoodwillConfig(
+      event.id,
+      {
+        activeSource: target.source,
+        heading: target.heading,
+        greetingLine: target.greetingLine,
+        bodyParagraphs: target.bodyParagraphs,
+        branding: target.branding,
+        approvalStatus: 'approved',
+        note: `Restored from v${target.versionNumber}`,
+      },
+      admin
+    );
+  }
+
+  async saveMemberPreparedPersonalGoodwill(
+    eventId: string,
+    participantId: string,
+    prepared: PreparedPersonalGoodwill
+  ): Promise<void> {
+    await this.init();
+    const event = this.resolveEventRecord(eventId);
+    if (!event) return;
+    const rec = this.db.members[event.id]?.[participantId];
+    if (!rec) return;
+    rec.preparedPersonalMessage = prepared;
+    rec.updatedAt = new Date().toISOString();
+    await this.persist();
+  }
+
+  // Operational Errors & Admin Monitoring (real records only)
+  async recordOperationalError(entry: Omit<OperationalErrorRecord, 'id' | 'createdAt'>): Promise<OperationalErrorRecord> {
+    await this.init();
+    if (!this.db.operationalErrors) this.db.operationalErrors = [];
+    const rec: OperationalErrorRecord = {
+      id: `err-${crypto.randomBytes(5).toString('hex')}`,
+      scope: entry.scope,
+      severity: entry.severity,
+      eventId: entry.eventId,
+      participantId: entry.participantId,
+      message: sanitizePlainText(entry.message, 300),
+      details: entry.details ? sanitizePlainText(entry.details, 600) : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.operationalErrors.unshift(rec);
+    if (this.db.operationalErrors.length > 200) {
+      this.db.operationalErrors = this.db.operationalErrors.slice(0, 200);
+    }
+    await this.persist();
+    return rec;
+  }
+
+  async getAdminParticipants(eventId?: string) {
+    await this.init();
+    const events = eventId
+      ? this.db.events.filter(e => e.id === eventId || e.slug === eventId)
+      : this.db.events;
+    const rows: Array<{
+      eventId: string;
+      eventTitle: string;
+      timingMode: string;
+      participantId: string;
+      displayName: string;
+      timeZone: string;
+      arrivalUtc: string;
+      status: string;
+      isAuthenticated: boolean;
+      notificationsEnabled: boolean;
+      pushSubscriptionCount: number;
+      hasPreparedAiMessage: boolean;
+      celebrationDeliveredAt?: string;
+      joinedAt: string;
+      updatedAt: string;
+    }> = [];
+    const nowMs = Date.now();
+    for (const ev of events) {
+      for (const m of Object.values(this.db.members[ev.id] || {})) {
+        const tz = m.timeZone || ev.timeZone || 'UTC';
+        const arrival = computeParticipantArrivalUtcMs(ev, tz, nowMs);
+        const subs = Object.values(this.db.pushSubscriptions || {}).filter(
+          s => s.participantId === m.participantId && s.active
+        );
+        rows.push({
+          eventId: ev.id,
+          eventTitle: ev.title,
+          timingMode: ev.timingMode,
+          participantId: m.participantId,
+          displayName: m.displayName,
+          timeZone: arrival.effectiveTimeZone,
+          arrivalUtc: m.arrivalUtc || arrival.arrivalUtc,
+          status: m.status || (m.celebrationDeliveredAt ? 'celebrated' : 'active'),
+          isAuthenticated: Boolean(m.isAuthenticated || m.authUid),
+          notificationsEnabled: m.notificationsEnabled !== false,
+          pushSubscriptionCount: subs.length,
+          hasPreparedAiMessage: Boolean(m.preparedPersonalMessage),
+          celebrationDeliveredAt: m.celebrationDeliveredAt,
+          joinedAt: m.joinedAt,
+          updatedAt: m.updatedAt,
+        });
+      }
+    }
+    rows.sort((a, b) => Date.parse(b.joinedAt) - Date.parse(a.joinedAt));
+    return rows;
+  }
+
+  async getAdminDeliveryMonitor() {
+    await this.init();
+    const notifications = this.db.scheduledNotifications || [];
+    const celebrations = this.db.celebrationDeliveries || [];
+    const pushSubs = Object.values(this.db.pushSubscriptions || {});
+    const errors = this.db.operationalErrors || [];
+    return {
+      counts: {
+        totalNotifications: notifications.length,
+        deliveredNotifications: notifications.filter(n => n.status === 'delivered' || n.status === 'sent').length,
+        failedNotifications: notifications.filter(n => n.status === 'failed').length,
+        deferredNotifications: notifications.filter(n => n.status === 'deferred-quiet-hours').length,
+        expiredNotifications: notifications.filter(n => n.status === 'expired').length,
+        skippedNotifications: notifications.filter(n => n.status === 'skipped').length,
+        totalCelebrations: celebrations.length,
+        unseenCelebrations: celebrations.filter(c => !c.seenAt).length,
+        savedCelebrations: celebrations.filter(c => c.saved).length,
+        activePushSubscriptions: pushSubs.filter(s => s.active).length,
+        expiredPushSubscriptions: pushSubs.filter(s => !s.active).length,
+        operationalErrorCount: errors.length,
+      },
+      notifications: notifications.slice(0, 100),
+      celebrations: celebrations.slice(0, 100),
+      errors: errors.slice(0, 50),
+    };
+  }
+
+  async queueNotificationRetry(
+    notificationId: string,
+    admin: { actorId: string; actorLabel: string }
+  ): Promise<ScheduledNotificationRecord> {
+    await this.init();
+    const rec = (this.db.scheduledNotifications || []).find(n => n.id === notificationId);
+    if (!rec) {
+      const err = new Error('Notification record not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    rec.status = 'failed';
+    rec.attempts = Math.min(rec.attempts, rec.maxAttempts - 1);
+    rec.nextRetryAt = new Date().toISOString();
+    rec.updatedAt = new Date().toISOString();
+    this.appendAudit({
+      actorId: admin.actorId,
+      actorLabel: admin.actorLabel,
+      action: 'scheduler.retry',
+      targetType: 'scheduler',
+      targetId: notificationId,
+      summary: `Queued retry for ${rec.milestone} notification to ${rec.participantId}.`,
+    });
+    await this.persist();
+    return rec;
   }
 }

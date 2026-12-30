@@ -1,4 +1,5 @@
 import type {
+  CelebrationDelivery,
   CountdownAuditLogEntry,
   CountdownEvent,
   CountdownGroup,
@@ -7,9 +8,14 @@ import type {
   CountdownMemberRecord,
   CountdownNotificationPrefs,
   CountdownNotificationRecord,
+  CountdownParticipantPreferences,
   CountdownStoryProfile,
   CountdownWish,
   CountdownWishReport,
+  GoodwillMessageConfig,
+  OperationalErrorRecord,
+  PreparedPersonalGoodwill,
+  ScheduledNotificationRecord,
 } from '../../types/countdown';
 import {
   getAuthoritativeNowMs,
@@ -608,21 +614,35 @@ export async function joinCountdown(
     showDisplayName?: boolean;
     countryCode?: string;
     notificationsEnabled?: boolean;
+    timeZone?: string;
+    isAuthenticated?: boolean;
+    authUid?: string;
+    notificationPrefs?: Partial<CountdownParticipantPreferences>;
     inviteToken?: string;
   },
   firebaseUid?: string | null
-): Promise<{ event: CountdownEvent; membership: CountdownMemberRecord; alreadyJoined: boolean }> {
+): Promise<{
+  event: CountdownEvent;
+  membership: CountdownMemberRecord;
+  alreadyJoined: boolean;
+  confirmationNotification?: ScheduledNotificationRecord | null;
+}> {
   const participantId = getOrCreateParticipantId(firebaseUid);
   try {
     const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/join`, {
       method: 'POST',
       headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        authUid: body.authUid || firebaseUid || undefined,
+        isAuthenticated: body.isAuthenticated ?? Boolean(firebaseUid),
+      }),
     });
     const result = await parseJsonOrThrow<{
       event: CountdownEvent;
       membership: CountdownMemberRecord;
       alreadyJoined: boolean;
+      confirmationNotification?: ScheduledNotificationRecord | null;
     }>(res);
     emitLocalSyncSignal(
       {
@@ -1106,6 +1126,341 @@ export async function triggerAdminCatalogSeed(): Promise<{
   totalGeneralEvents: number;
 }> {
   const res = await fetch('/api/countdowns/admin/seed-catalog', {
+    method: 'POST',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify({}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+// -----------------------------------------------------------------------------
+// Modules 1–8 Client APIs: Timezone Prefs, Server Notifications,
+// Permanent Celebration Inbox, Goodwill Engine & Operational Monitoring
+// -----------------------------------------------------------------------------
+
+export function isCountdownBackendOffline(): boolean {
+  const hint = getBackendMountedHint();
+  return Boolean(hint && !hint.available);
+}
+
+export async function fetchParticipantPreferences(
+  firebaseUid?: string | null
+): Promise<{ preferences: CountdownParticipantPreferences }> {
+  const res = await fetch('/api/countdowns/preferences', {
+    headers: buildHeaders({ firebaseUid }),
+    cache: 'no-store',
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function saveParticipantPreferences(
+  prefs: Partial<CountdownParticipantPreferences>,
+  firebaseUid?: string | null
+): Promise<{ preferences: CountdownParticipantPreferences }> {
+  const res = await fetch('/api/countdowns/preferences', {
+    method: 'PUT',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify(prefs),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchEventMembership(
+  eventId: string,
+  firebaseUid?: string | null
+): Promise<{ membership: CountdownMemberRecord | null }> {
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/membership`, {
+      headers: buildHeaders({ firebaseUid }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch {
+    return { membership: null };
+  }
+}
+
+export async function updateEventMembership(
+  eventId: string,
+  body: {
+    timeZone?: string;
+    displayName?: string;
+    notificationPrefs?: Partial<CountdownParticipantPreferences>;
+  },
+  firebaseUid?: string | null
+): Promise<{ membership: CountdownMemberRecord }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/membership`, {
+    method: 'PATCH',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify(body),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchServerNotifications(
+  firebaseUid?: string | null
+): Promise<{ notifications: ScheduledNotificationRecord[]; unreadCount: number }> {
+  try {
+    const res = await fetch('/api/countdowns/notifications', {
+      headers: buildHeaders({ firebaseUid }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch {
+    return { notifications: [], unreadCount: 0 };
+  }
+}
+
+export async function markServerNotificationRead(
+  notificationId: string,
+  firebaseUid?: string | null
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/countdowns/notifications/${encodeURIComponent(notificationId)}/read`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function markAllServerNotificationsRead(
+  firebaseUid?: string | null
+): Promise<{ ok: boolean; markedCount: number }> {
+  const res = await fetch('/api/countdowns/notifications/read-all', {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export interface CelebrationInboxResponse {
+  celebrations: CelebrationDelivery[];
+  counts: {
+    total: number;
+    unseen: number;
+    unread: number;
+    saved: number;
+  };
+  offlineFallback?: boolean;
+}
+
+export async function fetchCelebrationInbox(
+  firebaseUid?: string | null
+): Promise<CelebrationInboxResponse> {
+  try {
+    const res = await fetch('/api/countdowns/celebrations/inbox', {
+      headers: buildHeaders({ firebaseUid }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch {
+    return {
+      celebrations: [],
+      counts: { total: 0, unseen: 0, unread: 0, saved: 0 },
+      offlineFallback: true,
+    };
+  }
+}
+
+export async function fetchCelebrationById(
+  celebrationId: string,
+  firebaseUid?: string | null
+): Promise<{ celebration: CelebrationDelivery }> {
+  const res = await fetch(`/api/countdowns/celebrations/${encodeURIComponent(celebrationId)}`, {
+    headers: buildHeaders({ firebaseUid }),
+    cache: 'no-store',
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function markCelebrationSeen(
+  celebrationId: string,
+  firebaseUid?: string | null
+): Promise<{ celebration: CelebrationDelivery }> {
+  const res = await fetch(`/api/countdowns/celebrations/${encodeURIComponent(celebrationId)}/seen`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function markCelebrationRead(
+  celebrationId: string,
+  read: boolean,
+  firebaseUid?: string | null
+): Promise<{ celebration: CelebrationDelivery }> {
+  const res = await fetch(`/api/countdowns/celebrations/${encodeURIComponent(celebrationId)}/read`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({ read }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function toggleCelebrationSaved(
+  celebrationId: string,
+  saved?: boolean,
+  firebaseUid?: string | null
+): Promise<{ celebration: CelebrationDelivery }> {
+  const res = await fetch(`/api/countdowns/celebrations/${encodeURIComponent(celebrationId)}/save`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify(typeof saved === 'boolean' ? { saved } : {}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function recordCelebrationShare(
+  celebrationId: string,
+  firebaseUid?: string | null
+): Promise<{ celebration: CelebrationDelivery }> {
+  const res = await fetch(`/api/countdowns/celebrations/${encodeURIComponent(celebrationId)}/share`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function preparePersonalGoodwillAi(
+  eventId: string,
+  contextNote?: string,
+  firebaseUid?: string | null
+): Promise<{ prepared: PreparedPersonalGoodwill }> {
+  const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/goodwill/prepare`, {
+    method: 'POST',
+    headers: buildHeaders({ firebaseUid }),
+    body: JSON.stringify({ contextNote }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export interface AdminParticipantRow {
+  eventId: string;
+  eventTitle: string;
+  timingMode: string;
+  participantId: string;
+  displayName: string;
+  timeZone: string;
+  arrivalUtc: string;
+  status: string;
+  isAuthenticated: boolean;
+  notificationsEnabled: boolean;
+  pushSubscriptionCount: number;
+  hasPreparedAiMessage: boolean;
+  celebrationDeliveredAt?: string;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+export async function fetchAdminParticipants(eventId?: string): Promise<{ participants: AdminParticipantRow[] }> {
+  const qs = eventId ? `?eventId=${encodeURIComponent(eventId)}` : '';
+  const res = await fetch(`/api/countdowns/admin/participants${qs}`, {
+    headers: buildHeaders({ includeAdmin: true }),
+    cache: 'no-store',
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function saveAdminGoodwillConfig(
+  eventId: string,
+  config: Partial<GoodwillMessageConfig> & { note?: string }
+): Promise<{ event: CountdownEvent }> {
+  const res = await fetch(`/api/countdowns/admin/events/${encodeURIComponent(eventId)}/goodwill`, {
+    method: 'PUT',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify(config),
+  });
+  const data = await parseJsonOrThrow<{ event: CountdownEvent }>(res);
+  emitLocalSyncSignal({ kind: 'event-updated', event: data.event }, { broadcast: false });
+  return data;
+}
+
+export async function restoreAdminGoodwillVersion(
+  eventId: string,
+  versionId: string
+): Promise<{ event: CountdownEvent }> {
+  const res = await fetch(`/api/countdowns/admin/events/${encodeURIComponent(eventId)}/goodwill/restore`, {
+    method: 'POST',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify({ versionId }),
+  });
+  const data = await parseJsonOrThrow<{ event: CountdownEvent }>(res);
+  emitLocalSyncSignal({ kind: 'event-updated', event: data.event }, { broadcast: false });
+  return data;
+}
+
+export async function generateAdminGoodwillAiDraft(
+  eventId: string,
+  body: { brandName?: string; tone?: string; contextNote?: string }
+): Promise<{ draft: PreparedPersonalGoodwill }> {
+  const res = await fetch(`/api/countdowns/admin/events/${encodeURIComponent(eventId)}/goodwill/ai-draft`, {
+    method: 'POST',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify(body),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export interface AdminDeliveryMonitorResponse {
+  counts: {
+    totalNotifications: number;
+    deliveredNotifications: number;
+    failedNotifications: number;
+    deferredNotifications: number;
+    expiredNotifications: number;
+    skippedNotifications: number;
+    totalCelebrations: number;
+    unseenCelebrations: number;
+    savedCelebrations: number;
+    activePushSubscriptions: number;
+    expiredPushSubscriptions: number;
+    operationalErrorCount: number;
+  };
+  notifications: ScheduledNotificationRecord[];
+  celebrations: CelebrationDelivery[];
+  errors: OperationalErrorRecord[];
+  scheduler: {
+    running: boolean;
+    lastTick: {
+      ranAt: string;
+      eventsEvaluated: number;
+      participantsEvaluated: number;
+      remindersCreated: number;
+      remindersDelivered: number;
+      remindersRetried: number;
+      remindersFailed: number;
+      celebrationsCreated: number;
+      pushSent: number;
+      pushFailed: number;
+      pushExpired: number;
+    } | null;
+  };
+  aiConfigured: boolean;
+  pushVapidInfo: { configured: boolean; publicKey?: string; source?: string };
+}
+
+export async function fetchAdminDeliveryMonitor(): Promise<AdminDeliveryMonitorResponse> {
+  const res = await fetch('/api/countdowns/admin/monitor', {
+    headers: buildHeaders({ includeAdmin: true }),
+    cache: 'no-store',
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function retryAdminNotification(notificationId: string): Promise<{ notification: ScheduledNotificationRecord }> {
+  const res = await fetch(`/api/countdowns/admin/notifications/${encodeURIComponent(notificationId)}/retry`, {
+    method: 'POST',
+    headers: buildHeaders({ includeAdmin: true }),
+    body: JSON.stringify({}),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function triggerAdminSchedulerTick(): Promise<{ summary: AdminDeliveryMonitorResponse['scheduler']['lastTick'] }> {
+  const res = await fetch('/api/countdowns/admin/scheduler/run', {
     method: 'POST',
     headers: buildHeaders({ includeAdmin: true }),
     body: JSON.stringify({}),

@@ -27,7 +27,11 @@ export interface CountdownRealtimeEventMessage {
     | 'group:updated'
     | 'invitations:updated'
     | 'animations:updated'
-    | 'admin:overview_dirty';
+    | 'admin:overview_dirty'
+    | 'celebration:arrived'
+    | 'celebration:updated'
+    | 'notification:received'
+    | 'participant:updated';
   serverNowMs?: number;
   clientSentMs?: number;
   scope?: string;
