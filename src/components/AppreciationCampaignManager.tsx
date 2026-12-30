@@ -13,6 +13,7 @@ import { MediaPreview } from './MediaPreview';
 import QrCodeModal from './QrCodeModal';
 import AiStoryAssistant from './AiStoryAssistant';
 import { trackUsageEvent } from '../lib/usageTracker';
+import { copyTextSafely } from '../lib/shareEngine';
 
 type Props = {
   campaigns: AppreciationCampaign[];
@@ -240,10 +241,10 @@ export default function AppreciationCampaignManager({
     };
     const url = buildFragmentLink('share', payload as unknown as Record<string, unknown>);
     updateRecipient(rec.id, { fragmentShareUrl: url, status: rec.status === 'draft' ? 'ready' : rec.status });
-    try {
-      await navigator.clipboard.writeText(url);
+    const copied = await copyTextSafely(url);
+    if (copied.ok) {
       notify(`Text-only link copied for ${rec.name}.`);
-    } catch {
+    } else {
       notify(`Text-only link generated for ${rec.name}.`);
     }
   };

@@ -39,6 +39,7 @@ type DraftRecoveryMeta = {
 
 const DRAFT_RECOVERY_KEY = 'latest';
 import { buildFragmentLink, type PublicWrappedPayload } from '../lib/sharing';
+import { copyTextSafely } from '../lib/shareEngine';
 import { printHtmlDocument } from '../lib/printHtml';
 import { buildDefaultScenes, getSceneMediaIds } from '../lib/sceneHistory';
 import { deriveProjectSyncState, formatSyncStateLabel } from '../lib/storageProvider';
@@ -583,8 +584,8 @@ export default function WrappedStudio({
     try {
       const link = buildFragmentLink('share', payload as unknown as Record<string, unknown>);
       setLastTextLink(link);
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(link);
+      const copied = await copyTextSafely(link);
+      if (copied.ok) {
         notify('Text-only Wrapped link copied. Note: static text links carry text in the URL and cannot be remotely revoked.');
       } else {
         notify('Text-only Wrapped link generated below.');
@@ -1355,11 +1356,11 @@ export function SharedWrappedPage({ wrapped }: { wrapped: PublicWrappedPayload }
   const scenes = buildSlides(sharedProject, [], false);
   const currentScene = scenes[sceneIndex] || scenes[0];
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const res = await copyTextSafely(window.location.href);
+    if (res.ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       setCopied(false);
     }
   };

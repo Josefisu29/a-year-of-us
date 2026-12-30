@@ -5,12 +5,18 @@ import path from 'node:path';
 export type ShareDestinationType =
   | 'home'
   | 'explore'
+  | 'inbox'
+  | 'memories'
+  | 'events'
   | 'countdown'
   | 'celebration'
   | 'hosted'
   | 'rsvp'
   | 'circle'
   | 'campaign'
+  | 'album'
+  | 'guestbook'
+  | 'profile'
   | 'wrapped';
 
 export type AttributionModel = 'first-touch' | 'last-touch';
@@ -109,12 +115,18 @@ interface ShareStoreFile {
 const ALLOWED_DEST_TYPES = new Set<ShareDestinationType>([
   'home',
   'explore',
+  'inbox',
+  'memories',
+  'events',
   'countdown',
   'celebration',
   'hosted',
   'rsvp',
   'circle',
   'campaign',
+  'album',
+  'guestbook',
+  'profile',
   'wrapped',
 ]);
 
@@ -161,6 +173,9 @@ export function buildCanonicalPathFromDestination(dest: ShareDestination): strin
   if (!ALLOWED_DEST_TYPES.has(dest.type)) return null;
   if (dest.type === 'home') return '/';
   if (dest.type === 'explore') return '/#explore';
+  if (dest.type === 'inbox') return '/#inbox';
+  if (dest.type === 'memories') return '/#memories';
+  if (dest.type === 'events') return '/#events';
 
   const id = (dest.resourceId || '').trim();
   if (!id || !SAFE_ID_RE.test(id)) return null;
@@ -184,6 +199,12 @@ export function buildCanonicalPathFromDestination(dest: ShareDestination): strin
       return `/#live-circle=${encodeURIComponent(id)}`;
     case 'campaign':
       return `/#campaign=${encodeURIComponent(id)}`;
+    case 'album':
+      return `/#album=${encodeURIComponent(id)}`;
+    case 'guestbook':
+      return `/#guestbook=${encodeURIComponent(id)}`;
+    case 'profile':
+      return `/#profile=${encodeURIComponent(id)}`;
     case 'wrapped':
       return `/#share=${encodeURIComponent(id)}`;
     default:

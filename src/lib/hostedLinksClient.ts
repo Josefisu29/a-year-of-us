@@ -1,5 +1,6 @@
 import type { HostedLinkEntry, HostedLinkStatus, MediaAsset } from '../data/seed';
 import { getMediaBlob } from './mediaStore';
+import { buildCanonicalShareUrl, resolveCanonicalOrigin } from './shareEngine';
 
 export type HostedExperiencePayload = {
   kind: 'hosted-wrapped' | 'hosted-campaign-recipient' | 'hosted-experience';
@@ -47,7 +48,11 @@ export type HostedViewerResponse = {
 };
 
 export function buildHostedLinkUrl(shareId: string): string {
-  return `${window.location.origin}/#hosted=${encodeURIComponent(shareId)}`;
+  try {
+    return buildCanonicalShareUrl({ type: 'hosted', resourceId: shareId });
+  } catch {
+    return `${resolveCanonicalOrigin()}/#hosted=${encodeURIComponent(shareId)}`;
+  }
 }
 
 export async function publishHostedExperience(params: {

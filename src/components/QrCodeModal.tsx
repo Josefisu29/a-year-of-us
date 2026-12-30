@@ -6,6 +6,7 @@ import {
 } from '../lib/qrService';
 import { printHtmlDocument } from '../lib/printHtml';
 import { trackUsageEvent } from '../lib/usageTracker';
+import { copyTextSafely } from '../lib/shareEngine';
 
 type Props = {
   open: boolean;
@@ -49,6 +50,15 @@ export default function QrCodeModal({ open, title, subtitle, recipient, url, onC
     return () => { cancelled = true; };
   }, [open, url, theme, includeBrandMark, renderKey]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const slug = (title || 'a-year-of-us').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 50) || 'keepsake';
@@ -82,13 +92,13 @@ export default function QrCodeModal({ open, title, subtitle, recipient, url, onC
   };
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
+    const res = await copyTextSafely(url);
+    if (res.ok) {
       setCopied(true);
       notify?.('Share link copied to clipboard.');
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      notify?.('Could not copy link automatically. Copy it from the field below.');
+    } else {
+      notify?.(res.error || 'Could not copy link automatically. Copy it from the field below.');
     }
   };
 

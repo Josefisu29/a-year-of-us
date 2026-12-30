@@ -5,6 +5,7 @@ import {
   formatCountdownCompact,
   getStageLabel,
 } from './countdownEngine';
+import { buildCanonicalShareUrl } from '../shareEngine';
 
 export interface OpenGraphMetaBundle {
   title: string;
@@ -44,12 +45,14 @@ export function slugifyOgFilename(title: string, fallbackId = 'countdown'): stri
 export function buildCountdownShareUrl(
   eventId: string,
   origin: string,
-  pathname = '/'
+  _pathname = '/'
 ): string {
   const safeOrigin = String(origin || 'https://ayearofus.app').replace(/\/+$/, '');
-  const rawPath = pathname && pathname.startsWith('/') ? pathname : `/${pathname || ''}`;
-  const safePath = rawPath.startsWith('/e/') ? '/' : rawPath;
-  return `${safeOrigin}${safePath}#countdown=${encodeURIComponent(eventId)}`;
+  try {
+    return buildCanonicalShareUrl({ type: 'countdown', resourceId: eventId }, { origin: safeOrigin });
+  } catch {
+    return `${safeOrigin}/#countdown=${encodeURIComponent(eventId)}`;
+  }
 }
 
 export function buildOpenGraphMetaData(

@@ -1,12 +1,18 @@
 export type ShareDestinationType =
   | 'home'
   | 'explore'
+  | 'inbox'
+  | 'memories'
+  | 'events'
   | 'countdown'
   | 'celebration'
   | 'hosted'
   | 'rsvp'
   | 'circle'
   | 'campaign'
+  | 'album'
+  | 'guestbook'
+  | 'profile'
   | 'wrapped';
 
 export interface ShareDestination {
@@ -165,6 +171,15 @@ export function buildCanonicalShareUrl(
     case 'explore':
       path = '/#explore';
       break;
+    case 'inbox':
+      path = '/#inbox';
+      break;
+    case 'memories':
+      path = '/#memories';
+      break;
+    case 'events':
+      path = '/#events';
+      break;
     case 'countdown':
       if (!SAFE_ID_RE.test(id)) throw new Error('Invalid countdown identifier.');
       path = `/#countdown=${encodeURIComponent(id)}${invite && SAFE_ID_RE.test(invite) ? `&invite=${encodeURIComponent(invite)}` : ''}`;
@@ -188,6 +203,18 @@ export function buildCanonicalShareUrl(
     case 'campaign':
       if (!SAFE_ID_RE.test(id)) throw new Error('Invalid campaign identifier.');
       path = `/#campaign=${encodeURIComponent(id)}`;
+      break;
+    case 'album':
+      if (!SAFE_ID_RE.test(id)) throw new Error('Invalid album identifier.');
+      path = `/#album=${encodeURIComponent(id)}`;
+      break;
+    case 'guestbook':
+      if (!SAFE_ID_RE.test(id)) throw new Error('Invalid guestbook identifier.');
+      path = `/#guestbook=${encodeURIComponent(id)}`;
+      break;
+    case 'profile':
+      if (!SAFE_ID_RE.test(id)) throw new Error('Invalid profile identifier.');
+      path = `/#profile=${encodeURIComponent(id)}`;
       break;
     case 'wrapped':
       if (!id) throw new Error('Invalid Wrapped share token.');
@@ -239,6 +266,23 @@ export function generateShareMessage(destination: ShareDestination, title?: stri
       return cleanTitle
         ? `Read my “${cleanTitle}” story on A Year of Us.`
         : 'Read this shared story on A Year of Us.';
+    case 'album':
+    case 'memories':
+      return cleanTitle
+        ? `Sharing special memories from “${cleanTitle}” with you through A Year of Us.`
+        : 'Sharing some special memories with you through A Year of Us.';
+    case 'guestbook':
+      return cleanTitle
+        ? `Leave a note in the “${cleanTitle}” guestbook on A Year of Us.`
+        : 'Leave a note in this guestbook on A Year of Us.';
+    case 'events':
+      return 'You are invited! Open the link to see the details and be part of the occasion.';
+    case 'inbox':
+      return 'Revisit saved celebration messages and keepsakes on A Year of Us.';
+    case 'profile':
+      return cleanTitle
+        ? `View ${cleanTitle} on A Year of Us.`
+        : 'View this public profile on A Year of Us.';
     case 'explore':
       return 'Explore upcoming celebrations and shared countdowns on A Year of Us.';
     default:
@@ -457,6 +501,32 @@ export async function trackShareClientEvent(params: {
     });
   } catch {
     // Non-blocking telemetry
+  }
+}
+
+export async function revokeShareLink(
+  shareId: string,
+  ownerToken: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!shareId || !ownerToken) {
+    return { ok: false, error: 'Missing link ownership credential.' };
+  }
+  try {
+    const res = await fetch(`/api/shares/${encodeURIComponent(shareId)}/revoke`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Owner-Token': ownerToken,
+      },
+      body: JSON.stringify({ ownerToken }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      return { ok: false, error: data.error || 'Could not revoke this link.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Network error while revoking share link.' };
   }
 }
 

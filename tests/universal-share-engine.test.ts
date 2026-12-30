@@ -45,11 +45,14 @@ async function startTempServer() {
 }
 
 describe('Universal Share Engine — URL, Social Encoding & Safety', () => {
-  it('builds canonical root-relative URLs for all 9 A Year of Us destination types with zero nested /e/ paths', () => {
+  it('builds canonical root-relative URLs for all 15 A Year of Us destination types with zero nested /e/ paths', () => {
     const origin = 'https://ayearofus.app';
     const cases: Array<[Parameters<typeof buildCanonicalShareUrl>[0], string]> = [
       [{ type: 'home' }, 'https://ayearofus.app/'],
       [{ type: 'explore' }, 'https://ayearofus.app/#explore'],
+      [{ type: 'inbox' }, 'https://ayearofus.app/#inbox'],
+      [{ type: 'memories' }, 'https://ayearofus.app/#memories'],
+      [{ type: 'events' }, 'https://ayearofus.app/#events'],
       [{ type: 'countdown', resourceId: 'gen-new-year-2027' }, 'https://ayearofus.app/#countdown=gen-new-year-2027'],
       [
         { type: 'celebration', resourceId: 'gen-new-year-2027' },
@@ -59,6 +62,9 @@ describe('Universal Share Engine — URL, Social Encoding & Safety', () => {
       [{ type: 'rsvp', resourceId: 'rsvp_001' }, 'https://ayearofus.app/#rsvp=rsvp_001'],
       [{ type: 'circle', resourceId: 'circle-99' }, 'https://ayearofus.app/#live-circle=circle-99'],
       [{ type: 'campaign', resourceId: 'new-year-2027' }, 'https://ayearofus.app/#campaign=new-year-2027'],
+      [{ type: 'album', resourceId: 'album-01' }, 'https://ayearofus.app/#album=album-01'],
+      [{ type: 'guestbook', resourceId: 'gb-01' }, 'https://ayearofus.app/#guestbook=gb-01'],
+      [{ type: 'profile', resourceId: 'pub-01' }, 'https://ayearofus.app/#profile=pub-01'],
       [{ type: 'wrapped', resourceId: 'tok_abc' }, 'https://ayearofus.app/#share=tok_abc'],
     ];
     for (const [dest, expected] of cases) {

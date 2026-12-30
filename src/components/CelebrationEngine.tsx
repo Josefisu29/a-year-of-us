@@ -8,6 +8,7 @@ import { createIcs, parseLocalDate } from '../lib/calendar';
 import { signPayload, verifySignedPayload } from '../lib/cryptoIdentity';
 import { saveMediaBlob } from '../lib/mediaStore';
 import { publishHostedCelebration, subscribeHostedRsvps, type HostedRsvpRecord } from '../lib/cloudSync';
+import { buildCanonicalShareUrl, copyTextSafely } from '../lib/shareEngine';
 import { MediaPreview } from './MediaPreview';
 
 type Props = {
@@ -273,11 +274,11 @@ export default function CelebrationEngine({
     try {
       const hostedId = await publishHostedCelebration(user.uid, active);
       updateActive({ hostedId });
-      const link = `${window.location.origin}/#rsvp=${hostedId}`;
-      try {
-        await navigator.clipboard.writeText(link);
+      const link = buildCanonicalShareUrl({ type: 'rsvp', resourceId: hostedId });
+      const copied = await copyTextSafely(link);
+      if (copied.ok) {
         notify('Hosted RSVP invitation published and link copied to clipboard!');
-      } catch {
+      } else {
         notify(`Hosted RSVP link ready: ${link}`);
       }
     } catch {
@@ -289,12 +290,12 @@ export default function CelebrationEngine({
 
   const copyLiveRsvpLink = async () => {
     if (!active?.hostedId) return;
-    const link = `${window.location.origin}/#rsvp=${active.hostedId}`;
-    try {
-      await navigator.clipboard.writeText(link);
+    const link = buildCanonicalShareUrl({ type: 'rsvp', resourceId: active.hostedId });
+    const copied = await copyTextSafely(link);
+    if (copied.ok) {
       notify('Live RSVP link copied to clipboard.');
-    } catch {
-      notify(`Share this link: ${link}`);
+    } else {
+      notify(copied.error || `Share this link: ${link}`);
     }
   };
 

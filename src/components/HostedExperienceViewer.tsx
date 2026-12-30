@@ -8,6 +8,7 @@ import {
   type HostedViewerResponse
 } from '../lib/hostedLinksClient';
 import { subscribeHostedRealtime } from '../lib/countdowns/countdownRealtime';
+import { buildCanonicalShareUrl, copyTextSafely } from '../lib/shareEngine';
 import QrCodeModal from './QrCodeModal';
 
 type Props = {
@@ -422,11 +423,12 @@ export default function HostedExperienceViewer({ shareId, onExit }: Props) {
   const mediaSrc = current?.mediaId ? mediaUrls[current.mediaId] : undefined;
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const canonical = buildCanonicalShareUrl({ type: 'hosted', resourceId: shareId });
+    const res = await copyTextSafely(canonical);
+    if (res.ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       setCopied(false);
     }
   };

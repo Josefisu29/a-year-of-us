@@ -2620,7 +2620,11 @@ export default function CinematicCountdownStage({
                     <h4>Active invitation links</h4>
                     <ul className="cd-compact-list">
                       {ownerInvitations.map(inv => {
-                        const invUrl = `${window.location.origin}/#countdown=${encodeURIComponent(event.slug || event.id)}&invite=${encodeURIComponent(inv.token)}`;
+                        const invUrl = buildCanonicalShareUrl({
+                          type: 'countdown',
+                          resourceId: event.slug || event.id,
+                          inviteToken: inv.token,
+                        });
                         return (
                           <li key={inv.token} className="cd-compact-item">
                             <div>
@@ -2689,16 +2693,19 @@ export default function CinematicCountdownStage({
           onShare={async cel => {
             const sig = cel.message.branding.signature ? `\n\n— ${cel.message.branding.signature}` : '';
             const text = `${cel.message.heading}\n\n${cel.message.greetingLine}\n\n${cel.message.bodyParagraphs.join('\n\n')}${sig}`;
-            try {
-              if (navigator.share) {
-                await navigator.share({ title: cel.message.heading, text });
-              } else if (navigator.clipboard) {
-                await navigator.clipboard.writeText(text);
-                onToast('Celebration message copied to share.');
-              }
-              await recordCelebrationShare(cel.id, firebaseUid);
-            } catch {
-              // User cancelled native share
+            const outcome = await triggerNativeShare({ title: cel.message.heading, text, url: shareUrl });
+            if (outcome === 'completed') {
+              await recordCelebrationShare(cel.id, firebaseUid).catch(() => {});
+              onToast('Celebration shared.');
+              return;
+            }
+            if (outcome === 'cancelled') return;
+            const copied = await copyTextSafely(`${text}\n\n${shareUrl}`);
+            if (copied.ok) {
+              await recordCelebrationShare(cel.id, firebaseUid).catch(() => {});
+              onToast('Celebration message copied to share.');
+            } else {
+              onToast(copied.error || 'Could not copy celebration message.');
             }
           }}
           onClose={() => setShowArrivalModal(false)}

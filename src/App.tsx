@@ -19,6 +19,7 @@ import {
   buildFragmentLink, readFragmentPayload, isValidPublicExperience, isValidCircleInvite, isSafePublicAudioUrl,
   makeContributionPack, makeSpaceSnapshotPack, isValidPublicWrapped, type PublicExperiencePayload, type PublicWrappedPayload, type CircleInvitePayload
 } from './lib/sharing';
+import { buildCanonicalShareUrl, copyTextSafely, triggerNativeShare } from './lib/shareEngine';
 import { requestLocalNotificationPermission, showLocalNotification } from './lib/localNotifications';
 import {
   fetchServerVapidPublicKey,
@@ -345,12 +346,30 @@ function App() {
 
     const resolvedCountdownId = countdownHashId || directSlugOrId || queryCountdownId;
     const countdownInviteToken = hashInvite || queryInvite;
+
+    const cleanHashKey = rawHash.split('&')[0].trim().toLowerCase();
+    const initialSectionPage: Page | '' =
+      cleanHashKey === 'explore'
+        ? 'explore'
+        : cleanHashKey === 'inbox' || cleanHashKey === 'celebrations'
+          ? 'inbox'
+          : cleanHashKey === 'memories' || cleanHashKey.startsWith('album=')
+            ? 'memories'
+            : cleanHashKey === 'events' || cleanHashKey.startsWith('guestbook=')
+              ? 'greetings'
+              : cleanHashKey.startsWith('campaign=')
+                ? 'appreciation-campaigns'
+                : cleanHashKey.startsWith('profile=')
+                  ? 'people'
+                  : '';
+
     return {
       kind: 'app' as const,
       liveCircleId,
       countdownId:
         resolvedCountdownId && /^[a-zA-Z0-9_-]{2,128}$/.test(resolvedCountdownId) ? resolvedCountdownId : '',
       countdownInviteToken,
+      initialSectionPage,
     };
   }, [hashTick]);
 
@@ -370,6 +389,7 @@ function App() {
       initialLiveCircleId={route.liveCircleId}
       initialCountdownId={route.countdownId}
       initialCountdownInviteToken={route.countdownInviteToken}
+      initialSectionPage={route.initialSectionPage}
       onClearLiveCircleHash={clearHash}
     />
   );
@@ -511,11 +531,11 @@ function PublicSharePage({ share }: { share: PublicExperiencePayload }) {
   }, []);
 
   const copyCurrentLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const res = await copyTextSafely(window.location.href);
+    if (res.ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
-    } catch {
+    } else {
       setCopied(false);
     }
   };
@@ -665,12 +685,14 @@ function WorkspaceApp({
   initialLiveCircleId,
   initialCountdownId,
   initialCountdownInviteToken,
+  initialSectionPage,
   onClearLiveCircleHash,
 }: {
   user: User | null;
   initialLiveCircleId: string;
   initialCountdownId: string;
   initialCountdownInviteToken: string;
+  initialSectionPage: Page | '';
   onClearLiveCircleHash: () => void;
 }) {
   const [data, setData] = useState<Workspace | null>(null);
@@ -680,7 +702,11 @@ function WorkspaceApp({
   const [detailPersonId, setDetailPersonId] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [page, setPage] = useState<Page>(
-    initialCountdownId ? 'countdown-stage' : initialLiveCircleId ? 'circles' : 'home'
+    initialCountdownId
+      ? 'countdown-stage'
+      : initialLiveCircleId
+        ? 'circles'
+        : initialSectionPage || 'home'
   );
   const [activeCountdownId, setActiveCountdownId] = useState<string>(initialCountdownId);
   const [activeCountdownInvite, setActiveCountdownInvite] = useState<string>(initialCountdownInviteToken);
@@ -689,7 +715,7 @@ function WorkspaceApp({
   const [explorePresetCategory, setExplorePresetCategory] = useState<string | undefined>(undefined);
   const [modal, setModal] = useState<Modal>(null);
 
-  // Sync browser Back/Forward, deep-link /e/:slug, #countdown=, and #live-circle= changes without reload
+  // Sync browser Back/Forward, deep-link /e/:slug, #countdown=, #live-circle=, and section hashes without reload
   useEffect(() => {
     if (initialCountdownId) {
       setActiveCountdownId(initialCountdownId);
@@ -701,10 +727,14 @@ function WorkspaceApp({
       setPage('circles');
       return;
     }
+    if (initialSectionPage) {
+      setPage(initialSectionPage);
+      return;
+    }
     setActiveCountdownId('');
     setActiveCountdownInvite('');
     setPage(prev => (prev === 'countdown-stage' ? 'home' : prev));
-  }, [initialCountdownId, initialCountdownInviteToken, initialLiveCircleId]);
+  }, [initialCountdownId, initialCountdownInviteToken, initialLiveCircleId, initialSectionPage]);
   const [active, setActive] = useState<Experience | null>(null);
   const [sfxPickerExp, setSfxPickerExp] = useState<Experience | null>(null);
   const [playingExpSfxId, setPlayingExpSfxId] = useState('');
@@ -1895,11 +1925,14 @@ function WorkspaceApp({
         : payload.backgroundTrackId || payload.soundEffectId
           ? ' Included audio will play for the recipient.'
           : '';
-      if (navigator.share) {
-        await navigator.share({ title: item.title, text: 'A keepsake from A Year of Us', url: link });
+      const outcome = await triggerNativeShare({ title: item.title, text: 'A keepsake from A Year of Us', url: link });
+      if (outcome === 'completed') {
         notify('Public keepsake link shared.' + localNote);
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(link);
+        return;
+      }
+      if (outcome === 'cancelled') return;
+      const copied = await copyTextSafely(link);
+      if (copied.ok) {
         notify('Public keepsake link copied.' + localNote);
       } else {
         downloadFile('a-year-of-us-public-link.txt', link, 'text/plain');
@@ -2640,11 +2673,18 @@ function WorkspaceApp({
       const signedInvite = await signPayload(payload as unknown as Record<string, unknown>);
       const link = buildFragmentLink('invite', signedInvite as unknown as Record<string, unknown>);
       const label = role === 'viewer' ? 'view-only' : 'contributor';
-      if (navigator.share) {
-        await navigator.share({ title: `Join ${space.name}`, text: `You are invited as a ${label} to this A Year of Us Circle.`, url: link });
+      const outcome = await triggerNativeShare({
+        title: `Join ${space.name}`,
+        text: `You are invited as a ${label} to this A Year of Us Circle.`,
+        url: link,
+      });
+      if (outcome === 'completed') {
         notify('Circle invitation shared.');
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(link);
+        return;
+      }
+      if (outcome === 'cancelled') return;
+      const copied = await copyTextSafely(link);
+      if (copied.ok) {
         notify(`${label[0].toUpperCase()}${label.slice(1)} invitation link copied.`);
       } else {
         downloadFile(`a-year-of-us-${space.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-invite.txt`, link, 'text/plain');
@@ -3319,17 +3359,25 @@ function WorkspaceApp({
   const handleShareCelebration = async (cel: CelebrationDelivery) => {
     const sig = cel.message.branding.signature ? `\n\n— ${cel.message.branding.signature}` : '';
     const text = `${cel.message.heading}\n\n${cel.message.greetingLine}\n\n${cel.message.bodyParagraphs.join('\n\n')}${sig}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: cel.message.heading, text });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(text);
-        notify('Celebration message copied to share.');
-      }
+    const url = buildCanonicalShareUrl({
+      type: 'celebration',
+      resourceId: cel.eventId,
+    });
+    const outcome = await triggerNativeShare({ title: cel.message.heading, text, url });
+    if (outcome === 'completed') {
       const { celebration: updated } = await recordCelebrationShare(cel.id, user?.uid || null);
       setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
-    } catch {
-      // User dismissed native share dialog
+      notify('Celebration shared.');
+      return;
+    }
+    if (outcome === 'cancelled') return;
+    const copied = await copyTextSafely(`${text}\n\n${url}`);
+    if (copied.ok) {
+      const { celebration: updated } = await recordCelebrationShare(cel.id, user?.uid || null);
+      setCelebrations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+      notify('Celebration message copied to share.');
+    } else {
+      notify(copied.error || 'Could not copy celebration message.');
     }
   };
 

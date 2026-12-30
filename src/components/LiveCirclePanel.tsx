@@ -16,6 +16,7 @@ import {
   type LiveCircleRecord,
 } from '../lib/cloudSync';
 import { signInWithGoogle } from '../lib/firebase';
+import { buildCanonicalShareUrl, copyTextSafely } from '../lib/shareEngine';
 
 type Props = {
   user: User | null;
@@ -185,12 +186,12 @@ export default function LiveCirclePanel({
   };
 
   const copyInviteLink = async (circleId: string) => {
-    const link = `${window.location.origin}/#live-circle=${circleId}`;
-    try {
-      await navigator.clipboard.writeText(link);
+    const link = buildCanonicalShareUrl({ type: 'circle', resourceId: circleId });
+    const copied = await copyTextSafely(link);
+    if (copied.ok) {
       notify('Live Circle invite link copied to clipboard.');
-    } catch {
-      notify(`Share this link: ${link}`);
+    } else {
+      notify(copied.error || `Share this link: ${link}`);
     }
   };
 

@@ -8,6 +8,7 @@ import {
   revokeHostedLinkApi, updateHostedLinkPasswordApi
 } from '../lib/hostedLinksClient';
 import { subscribeHostedRealtime } from '../lib/countdowns/countdownRealtime';
+import { copyTextSafely } from '../lib/shareEngine';
 import QrCodeModal from './QrCodeModal';
 
 type Props = {
@@ -193,13 +194,13 @@ export default function HostedLinksManager({ links, onLinksChange, notify }: Pro
 
   const copyLink = async (entry: HostedLinkEntry) => {
     const url = buildHostedLinkUrl(entry.shareId);
-    try {
-      await navigator.clipboard.writeText(url);
+    const res = await copyTextSafely(url);
+    if (res.ok) {
       setCopiedId(entry.shareId);
       notify('Hosted link copied.');
       window.setTimeout(() => setCopiedId(''), 1800);
-    } catch {
-      notify('Could not copy link automatically.');
+    } else {
+      notify(res.error || 'Could not copy link automatically.');
     }
   };
 

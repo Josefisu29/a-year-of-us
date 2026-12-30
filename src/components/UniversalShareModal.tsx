@@ -4,16 +4,20 @@ import {
   Copy,
   Mail,
   MessageCircle,
+  QrCode,
   Send,
   Share2,
+  ShieldOff,
   X,
 } from 'lucide-react';
+import QrCodeModal from './QrCodeModal';
 import {
   buildCanonicalShareUrl,
   buildSocialShareUrls,
   copyTextSafely,
   createAttributedShareLink,
   generateShareMessage,
+  revokeShareLink,
   trackShareClientEvent,
   triggerNativeShare,
   type CreatedShareLink,
@@ -46,6 +50,19 @@ export default function UniversalShareModal({
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
+  const [ttlDays, setTtlDays] = useState<number>(30);
+  const [showQr, setShowQr] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showQr) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, showQr, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -53,18 +70,22 @@ export default function UniversalShareModal({
     setDisplayName(defaultDisplayName);
     setCopied(false);
     setStatusMessage('');
+    setRevoked(false);
+    setShowQr(false);
   }, [open, destination.type, destination.resourceId, destination.inviteToken, title, defaultDisplayName]);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
     setLoading(true);
+    setRevoked(false);
     void createAttributedShareLink({
       destination,
       participantId,
       showReferrerName: showName && Boolean(displayName.trim()),
       displayName: displayName.trim() || undefined,
       title,
+      ttlDays,
     }).then(created => {
       if (!active) return;
       setLinkRecord(created);
@@ -73,7 +94,7 @@ export default function UniversalShareModal({
     return () => {
       active = false;
     };
-  }, [open, destination.type, destination.resourceId, destination.inviteToken, participantId, showName, displayName, title]);
+  }, [open, destination.type, destination.resourceId, destination.inviteToken, participantId, showName, displayName, title, ttlDays]);
 
   if (!open) return null;
 
@@ -189,6 +210,43 @@ export default function UniversalShareModal({
               ? `Recipients see: “Shared with you by ${displayName.trim().slice(0, 60)}.”`
               : 'Recipients see: “Someone shared this with you.” No email or account ID is placed in the link.'}
           </p>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#21483d]/10 pt-2.5">
+            <label className="flex items-center gap-2 text-xs text-[#1a2e26]/80">
+              <span>Link expires</span>
+              <select
+                value={ttlDays}
+                onChange={e => setTtlDays(Number(e.target.value) || 30)}
+                aria-label="Share link expiration"
+                className="rounded-md border border-[#21483d]/20 bg-white px-2 py-1 text-xs"
+              >
+                <option value={7}>In 7 days</option>
+                <option value={30}>In 30 days</option>
+                <option value={90}>In 90 days</option>
+                <option value={365}>In 1 year</option>
+              </select>
+            </label>
+            {linkRecord?.shareId && linkRecord?.ownerToken && !revoked && (
+              <button
+                type="button"
+                disabled={revoking}
+                onClick={async () => {
+                  setRevoking(true);
+                  const res = await revokeShareLink(linkRecord.shareId, linkRecord.ownerToken);
+                  setRevoking(false);
+                  if (res.ok) {
+                    setRevoked(true);
+                    setStatusMessage('This share link has been revoked and can no longer attribute visits.');
+                    onToast?.('Share link revoked.');
+                  } else {
+                    setStatusMessage(res.error || 'Could not revoke link.');
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-100"
+              >
+                <ShieldOff size={12} /> {revoking ? 'Revoking…' : 'Revoke link'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="mt-4 flex items-center gap-2">
@@ -294,12 +352,30 @@ export default function UniversalShareModal({
           </a>
         </div>
 
+        <button
+          type="button"
+          onClick={() => setShowQr(true)}
+          disabled={loading || revoked}
+          className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#21483d]/25 bg-white px-3 py-2 text-xs font-semibold text-[#21483d] hover:bg-[#21483d]/5"
+        >
+          <QrCode size={14} /> Show scannable QR code
+        </button>
+
         {statusMessage && (
           <p className="mt-3 text-center text-xs font-medium text-[#21483d]" role="status">
             {statusMessage}
           </p>
         )}
       </div>
+
+      <QrCodeModal
+        open={showQr}
+        title={title || 'A Year of Us'}
+        subtitle={customMessage}
+        url={activeUrl}
+        onClose={() => setShowQr(false)}
+        notify={onToast}
+      />
     </div>
   );
 }
