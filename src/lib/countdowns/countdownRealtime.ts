@@ -10,6 +10,7 @@ import { applyServerClockSample, getBackendMountedHint, setBackendMountedHint } 
 export interface CountdownRealtimeEventMessage {
   type:
     | 'hello:ack'
+    | 'clock:sync'
     | 'clock:pong'
     | 'subscribed'
     | 'error'
@@ -340,7 +341,7 @@ async function ensureConnected(): Promise<void> {
           if (ws && ws.readyState === WebSocket.OPEN) {
             sendFrame({ type: 'clock:sync', clientSentMs: Date.now() });
           }
-        }, 45_000);
+        }, 30_000);
       }
     };
 
@@ -357,11 +358,11 @@ async function ensureConnected(): Promise<void> {
       if (!msg || typeof msg.type !== 'string') return;
 
       if (
-        msg.type === 'clock:pong' &&
-        typeof msg.clientSentMs === 'number' &&
+        (msg.type === 'clock:pong' || msg.type === 'clock:sync') &&
         typeof msg.serverNowMs === 'number'
       ) {
-        applyServerClockSample(msg.clientSentMs, msg.serverNowMs, Date.now());
+        const sentMs = typeof msg.clientSentMs === 'number' ? msg.clientSentMs : Date.now();
+        applyServerClockSample(sentMs, msg.serverNowMs, Date.now());
         return;
       }
 

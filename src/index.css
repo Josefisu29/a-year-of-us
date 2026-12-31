@@ -13728,6 +13728,42 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   background: rgba(10, 18, 15, 0.55);
   color: #fdfbf6;
   font-size: 0.84rem;
+  max-width: 100%;
+}
+
+.cd-home-tz-label {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.cd-home-tz-select {
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+}
+
+.cd-dashboard-tz-select {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid #d9d0be;
+  background: #ffffff;
+  color: var(--ink, #233028);
+  font-size: 0.84rem;
+  font-weight: 500;
+  max-width: 260px;
+}
+
+.cd-wave-zone-btn {
+  cursor: pointer;
+  font: inherit;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.cd-wave-zone-btn:hover,
+.cd-wave-zone-btn.is-selected {
+  transform: translateY(-1px);
+  background: rgba(210, 175, 110, 0.14);
 }
 
 .cd-join-drawer {

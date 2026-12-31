@@ -782,6 +782,22 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
     }
   });
 
+  app.get('/api/countdowns/:id/wishes/in-motion', async (req: Request, res: Response) => {
+    try {
+      const rawId = String(req.params.id || '');
+      const filter = req.query.filter as 'all' | 'personal' | 'community' | 'official' | undefined;
+      const includeCommunity = req.query.includeCommunity !== 'false';
+      const result = await store.listWishesInMotion(rawId, getParticipantId(req), {
+        filter: filter || 'all',
+        includeCommunity,
+      });
+      res.json(result);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 404;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not load Wishes in Motion.' });
+    }
+  });
+
   app.post('/api/countdowns/:id/wishes', async (req: Request, res: Response) => {
     if (!checkRate(wishRateLimiter, req, res, 'Wish wall')) return;
     const participantId = getParticipantId(req);
@@ -801,12 +817,41 @@ export function registerCountdownRoutes(app: Express, deps: CountdownRoutesDepen
         passcodeToken: getPasscodeToken(req),
         ownerSecret: getOwnerSecret(req),
         isAdmin: Boolean(admin),
+        templateStyle: req.body?.templateStyle,
+        isAnonymous: Boolean(req.body?.isAnonymous),
+        visibility: req.body?.visibility,
+        relationship: req.body?.relationship,
+        recipientId: typeof req.body?.recipientId === 'string' ? req.body.recipientId : undefined,
+        recipientName: typeof req.body?.recipientName === 'string' ? req.body.recipientName : undefined,
+        photoUrl: typeof req.body?.photoUrl === 'string' ? req.body.photoUrl : undefined,
+        photoCaption: typeof req.body?.photoCaption === 'string' ? req.body.photoCaption : undefined,
+        voiceUrl: typeof req.body?.voiceUrl === 'string' ? req.body.voiceUrl : undefined,
+        voiceDurationSec: typeof req.body?.voiceDurationSec === 'number' ? req.body.voiceDurationSec : undefined,
+        soundThemeId: typeof req.body?.soundThemeId === 'string' ? req.body.soundThemeId : undefined,
       });
       realtimeHub?.broadcastWishAdded(wish, store.getHydratedEventById(wish.eventId));
       res.status(201).json({ wish });
     } catch (error) {
       const status = (error as { statusCode?: number })?.statusCode || 400;
       res.status(status).json({ error: error instanceof Error ? error.message : 'Could not post wish.' });
+    }
+  });
+
+  app.post('/api/countdowns/:id/wishes/:wishId/keepsake', async (req: Request, res: Response) => {
+    const participantId = getParticipantId(req);
+    if (!participantId) {
+      res.status(400).json({ error: 'Participant session header is required.' });
+      return;
+    }
+    try {
+      const rawId = String(req.params.id || '');
+      const wishId = String(req.params.wishId || '');
+      const saved = Boolean(req.body?.saved);
+      const result = await store.toggleWishKeepsake(rawId, wishId, participantId, saved);
+      res.json(result);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode || 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Could not save keepsake.' });
     }
   });
 

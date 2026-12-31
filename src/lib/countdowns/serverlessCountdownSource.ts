@@ -13,6 +13,16 @@ import {
   queryCountdownEvents,
 } from './officialCatalog';
 import { emitLocalSyncSignal } from './countdownRealtime';
+import type {
+  MotionWishSlide,
+  WishRelationship,
+  WishTemplateStyle,
+  WishVisibility,
+} from '../../types/wishesInMotion';
+import {
+  buildOfficialEditorialSlides,
+  orderWishesQueue,
+} from './wishesScheduler';
 
 const SERVERLESS_STATE_KEY = 'ayou_serverless_countdowns_v1';
 
@@ -451,20 +461,52 @@ export function listServerlessWishes(
 export function postServerlessWish(
   eventId: string,
   participantId: string,
-  body: { authorName: string; message: string; countryCode?: string }
+  body: {
+    authorName: string;
+    message: string;
+    countryCode?: string;
+    templateStyle?: WishTemplateStyle;
+    isAnonymous?: boolean;
+    visibility?: WishVisibility;
+    relationship?: WishRelationship;
+    recipientId?: string;
+    recipientName?: string;
+    photoUrl?: string;
+    photoCaption?: string;
+    voiceUrl?: string;
+    voiceDurationSec?: number;
+    soundThemeId?: string;
+  }
 ): { wish: CountdownWish } {
   const state = loadServerlessState();
-  const cleanMsg = (body.message || '').replace(/[<>]/g, '').trim().slice(0, 280);
+  const cleanMsg = (body.message || '').replace(/[<>]/g, '').trim().slice(0, 500);
   if (cleanMsg.length < 3) {
     throw new Error('Wish message must be at least 3 characters.');
   }
+  const isAnonymous = Boolean(body.isAnonymous);
+  const authorName = isAnonymous
+    ? 'A Well-Wisher'
+    : (body.authorName || 'A Well-Wisher').replace(/[<>]/g, '').trim().slice(0, 60) || 'A Well-Wisher';
+
   const wish: CountdownWish = {
     id: `wish_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     eventId,
     authorId: participantId,
-    authorName: (body.authorName || 'Community Member').replace(/[<>]/g, '').trim().slice(0, 60) || 'Community Member',
+    authorName,
     countryCode: body.countryCode,
     message: cleanMsg,
+    templateStyle: body.templateStyle || (isAnonymous ? 'anonymous-wish' : 'golden-wish'),
+    isAnonymous,
+    visibility: body.visibility || 'public-community',
+    relationship: body.relationship,
+    recipientId: body.recipientId,
+    recipientName: body.recipientName,
+    photoUrl: body.photoUrl,
+    photoCaption: body.photoCaption,
+    voiceUrl: body.voiceUrl,
+    voiceDurationSec: body.voiceDurationSec,
+    soundThemeId: body.soundThemeId,
+    savedKeepsake: false,
     moderationStatus: 'approved',
     reactionCounts: {},
     reportCount: 0,
@@ -474,6 +516,73 @@ export function postServerlessWish(
   saveServerlessState(state);
   emitLocalSyncSignal({ kind: 'wish-added', eventId, wish });
   return { wish: { ...wish, reactedByMe: [] } };
+}
+
+export function listServerlessWishesInMotion(
+  eventId: string,
+  participantId?: string,
+  options?: {
+    filter?: 'all' | 'personal' | 'community' | 'official';
+    includeCommunity?: boolean;
+  }
+): { slides: MotionWishSlide[]; total: number; eventTitle: string } {
+  const state = loadServerlessState();
+  const rawWishes = (state.wishesByEvent[eventId] || []).filter(w => w.moderationStatus === 'approved');
+
+  const mapped: MotionWishSlide[] = rawWishes.map(w => {
+    const isPersonal = Boolean(w.recipientId && participantId && w.recipientId === participantId);
+    const isMine = Boolean(participantId && w.authorId === participantId);
+    const sourceType = isPersonal || isMine ? 'personal' : (w.groupScope === 'group' ? 'circle' : 'community');
+    return {
+      id: w.id,
+      eventId,
+      source: sourceType,
+      templateStyle: w.templateStyle || (w.isAnonymous ? 'anonymous-wish' : 'golden-wish'),
+      visibility: w.visibility || 'public-community',
+      authorId: w.authorId,
+      authorName: w.isAnonymous ? 'A Well-Wisher' : w.authorName,
+      isAnonymous: w.isAnonymous,
+      recipientId: w.recipientId,
+      recipientName: w.recipientName,
+      relationship: w.relationship as WishRelationship | undefined,
+      message: w.message,
+      photoUrl: w.photoUrl,
+      photoCaption: w.photoCaption,
+      voiceUrl: w.voiceUrl,
+      voiceDurationSec: w.voiceDurationSec,
+      soundThemeId: w.soundThemeId,
+      savedKeepsake: w.savedKeepsake,
+      moderationStatus: w.moderationStatus,
+      isOfficial: false,
+      createdAt: w.createdAt,
+    };
+  });
+
+  const { intro, outro } = buildOfficialEditorialSlides(eventId, 'New Year 2027', 2027);
+  const slides = orderWishesQueue({
+    wishes: mapped,
+    participantId,
+    officialIntro: intro,
+    officialOutro: outro,
+    includeCommunity: options?.includeCommunity !== false,
+    filter: options?.filter || 'all',
+  });
+
+  return { slides, total: slides.length, eventTitle: 'New Year 2027' };
+}
+
+export function toggleServerlessWishKeepsake(
+  eventId: string,
+  wishId: string,
+  saved: boolean
+): { ok: boolean; wishId: string; saved: boolean } {
+  const state = loadServerlessState();
+  const list = state.wishesByEvent[eventId] || [];
+  const target = list.find(w => w.id === wishId);
+  if (!target) throw new Error('Wish not found.');
+  target.savedKeepsake = Boolean(saved);
+  saveServerlessState(state);
+  return { ok: true, wishId, saved: Boolean(saved) };
 }
 
 export function deleteServerlessWish(

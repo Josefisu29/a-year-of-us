@@ -1165,7 +1165,7 @@ async function startServer() {
     app.use(express.static(distDir, { index: false }));
     app.use(async (req, res) => {
       const html = cachedHtml || fs.readFileSync(indexPath, 'utf8');
-      const slugMatch = req.path.match(/^\/e\/([^/?#]+)\/?$/);
+      const slugMatch = req.path.match(/^\/(?:e|c|countdown|stage|celebration|events)\/([^/?#]+)\/?$/i);
       const querySlug = typeof req.query.countdown === 'string' ? req.query.countdown.trim() : '';
       const rawSlug = slugMatch ? decodeURIComponent(slugMatch[1]).trim() : querySlug;
       if (rawSlug && /^[a-zA-Z0-9_-]{2,128}$/.test(rawSlug)) {

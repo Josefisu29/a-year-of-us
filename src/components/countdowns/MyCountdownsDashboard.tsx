@@ -24,6 +24,8 @@ import {
   computeCountdownSnapshot,
   formatCountdownCompact,
   getBrowserTimeZone,
+  getTimeZoneOffsetSummary,
+  isValidIanaTimeZone,
 } from '../../lib/countdowns/countdownEngine';
 import {
   deleteCountdown,
@@ -110,6 +112,16 @@ export default function MyCountdownsDashboard({
     busy: boolean;
   }>({ configured: false, subscribed: false, busy: false });
   const browserTz = useMemo(() => getBrowserTimeZone(), []);
+  const [previewTimeZone, setPreviewTimeZone] = useState<string>('');
+  const activeDashboardTz = useMemo(
+    () =>
+      previewTimeZone && isValidIanaTimeZone(previewTimeZone)
+        ? previewTimeZone
+        : isValidIanaTimeZone(prefs.timeZone)
+          ? prefs.timeZone
+          : browserTz,
+    [previewTimeZone, prefs.timeZone, browserTz]
+  );
   const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
   const loadAll = useCallback(
@@ -313,11 +325,11 @@ export default function MyCountdownsDashboard({
       if (e.lifecycleStatus !== 'archived') map.set(e.id, e);
     }
     return Array.from(map.values()).sort((a, b) => {
-      const sa = computeCountdownSnapshot(a, nowMs, browserTz);
-      const sb = computeCountdownSnapshot(b, nowMs, browserTz);
+      const sa = computeCountdownSnapshot(a, nowMs, activeDashboardTz, previewTimeZone || undefined);
+      const sb = computeCountdownSnapshot(b, nowMs, activeDashboardTz, previewTimeZone || undefined);
       return sa.remainingMs - sb.remainingMs;
     });
-  }, [created, joined, nowMs, browserTz]);
+  }, [created, joined, nowMs, activeDashboardTz, previewTimeZone]);
 
   const unreadNotifCount = useMemo(
     () => notifLog.filter(n => !n.read).length + serverNotifs.filter(n => !n.read).length,
@@ -453,7 +465,22 @@ export default function MyCountdownsDashboard({
             Track upcoming celebrations, manage your personal milestones, and tune Countdown Moments notifications & quiet hours.
           </p>
         </div>
-        <div className="row gap-sm">
+        <div className="row gap-sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            aria-label="Dashboard viewing timezone"
+            className="cd-dashboard-tz-select"
+            value={previewTimeZone}
+            onChange={e => setPreviewTimeZone(e.target.value)}
+          >
+            <option value="">
+              My clock ({activeDashboardTz} · {getTimeZoneOffsetSummary(activeDashboardTz, nowMs)})
+            </option>
+            {COMMON_TIMEZONES.map(tz => (
+              <option key={tz.id} value={tz.id}>
+                {tz.label} ({getTimeZoneOffsetSummary(tz.id, nowMs)})
+              </option>
+            ))}
+          </select>
           <button type="button" className="btn btn-soft" onClick={onOpenExplore}>
             Explore events
           </button>
@@ -541,7 +568,7 @@ export default function MyCountdownsDashboard({
               ) : (
                 <div className="cd-dashboard-list">
                   {allUpcoming.map(ev => {
-                    const snap = computeCountdownSnapshot(ev, nowMs, browserTz);
+                    const snap = computeCountdownSnapshot(ev, nowMs, activeDashboardTz, previewTimeZone || undefined);
                     const notifEnabled = prefs.eventOverrides[ev.id]?.enabled ?? true;
                     const isJoinedOnly = joined.some(j => j.id === ev.id) && !created.some(c => c.id === ev.id);
                     return (
@@ -557,7 +584,10 @@ export default function MyCountdownsDashboard({
                           </div>
                           <h4>{ev.title}</h4>
                           <p className="muted">
-                            <CalendarClock size={13} /> {snap.targetDateFormatted} · {snap.effectiveTimeZone}
+                            <CalendarClock size={13} /> {snap.targetDateFormatted} · {snap.targetTimeFormatted} ·{' '}
+                            {snap.anchorTimeZone && snap.anchorTimeZone !== snap.effectiveTimeZone
+                              ? `${snap.anchorTimeZone} → ${snap.effectiveTimeZone}`
+                              : snap.effectiveTimeZone}
                           </p>
                         </div>
                         <div className="cd-dashboard-row-right">
@@ -610,7 +640,7 @@ export default function MyCountdownsDashboard({
               ) : (
                 <div className="cd-dashboard-list">
                   {created.map(ev => {
-                    const snap = computeCountdownSnapshot(ev, nowMs, browserTz);
+                    const snap = computeCountdownSnapshot(ev, nowMs, activeDashboardTz, previewTimeZone || undefined);
                     return (
                       <div key={ev.id} className="cd-dashboard-row">
                         <div className="cd-dashboard-row-main">
@@ -624,7 +654,7 @@ export default function MyCountdownsDashboard({
                           </div>
                           <h4>{ev.title}</h4>
                           <p className="muted">
-                            {snap.targetDateFormatted} · {ev.metrics?.verifiedParticipants ?? 0} participants ·{' '}
+                            {snap.targetDateFormatted} · {snap.targetTimeFormatted} · {ev.metrics?.verifiedParticipants ?? 0} participants ·{' '}
                             {ev.metrics?.wishCount ?? 0} wishes
                           </p>
                         </div>
@@ -686,13 +716,13 @@ export default function MyCountdownsDashboard({
               ) : (
                 <div className="cd-dashboard-list">
                   {savedEvents.map(ev => {
-                    const snap = computeCountdownSnapshot(ev, nowMs, browserTz);
+                    const snap = computeCountdownSnapshot(ev, nowMs, activeDashboardTz, previewTimeZone || undefined);
                     return (
                       <div key={ev.id} className="cd-dashboard-row">
                         <div className="cd-dashboard-row-main">
                           <h4>{ev.title}</h4>
                           <p className="muted">
-                            {snap.targetDateFormatted} · {ev.locationLabel}
+                            {snap.targetDateFormatted} · {snap.targetTimeFormatted} · {ev.locationLabel}
                           </p>
                         </div>
                         <div className="cd-dashboard-row-right">
@@ -831,17 +861,19 @@ export default function MyCountdownsDashboard({
                     </div>
                   )}
                   <label className="cd-field">
-                    <span>Quiet-hours timezone</span>
+                    <span>Quiet-hours &amp; celebration timezone</span>
                     <select
                       value={prefs.timeZone}
                       onChange={e => updatePrefs({ timeZone: e.target.value })}
                     >
                       {!COMMON_TIMEZONES.some(t => t.id === browserTz) && (
-                        <option value={browserTz}>{browserTz}</option>
+                        <option value={browserTz}>
+                          {browserTz} ({getTimeZoneOffsetSummary(browserTz, nowMs)})
+                        </option>
                       )}
                       {COMMON_TIMEZONES.map(t => (
                         <option key={t.id} value={t.id}>
-                          {t.label}
+                          {t.label} ({getTimeZoneOffsetSummary(t.id, nowMs)})
                         </option>
                       ))}
                     </select>

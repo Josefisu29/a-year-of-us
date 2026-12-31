@@ -30,6 +30,9 @@ import {
   REGION_OPTIONS,
   computeCountdownSnapshot,
   getBrowserTimeZone,
+  getRegionDefaultTimeZone,
+  getTimeZoneOffsetSummary,
+  getZonedParts,
   resolveWallClockToUtcMs,
 } from '../../lib/countdowns/countdownEngine';
 import { MILESTONE_LABELS } from '../../lib/countdowns/notificationEngine';
@@ -118,20 +121,40 @@ export default function CountdownCreationStudio({
       return `${y}-${pad2(editingEvent.wallClock.month)}-${pad2(editingEvent.wallClock.day)}`;
     }
     if (editingEvent?.targetUtc) {
+      const ms = Date.parse(editingEvent.targetUtc);
+      if (Number.isFinite(ms)) {
+        const parts = getZonedParts(ms, editingEvent.timeZone || browserTz);
+        return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
+      }
       return editingEvent.targetUtc.slice(0, 10);
     }
     return defaultFutureDateStr();
-  }, [editingEvent]);
+  }, [editingEvent, browserTz]);
 
   const initialTime = useMemo(() => {
     if (editingEvent?.wallClock) {
       return `${pad2(editingEvent.wallClock.hour)}:${pad2(editingEvent.wallClock.minute)}`;
     }
     if (editingEvent?.targetUtc) {
+      const ms = Date.parse(editingEvent.targetUtc);
+      if (Number.isFinite(ms)) {
+        const parts = getZonedParts(ms, editingEvent.timeZone || browserTz);
+        return `${pad2(parts.hour)}:${pad2(parts.minute)}`;
+      }
       return editingEvent.targetUtc.slice(11, 16);
     }
     return '00:00';
-  }, [editingEvent]);
+  }, [editingEvent, browserTz]);
+
+  const initialEndDate = useMemo(() => {
+    if (!editingEvent?.endUtc) return '';
+    const ms = Date.parse(editingEvent.endUtc);
+    if (Number.isFinite(ms)) {
+      const parts = getZonedParts(ms, editingEvent.timeZone || browserTz);
+      return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
+    }
+    return editingEvent.endUtc.slice(0, 10);
+  }, [editingEvent, browserTz]);
 
   const [kind, setKind] = useState<'personal' | 'general'>(
     editingEvent?.kind || (adminGeneralMode ? 'general' : 'personal')
@@ -150,8 +173,9 @@ export default function CountdownCreationStudio({
 
   const [dateStr, setDateStr] = useState(initialDate);
   const [timeStr, setTimeStr] = useState(initialTime);
-  const [endDateStr, setEndDateStr] = useState(editingEvent?.endUtc ? editingEvent.endUtc.slice(0, 10) : '');
+  const [endDateStr, setEndDateStr] = useState(initialEndDate);
   const [timeZone, setTimeZone] = useState(editingEvent?.timeZone || browserTz);
+  const [tzCustomized, setTzCustomized] = useState(Boolean(editingEvent?.timeZone));
   const [timingMode, setTimingMode] = useState<CountdownTimingMode>(
     editingEvent?.timingMode || 'selected-location'
   );
@@ -224,6 +248,11 @@ export default function CountdownCreationStudio({
     if (!tpl) return;
     setTitle(prev => (prev.trim() ? prev : tpl.label));
     setSubtitle(tpl.defaultSubtitle);
+    setCategory(tpl.category);
+    setTimingMode(tpl.timingMode);
+    if (tpl.timingMode === 'recurring') {
+      setRecurrence('annual');
+    }
     setThemeId(tpl.themeId);
     setParticleStyle(COUNTDOWN_THEMES[tpl.themeId]?.defaultParticles || 'gold-motes');
     setEncouragementCategory(tpl.encouragementCategory);
@@ -412,8 +441,14 @@ export default function CountdownCreationStudio({
   );
 
   const previewSnap = useMemo(
-    () => computeCountdownSnapshot(previewEvent, nowMs, browserTz),
-    [previewEvent, nowMs, browserTz]
+    () =>
+      computeCountdownSnapshot(
+        previewEvent,
+        nowMs,
+        timingMode === 'local-time' ? timeZone : browserTz,
+        timingMode === 'local-time' ? timeZone : undefined
+      ),
+    [previewEvent, nowMs, timingMode, timeZone, browserTz]
   );
   const previewTheme = COUNTDOWN_THEMES[themeId] || COUNTDOWN_THEMES['personal-evergreen'];
   const previewArtwork = resolveEventArtworkUrl(previewEvent);
@@ -632,7 +667,17 @@ export default function CountdownCreationStudio({
                 </label>
                 <label className="cd-field">
                   <span>Region / Country</span>
-                  <select value={region} onChange={e => setRegion(e.target.value)}>
+                  <select
+                    value={region}
+                    onChange={e => {
+                      const nextRegion = e.target.value;
+                      setRegion(nextRegion);
+                      const regionTz = getRegionDefaultTimeZone(nextRegion);
+                      if (!editingEvent && !tzCustomized && regionTz) {
+                        setTimeZone(regionTz);
+                      }
+                    }}
+                  >
                     {REGION_OPTIONS.filter(r => r.code !== 'ALL').map(r => (
                       <option key={r.code} value={r.code}>
                         {r.label}
@@ -710,16 +755,50 @@ export default function CountdownCreationStudio({
 
               <label className="cd-field">
                 <span>Primary IANA Timezone</span>
-                <select value={timeZone} onChange={e => setTimeZone(e.target.value)}>
+                <select
+                  value={timeZone}
+                  onChange={e => {
+                    setTimeZone(e.target.value);
+                    setTzCustomized(true);
+                  }}
+                >
                   {!COMMON_TIMEZONES.some(tz => tz.id === browserTz) && (
-                    <option value={browserTz}>Detected: {browserTz}</option>
+                    <option value={browserTz}>
+                      Detected: {browserTz} ({getTimeZoneOffsetSummary(browserTz, nowMs)})
+                    </option>
                   )}
+                  {editingEvent?.timeZone &&
+                    editingEvent.timeZone !== browserTz &&
+                    !COMMON_TIMEZONES.some(tz => tz.id === editingEvent.timeZone) && (
+                      <option value={editingEvent.timeZone}>
+                        Event: {editingEvent.timeZone} ({getTimeZoneOffsetSummary(editingEvent.timeZone, nowMs)})
+                      </option>
+                    )}
                   {COMMON_TIMEZONES.map(tz => (
                     <option key={tz.id} value={tz.id}>
-                      {tz.label} — {tz.id}
+                      {tz.label} — {tz.id} ({getTimeZoneOffsetSummary(tz.id, nowMs)})
                     </option>
                   ))}
                 </select>
+                {(() => {
+                  const regionTz = getRegionDefaultTimeZone(region);
+                  if (!regionTz || regionTz === timeZone) return null;
+                  return (
+                    <small className="muted" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                      <span>Region default for {region}: {regionTz}</span>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={() => {
+                          setTimeZone(regionTz);
+                          setTzCustomized(true);
+                        }}
+                      >
+                        Match region timezone
+                      </button>
+                    </small>
+                  );
+                })()}
               </label>
 
               <div className="cd-form-two-col">

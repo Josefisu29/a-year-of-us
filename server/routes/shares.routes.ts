@@ -181,6 +181,58 @@ export function registerShareRoutes(
     }
   });
 
+  app.get('/s/:refToken', async (req: Request, res: Response) => {
+    const refToken = String(req.params.refToken || '').trim();
+    const verdict = rateLimiter.check(getClientIp(req));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).send('Rate limit reached. Please wait a moment and try again.');
+      return;
+    }
+
+    const safeOrigin = getSafeRequestOrigin(req);
+    const parsed = shareStore.parseRefToken(refToken);
+    if (!parsed) {
+      res.redirect(302, `${safeOrigin}/?share_error=invalid_token`);
+      return;
+    }
+
+    const result = await shareStore.resolveAndAttributeShare({
+      refToken,
+      visitorId: getClientIp(req),
+    });
+
+    if (result.ok && result.destination) {
+      const canonicalPath = result.canonicalPath || '/';
+      const sep = canonicalPath.includes('#') ? '&' : '#';
+      const targetUrl = `${safeOrigin}${canonicalPath}${sep}ref=${encodeURIComponent(refToken)}`;
+      res.redirect(302, targetUrl);
+      return;
+    }
+
+    const reason = result.ok ? 'unknown' : result.reason;
+    res.redirect(302, `${safeOrigin}/?share_error=${encodeURIComponent(reason)}`);
+  });
+
+  app.get('/api/shares/item/:shareId', async (req: Request, res: Response) => {
+    const shareId = String(req.params.shareId || '').trim();
+    const link = await shareStore.getShareLink(shareId);
+    if (!link) {
+      res.status(404).json({ error: 'Share link not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.json({
+      shareId: link.shareId,
+      status: shareStore.resolveEffectiveStatus(link),
+      destination: link.destination,
+      title: link.title,
+      attributionModel: link.attributionModel,
+      metrics: link.metrics,
+      createdAt: link.createdAt,
+      expiresAt: link.expiresAt,
+    });
+  });
+
   app.get('/api/shares/admin/analytics', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'private, no-store');
     const admin = countdownStore.verifyAdminBearerToken(getBearer(req));

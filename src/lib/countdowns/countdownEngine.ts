@@ -16,22 +16,52 @@ export interface TimeZoneOption {
 }
 
 export const COMMON_TIMEZONES: TimeZoneOption[] = [
-  { id: 'Africa/Lagos', label: 'Lagos (WAT)', region: 'NG' },
-  { id: 'UTC', label: 'UTC (Global)', region: 'GLOBAL' },
-  { id: 'Europe/London', label: 'London (GMT/BST)', region: 'GB' },
-  { id: 'Europe/Paris', label: 'Paris (CET/CEST)', region: 'FR' },
-  { id: 'America/New_York', label: 'New York (ET)', region: 'US' },
-  { id: 'America/Los_Angeles', label: 'Los Angeles (PT)', region: 'US' },
-  { id: 'America/Toronto', label: 'Toronto (ET)', region: 'CA' },
-  { id: 'America/Sao_Paulo', label: 'São Paulo (BRT)', region: 'BR' },
-  { id: 'Africa/Johannesburg', label: 'Johannesburg (SAST)', region: 'ZA' },
-  { id: 'Africa/Nairobi', label: 'Nairobi (EAT)', region: 'KE' },
-  { id: 'Asia/Dubai', label: 'Dubai (GST)', region: 'AE' },
-  { id: 'Asia/Kolkata', label: 'Mumbai / Delhi (IST)', region: 'IN' },
-  { id: 'Asia/Singapore', label: 'Singapore (SGT)', region: 'SG' },
-  { id: 'Asia/Tokyo', label: 'Tokyo (JST)', region: 'JP' },
-  { id: 'Australia/Sydney', label: 'Sydney (AEST/AEDT)', region: 'AU' },
-  { id: 'Pacific/Auckland', label: 'Auckland (NZST/NZDT)', region: 'NZ' },
+  { id: 'UTC', label: 'UTC (Coordinated Universal Time)', region: 'GLOBAL' },
+  { id: 'Pacific/Kiritimati', label: 'Kiritimati (Line Islands)', region: 'KI' },
+  { id: 'Pacific/Auckland', label: 'Auckland (New Zealand)', region: 'NZ' },
+  { id: 'Australia/Sydney', label: 'Sydney / Melbourne', region: 'AU' },
+  { id: 'Australia/Perth', label: 'Perth (Western Australia)', region: 'AU' },
+  { id: 'Asia/Tokyo', label: 'Tokyo / Osaka', region: 'JP' },
+  { id: 'Asia/Seoul', label: 'Seoul', region: 'KR' },
+  { id: 'Asia/Shanghai', label: 'Beijing / Shanghai', region: 'CN' },
+  { id: 'Asia/Hong_Kong', label: 'Hong Kong', region: 'HK' },
+  { id: 'Asia/Manila', label: 'Manila', region: 'PH' },
+  { id: 'Asia/Singapore', label: 'Singapore', region: 'SG' },
+  { id: 'Asia/Jakarta', label: 'Jakarta', region: 'ID' },
+  { id: 'Asia/Bangkok', label: 'Bangkok', region: 'TH' },
+  { id: 'Asia/Dhaka', label: 'Dhaka', region: 'BD' },
+  { id: 'Asia/Kolkata', label: 'Mumbai / New Delhi', region: 'IN' },
+  { id: 'Asia/Karachi', label: 'Karachi / Islamabad', region: 'PK' },
+  { id: 'Asia/Dubai', label: 'Dubai / Abu Dhabi', region: 'AE' },
+  { id: 'Asia/Riyadh', label: 'Riyadh', region: 'SA' },
+  { id: 'Africa/Nairobi', label: 'Nairobi / East Africa', region: 'KE' },
+  { id: 'Europe/Istanbul', label: 'Istanbul', region: 'TR' },
+  { id: 'Africa/Cairo', label: 'Cairo', region: 'EG' },
+  { id: 'Africa/Johannesburg', label: 'Johannesburg / Cape Town', region: 'ZA' },
+  { id: 'Africa/Lagos', label: 'Lagos / Abuja (WAT)', region: 'NG' },
+  { id: 'Europe/Paris', label: 'Paris / Brussels', region: 'FR' },
+  { id: 'Europe/Berlin', label: 'Berlin / Frankfurt', region: 'DE' },
+  { id: 'Europe/Madrid', label: 'Madrid / Barcelona', region: 'ES' },
+  { id: 'Europe/Rome', label: 'Rome / Milan', region: 'IT' },
+  { id: 'Europe/Amsterdam', label: 'Amsterdam', region: 'NL' },
+  { id: 'Europe/Stockholm', label: 'Stockholm', region: 'SE' },
+  { id: 'Africa/Casablanca', label: 'Casablanca', region: 'MA' },
+  { id: 'Europe/London', label: 'London / Dublin', region: 'GB' },
+  { id: 'Africa/Accra', label: 'Accra (GMT)', region: 'GH' },
+  { id: 'America/Sao_Paulo', label: 'São Paulo / Rio de Janeiro', region: 'BR' },
+  { id: 'America/Argentina/Buenos_Aires', label: 'Buenos Aires', region: 'AR' },
+  { id: 'America/Halifax', label: 'Halifax (Atlantic)', region: 'CA' },
+  { id: 'America/Toronto', label: 'Toronto / Montreal', region: 'CA' },
+  { id: 'America/New_York', label: 'New York / Washington (ET)', region: 'US' },
+  { id: 'America/Bogota', label: 'Bogotá', region: 'CO' },
+  { id: 'America/Chicago', label: 'Chicago / Dallas (CT)', region: 'US' },
+  { id: 'America/Mexico_City', label: 'Mexico City', region: 'MX' },
+  { id: 'America/Denver', label: 'Denver (MT)', region: 'US' },
+  { id: 'America/Phoenix', label: 'Phoenix (MST, No DST)', region: 'US' },
+  { id: 'America/Los_Angeles', label: 'Los Angeles / Seattle (PT)', region: 'US' },
+  { id: 'America/Vancouver', label: 'Vancouver (PT)', region: 'CA' },
+  { id: 'America/Anchorage', label: 'Anchorage (Alaska)', region: 'US' },
+  { id: 'Pacific/Honolulu', label: 'Honolulu (Hawaii)', region: 'US' },
 ];
 
 export const COUNTDOWN_CATEGORIES: { id: CountdownCategory; label: string }[] = [
@@ -48,19 +78,120 @@ export const COUNTDOWN_CATEGORIES: { id: CountdownCategory; label: string }[] = 
 
 export const REGION_OPTIONS: { code: string; label: string }[] = [
   { code: 'ALL', label: 'All regions' },
-  { code: 'GLOBAL', label: 'Worldwide' },
+  { code: 'GLOBAL', label: 'Worldwide (UTC)' },
   { code: 'NG', label: 'Nigeria' },
+  { code: 'GH', label: 'Ghana' },
+  { code: 'KE', label: 'Kenya' },
+  { code: 'ZA', label: 'South Africa' },
+  { code: 'EG', label: 'Egypt' },
+  { code: 'MA', label: 'Morocco' },
   { code: 'GB', label: 'United Kingdom' },
+  { code: 'FR', label: 'France' },
+  { code: 'DE', label: 'Germany' },
+  { code: 'ES', label: 'Spain' },
+  { code: 'IT', label: 'Italy' },
+  { code: 'NL', label: 'Netherlands' },
+  { code: 'SE', label: 'Sweden' },
+  { code: 'TR', label: 'Türkiye' },
   { code: 'US', label: 'United States' },
   { code: 'CA', label: 'Canada' },
-  { code: 'ZA', label: 'South Africa' },
-  { code: 'KE', label: 'Kenya' },
-  { code: 'GH', label: 'Ghana' },
+  { code: 'MX', label: 'Mexico' },
+  { code: 'BR', label: 'Brazil' },
+  { code: 'AR', label: 'Argentina' },
+  { code: 'CO', label: 'Colombia' },
   { code: 'AE', label: 'United Arab Emirates' },
+  { code: 'SA', label: 'Saudi Arabia' },
   { code: 'IN', label: 'India' },
+  { code: 'PK', label: 'Pakistan' },
+  { code: 'BD', label: 'Bangladesh' },
+  { code: 'SG', label: 'Singapore' },
+  { code: 'ID', label: 'Indonesia' },
+  { code: 'TH', label: 'Thailand' },
+  { code: 'PH', label: 'Philippines' },
+  { code: 'CN', label: 'China' },
+  { code: 'HK', label: 'Hong Kong' },
   { code: 'JP', label: 'Japan' },
+  { code: 'KR', label: 'South Korea' },
   { code: 'AU', label: 'Australia' },
+  { code: 'NZ', label: 'New Zealand' },
 ];
+
+export const REGION_DEFAULT_TIMEZONE: Record<string, string> = {
+  GLOBAL: 'UTC',
+  NG: 'Africa/Lagos',
+  GH: 'Africa/Accra',
+  KE: 'Africa/Nairobi',
+  ZA: 'Africa/Johannesburg',
+  EG: 'Africa/Cairo',
+  MA: 'Africa/Casablanca',
+  GB: 'Europe/London',
+  FR: 'Europe/Paris',
+  DE: 'Europe/Berlin',
+  ES: 'Europe/Madrid',
+  IT: 'Europe/Rome',
+  NL: 'Europe/Amsterdam',
+  SE: 'Europe/Stockholm',
+  TR: 'Europe/Istanbul',
+  US: 'America/New_York',
+  CA: 'America/Toronto',
+  MX: 'America/Mexico_City',
+  BR: 'America/Sao_Paulo',
+  AR: 'America/Argentina/Buenos_Aires',
+  CO: 'America/Bogota',
+  AE: 'Asia/Dubai',
+  SA: 'Asia/Riyadh',
+  IN: 'Asia/Kolkata',
+  PK: 'Asia/Karachi',
+  BD: 'Asia/Dhaka',
+  SG: 'Asia/Singapore',
+  ID: 'Asia/Jakarta',
+  TH: 'Asia/Bangkok',
+  PH: 'Asia/Manila',
+  CN: 'Asia/Shanghai',
+  HK: 'Asia/Hong_Kong',
+  JP: 'Asia/Tokyo',
+  KR: 'Asia/Seoul',
+  AU: 'Australia/Sydney',
+  NZ: 'Pacific/Auckland',
+  KI: 'Pacific/Kiritimati',
+};
+
+export function getRegionDefaultTimeZone(regionCode: string | undefined): string | null {
+  if (!regionCode) return null;
+  const code = regionCode.trim().toUpperCase();
+  if (!code || code === 'ALL') return null;
+  const candidate = REGION_DEFAULT_TIMEZONE[code];
+  return candidate && isValidIanaTimeZone(candidate) ? candidate : null;
+}
+
+export function getTimeZoneOffsetSummary(timeZone: string, atMs = Date.now()): string {
+  const safeTz = isValidIanaTimeZone(timeZone) ? timeZone : 'UTC';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      timeZoneName: 'shortOffset',
+    }).formatToParts(new Date(atMs));
+    const offsetPart = parts.find(p => p.type === 'timeZoneName')?.value;
+    return offsetPart || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function getAllAvailableTimeZones(): string[] {
+  const intlAny = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
+  try {
+    if (typeof intlAny.supportedValuesOf === 'function') {
+      const list = intlAny.supportedValuesOf('timeZone');
+      if (Array.isArray(list) && list.length > 0) {
+        return Array.from(new Set(['UTC', ...list]));
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return COMMON_TIMEZONES.map(tz => tz.id);
+}
 
 export interface CountdownThemeDefinition {
   id: CountdownThemeId;
@@ -406,6 +537,36 @@ export function resolveWallClockToUtcMs(
   return guess;
 }
 
+/**
+ * Returns the authoritative IANA timezone used to compute the target UTC instant:
+ * - Only `local-time` resolves wall-clock time per viewer/selected location.
+ * - `selected-location`, `fixed-global`, `multi-day`, and `recurring` ALWAYS stay
+ *   anchored to `event.timeZone` (or canonical `targetUtc`), never shifting target instant
+ *   when a viewer previews or filters another region.
+ */
+export function resolveAnchorTimeZone(
+  event: Pick<CountdownEvent, 'timingMode' | 'timeZone' | 'allowTimezoneSwitch'>,
+  viewerTimeZone?: string,
+  overrideTimeZone?: string
+): string {
+  const safeViewer = isValidIanaTimeZone(viewerTimeZone) ? viewerTimeZone! : getBrowserTimeZone();
+  const safeEvent = isValidIanaTimeZone(event.timeZone) ? event.timeZone : 'UTC';
+  if (event.timingMode === 'local-time') {
+    if (overrideTimeZone && isValidIanaTimeZone(overrideTimeZone)) {
+      return overrideTimeZone;
+    }
+    return safeViewer;
+  }
+  return safeEvent;
+}
+
+/**
+ * Returns the IANA timezone used to format and display the schedule date/time:
+ * - For `local-time`: equals `resolveAnchorTimeZone` (the chosen/viewer local timezone).
+ * - For anchored modes (`selected-location`, `fixed-global`, `multi-day`, `recurring`):
+ *   defaults to `event.timeZone`, or converts display to `overrideTimeZone` if explicitly requested
+ *   without shifting the underlying UTC arrival instant.
+ */
 export function resolveEffectiveTimeZone(
   event: Pick<CountdownEvent, 'timingMode' | 'timeZone' | 'allowTimezoneSwitch'>,
   viewerTimeZone?: string,
@@ -414,14 +575,11 @@ export function resolveEffectiveTimeZone(
   const safeViewer = isValidIanaTimeZone(viewerTimeZone) ? viewerTimeZone! : getBrowserTimeZone();
   const safeEvent = isValidIanaTimeZone(event.timeZone) ? event.timeZone : 'UTC';
 
-  if (overrideTimeZone && isValidIanaTimeZone(overrideTimeZone) && event.allowTimezoneSwitch) {
+  if (overrideTimeZone && isValidIanaTimeZone(overrideTimeZone)) {
     return overrideTimeZone;
   }
   if (event.timingMode === 'local-time') {
     return safeViewer;
-  }
-  if (event.timingMode === 'selected-location') {
-    return overrideTimeZone && isValidIanaTimeZone(overrideTimeZone) ? overrideTimeZone : safeEvent;
   }
   return safeEvent;
 }
@@ -433,12 +591,14 @@ export function computeEventWindow(
   overrideTimeZone?: string
 ): {
   isInvalidDate: boolean;
+  anchorTimeZone: string;
   effectiveTimeZone: string;
   targetInstantMs: number;
   endInstantMs: number;
   afterglowEndsMs: number;
   occurrenceKey: string;
 } {
+  const anchorTimeZone = resolveAnchorTimeZone(event, viewerTimeZone, overrideTimeZone);
   const effectiveTimeZone = resolveEffectiveTimeZone(event, viewerTimeZone, overrideTimeZone);
   const afterglowMs = Math.max(0, Math.min(720, event.afterglow?.durationHours ?? 72)) * 3600 * 1000;
 
@@ -464,6 +624,7 @@ export function computeEventWindow(
     ) {
       return {
         isInvalidDate: true,
+        anchorTimeZone,
         effectiveTimeZone,
         targetInstantMs: Number.NaN,
         endInstantMs: Number.NaN,
@@ -472,8 +633,13 @@ export function computeEventWindow(
       };
     }
 
-    const nowParts = getZonedParts(nowMs, effectiveTimeZone);
-    let targetYear = wc.year && !isRecurring ? wc.year : nowParts.year;
+    const nowParts = getZonedParts(nowMs, anchorTimeZone);
+    // Start 1 year earlier for recurring events so an active Dec 31 afterglow on Jan 1 is never skipped across midnight
+    let targetYear = !isRecurring && wc.year
+      ? wc.year
+      : wc.year && wc.year > nowParts.year
+        ? wc.year
+        : nowParts.year - 1;
 
     let targetInstantMs = resolveWallClockToUtcMs(
       targetYear,
@@ -482,11 +648,12 @@ export function computeEventWindow(
       wc.hour ?? 0,
       wc.minute ?? 0,
       wc.second ?? 0,
-      effectiveTimeZone
+      anchorTimeZone
     );
     if (!Number.isFinite(targetInstantMs)) {
       return {
         isInvalidDate: true,
+        anchorTimeZone,
         effectiveTimeZone,
         targetInstantMs: Number.NaN,
         endInstantMs: Number.NaN,
@@ -500,7 +667,9 @@ export function computeEventWindow(
 
     // For recurring celebrations, roll forward to next year only after afterglow finishes
     if (isRecurring) {
-      while (nowMs >= afterglowEndsMs) {
+      let guard = 0;
+      while (nowMs >= afterglowEndsMs && guard < 10) {
+        guard += 1;
         targetYear += 1;
         targetInstantMs = resolveWallClockToUtcMs(
           targetYear,
@@ -509,7 +678,7 @@ export function computeEventWindow(
           wc.hour ?? 0,
           wc.minute ?? 0,
           wc.second ?? 0,
-          effectiveTimeZone
+          anchorTimeZone
         );
         endInstantMs = targetInstantMs + multiDayDurationMs;
         afterglowEndsMs = endInstantMs + afterglowMs;
@@ -518,6 +687,7 @@ export function computeEventWindow(
 
     return {
       isInvalidDate: false,
+      anchorTimeZone,
       effectiveTimeZone,
       targetInstantMs,
       endInstantMs,
@@ -530,6 +700,7 @@ export function computeEventWindow(
   if (!Number.isFinite(parsedTarget)) {
     return {
       isInvalidDate: true,
+      anchorTimeZone,
       effectiveTimeZone,
       targetInstantMs: Number.NaN,
       endInstantMs: Number.NaN,
@@ -544,6 +715,7 @@ export function computeEventWindow(
 
   return {
     isInvalidDate: false,
+    anchorTimeZone,
     effectiveTimeZone,
     targetInstantMs: parsedTarget,
     endInstantMs,
@@ -608,6 +780,7 @@ export function computeCountdownSnapshot(
       stage: 'completed',
       runtimeStatus: event.lifecycleStatus === 'archived' ? 'archived' : 'celebrated',
       effectiveTimeZone: windowInfo.effectiveTimeZone,
+      anchorTimeZone: windowInfo.anchorTimeZone,
       targetInstantMs: Number.NaN,
       endInstantMs: Number.NaN,
       afterglowEndsMs: Number.NaN,
@@ -625,7 +798,7 @@ export function computeCountdownSnapshot(
     };
   }
 
-  const { targetInstantMs, endInstantMs, afterglowEndsMs, effectiveTimeZone, occurrenceKey } = windowInfo;
+  const { targetInstantMs, endInstantMs, afterglowEndsMs, effectiveTimeZone, anchorTimeZone, occurrenceKey } = windowInfo;
   const remainingMs = Math.max(0, targetInstantMs - authoritativeNowMs);
   const totalSecondsRemaining = Math.ceil(remainingMs / 1000);
   const days = Math.floor(totalSecondsRemaining / 86400);
@@ -683,6 +856,7 @@ export function computeCountdownSnapshot(
     stage,
     runtimeStatus,
     effectiveTimeZone,
+    anchorTimeZone,
     targetInstantMs,
     endInstantMs,
     afterglowEndsMs,
@@ -749,13 +923,20 @@ export const GLOBAL_WAVE_ZONES: GlobalWaveZone[] = [
   { id: 'Pacific/Auckland', city: 'Auckland', regionCode: 'NZ' },
   { id: 'Australia/Sydney', city: 'Sydney', regionCode: 'AU' },
   { id: 'Asia/Tokyo', city: 'Tokyo', regionCode: 'JP' },
+  { id: 'Asia/Seoul', city: 'Seoul', regionCode: 'KR' },
   { id: 'Asia/Singapore', city: 'Singapore', regionCode: 'SG' },
   { id: 'Asia/Kolkata', city: 'Mumbai', regionCode: 'IN' },
   { id: 'Asia/Dubai', city: 'Dubai', regionCode: 'AE' },
+  { id: 'Africa/Nairobi', city: 'Nairobi', regionCode: 'KE' },
+  { id: 'Africa/Johannesburg', city: 'Johannesburg', regionCode: 'ZA' },
   { id: 'Africa/Lagos', city: 'Lagos', regionCode: 'NG' },
+  { id: 'Europe/Paris', city: 'Paris', regionCode: 'FR' },
   { id: 'Europe/London', city: 'London', regionCode: 'GB' },
+  { id: 'Africa/Accra', city: 'Accra', regionCode: 'GH' },
   { id: 'America/Sao_Paulo', city: 'São Paulo', regionCode: 'BR' },
+  { id: 'America/Toronto', city: 'Toronto', regionCode: 'CA' },
   { id: 'America/New_York', city: 'New York', regionCode: 'US' },
+  { id: 'America/Chicago', city: 'Chicago', regionCode: 'US' },
   { id: 'America/Los_Angeles', city: 'Los Angeles', regionCode: 'US' },
   { id: 'Pacific/Honolulu', city: 'Honolulu', regionCode: 'US' },
 ];
@@ -767,9 +948,11 @@ export interface GlobalWaveZoneStatus {
   state: 'celebrating' | 'arriving-next' | 'upcoming';
   remainingMs: number;
   targetInstantMs: number;
+  localTimeFormatted: string;
 }
 
 export interface GlobalCelebrationWaveSummary {
+  isLocalWave: boolean;
   totalZones: number;
   celebratingCount: number;
   progressPercent: number;
@@ -780,38 +963,47 @@ export interface GlobalCelebrationWaveSummary {
 
 /**
  * Computes real timezone-by-timezone Global Celebration Wave progress using IANA
- * wall-clock resolution from Pacific/Kiritimati (UTC+14) to Pacific/Honolulu (UTC-10),
- * so global local-time celebrations reflect the real sweeping wave across Earth.
+ * wall-clock resolution from Pacific/Kiritimati (UTC+14) to Pacific/Honolulu (UTC-10).
+ * - For `local-time` celebrations, each city crosses midnight sequentially around the globe.
+ * - For anchored (`selected-location`, `fixed-global`, `recurring`, `multi-day`) events,
+ *   all hubs count down synchronously to the event's exact UTC instant while showing each city's
+ *   converted local time of arrival.
  */
 export function computeGlobalCelebrationWave(
   event: CountdownEvent,
   authoritativeNowMs: number
 ): GlobalCelebrationWaveSummary {
   const wc = event.wallClock;
-  const isLocalWave =
-    Boolean(wc) &&
-    (event.timingMode === 'local-time' ||
-      (event.timingMode === 'recurring' && event.allowTimezoneSwitch));
+  const isLocalWave = Boolean(wc) && event.timingMode === 'local-time';
 
-  // Determine the anchor year for the current wave using the earliest zone (Kiritimati)
-  let anchorYear = getZonedParts(authoritativeNowMs, 'Pacific/Kiritimati').year;
+  const kiritimatiYear = getZonedParts(authoritativeNowMs, 'Pacific/Kiritimati').year;
+  const honoluluYear = getZonedParts(authoritativeNowMs, 'Pacific/Honolulu').year;
+  let anchorYear = Math.min(kiritimatiYear, honoluluYear) - 1;
+
   if (wc) {
     if (wc.year && event.recurrence !== 'annual' && event.timingMode !== 'recurring') {
       anchorYear = wc.year;
     } else {
-      // If Honolulu has already finished its celebration window for anchorYear, advance wave to next year
-      const honoluluTarget = resolveWallClockToUtcMs(
-        anchorYear,
-        wc.month,
-        wc.day,
-        wc.hour ?? 0,
-        wc.minute ?? 0,
-        wc.second ?? 0,
-        'Pacific/Honolulu'
-      );
       const afterglowMs = Math.max(1, event.afterglow?.durationHours ?? 24) * 3600 * 1000;
-      if (Number.isFinite(honoluluTarget) && authoritativeNowMs >= honoluluTarget + afterglowMs) {
+      let guard = 0;
+      while (guard < 10) {
+        guard += 1;
+        const honoluluTarget = resolveWallClockToUtcMs(
+          anchorYear,
+          wc.month,
+          wc.day,
+          wc.hour ?? 0,
+          wc.minute ?? 0,
+          wc.second ?? 0,
+          'Pacific/Honolulu'
+        );
+        if (!Number.isFinite(honoluluTarget) || authoritativeNowMs < honoluluTarget + afterglowMs) {
+          break;
+        }
         anchorYear += 1;
+      }
+      if (wc.year && wc.year > anchorYear) {
+        anchorYear = wc.year;
       }
     }
   }
@@ -834,6 +1026,20 @@ export function computeGlobalCelebrationWave(
     }
 
     const remainingMs = Number.isFinite(targetMs) ? Math.max(0, targetMs - authoritativeNowMs) : 0;
+    let localTimeFormatted = '';
+    if (Number.isFinite(targetMs)) {
+      try {
+        localTimeFormatted = new Intl.DateTimeFormat('en', {
+          timeZone: zone.id,
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date(targetMs));
+      } catch {
+        localTimeFormatted = '';
+      }
+    }
     return {
       id: zone.id,
       city: zone.city,
@@ -841,6 +1047,7 @@ export function computeGlobalCelebrationWave(
       state: remainingMs === 0 ? 'celebrating' : 'upcoming',
       remainingMs,
       targetInstantMs: targetMs,
+      localTimeFormatted,
     };
   });
 
@@ -861,6 +1068,7 @@ export function computeGlobalCelebrationWave(
   const progressPercent = Math.round((celebratingCount / zones.length) * 100);
 
   return {
+    isLocalWave,
     totalZones: zones.length,
     celebratingCount,
     progressPercent,
@@ -885,8 +1093,10 @@ export interface ParticipantArrivalComputation {
  * Computes a participant's exact authoritative UTC arrival instant using their stored
  * IANA timezone (DST-aware via Intl.DateTimeFormat, never manual offset math).
  * - In 'local-time' mode (default for worldwide New Year 2027), celebrates at
- *   Jan 1 00:00:00 in the participant's chosen IANA timezone.
- * - In 'fixed-global' mode, every participant shares the creator's exact UTC instant.
+ *   the event's wall-clock time in the participant's chosen IANA timezone.
+ * - In 'fixed-global' / 'selected-location' / 'multi-day' / 'recurring' modes,
+ *   anchors targetInstantMs to the creator's UTC instant / event location timezone
+ *   while preserving the participant's stored IANA timezone for notifications/display.
  */
 export function computeParticipantArrivalUtcMs(
   event: CountdownEvent,
@@ -899,8 +1109,7 @@ export function computeParticipantArrivalUtcMs(
       ? event.timeZone
       : 'UTC';
 
-  const override = event.timingMode === 'fixed-global' ? undefined : safeParticipantTz;
-  const win = computeEventWindow(event, referenceNowMs, safeParticipantTz, override);
+  const win = computeEventWindow(event, referenceNowMs, safeParticipantTz, safeParticipantTz);
 
   return {
     effectiveTimeZone: win.effectiveTimeZone,

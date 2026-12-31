@@ -38,12 +38,20 @@ import {
   listServerlessCountdowns,
   listServerlessPersonalAndJoined,
   listServerlessWishes,
+  listServerlessWishesInMotion,
   postServerlessWish,
   reactToServerlessWish,
   reportServerlessWish,
   sendServerlessStageReaction,
+  toggleServerlessWishKeepsake,
   updateServerlessCountdown,
 } from './serverlessCountdownSource';
+import type {
+  MotionWishSlide,
+  WishRelationship,
+  WishTemplateStyle,
+  WishVisibility,
+} from '../../types/wishesInMotion';
 
 export { getAuthoritativeNowMs, subscribeAuthoritativeTick, syncServerClock };
 
@@ -420,6 +428,7 @@ export async function fetchCountdownsFromApi(
   if (query.search) params.set('q', query.search);
   if (query.category && query.category !== 'all') params.set('category', query.category);
   if (query.region && query.region !== 'ALL') params.set('region', query.region);
+  if (query.timeZone) params.set('tz', query.timeZone);
   if (query.dateFilter && query.dateFilter !== 'all') params.set('date', query.dateFilter);
   if (query.sort) params.set('sort', query.sort);
   if (query.kind && query.kind !== 'all') params.set('kind', query.kind);
@@ -744,6 +753,31 @@ export async function fetchWishes(
   }
 }
 
+export async function fetchWishesInMotion(
+  eventId: string,
+  options?: {
+    filter?: 'all' | 'personal' | 'community' | 'official';
+    includeCommunity?: boolean;
+    firebaseUid?: string | null;
+  }
+): Promise<{ slides: MotionWishSlide[]; total: number; eventTitle: string }> {
+  const params = new URLSearchParams();
+  if (options?.filter) params.set('filter', options.filter);
+  if (options?.includeCommunity !== undefined) params.set('includeCommunity', String(options.includeCommunity));
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes/in-motion?${params.toString()}`, {
+      headers: buildHeaders({ firebaseUid: options?.firebaseUid }),
+      cache: 'no-store',
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return listServerlessWishesInMotion(eventId, getOrCreateParticipantId(options?.firebaseUid), options);
+    }
+    throw err;
+  }
+}
+
 export async function postWish(
   eventId: string,
   body: {
@@ -752,6 +786,17 @@ export async function postWish(
     countryCode?: string;
     inviteToken?: string;
     groupId?: string;
+    templateStyle?: WishTemplateStyle;
+    isAnonymous?: boolean;
+    visibility?: WishVisibility;
+    relationship?: WishRelationship;
+    recipientId?: string;
+    recipientName?: string;
+    photoUrl?: string;
+    photoCaption?: string;
+    voiceUrl?: string;
+    voiceDurationSec?: number;
+    soundThemeId?: string;
   },
   firebaseUid?: string | null
 ): Promise<{ wish: CountdownWish }> {
@@ -767,6 +812,27 @@ export async function postWish(
   } catch (err) {
     if (await shouldUseServerlessFallback(err)) {
       return postServerlessWish(eventId, getOrCreateParticipantId(firebaseUid), body);
+    }
+    throw err;
+  }
+}
+
+export async function toggleWishKeepsake(
+  eventId: string,
+  wishId: string,
+  saved: boolean,
+  firebaseUid?: string | null
+): Promise<{ ok: boolean; wishId: string; saved: boolean }> {
+  try {
+    const res = await fetch(`/api/countdowns/${encodeURIComponent(eventId)}/wishes/${encodeURIComponent(wishId)}/keepsake`, {
+      method: 'POST',
+      headers: buildHeaders({ firebaseUid, eventIdForOwner: eventId }),
+      body: JSON.stringify({ saved }),
+    });
+    return await parseJsonOrThrow(res);
+  } catch (err) {
+    if (await shouldUseServerlessFallback(err)) {
+      return toggleServerlessWishKeepsake(eventId, wishId, saved);
     }
     throw err;
   }

@@ -510,14 +510,34 @@ export interface CountdownWish {
   eventId: string;
   authorId: string;
   authorName: string;
+  isAnonymous?: boolean;
   countryCode?: string;
   message: string;
+  templateStyle?:
+    | 'golden-wish'
+    | 'love-letter'
+    | 'star-message'
+    | 'modern-glass'
+    | 'memory-message'
+    | 'celebration-message'
+    | 'anonymous-wish'
+    | 'voice-greeting';
+  visibility?: 'private' | 'unlisted' | 'public-community';
+  relationship?: string;
+  recipientId?: string;
+  recipientName?: string;
+  photoUrl?: string;
+  photoCaption?: string;
+  voiceUrl?: string;
+  voiceDurationSec?: number;
+  soundThemeId?: string;
   groupScope?: 'global' | 'group';
   groupId?: string;
   moderationStatus: 'approved' | 'pending' | 'hidden' | 'removed';
   reactionCounts: Record<string, number>;
   reactedByMe?: string[];
   reportCount: number;
+  savedKeepsake?: boolean;
   createdAt: string;
 }
 
@@ -609,6 +629,7 @@ export interface CountdownSnapshot {
   stage: CountdownStage;
   runtimeStatus: CountdownRuntimeStatus;
   effectiveTimeZone: string;
+  anchorTimeZone?: string;
   targetInstantMs: number;
   endInstantMs: number;
   afterglowEndsMs: number;
@@ -629,6 +650,7 @@ export interface CountdownListQuery {
   search?: string;
   category?: CountdownCategory | 'all';
   region?: string;
+  timeZone?: string;
   dateFilter?: 'all' | 'today' | 'week' | 'month' | 'upcoming' | 'live' | 'celebrated';
   sort?: 'featured' | 'upcoming' | 'popular' | 'newest';
   kind?: 'all' | 'general' | 'personal';

@@ -465,6 +465,12 @@ export class ShareAttributionStore {
     };
   }
 
+  async getShareLink(shareId: string): Promise<ShareLinkRecord | null> {
+    await this.init();
+    const link = this.state.links[shareId];
+    return link ? { ...link } : null;
+  }
+
   async resolveAndAttributeShare(params: {
     refToken: string;
     visitorId?: string;

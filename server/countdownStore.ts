@@ -25,10 +25,21 @@ import type {
   PreparedPersonalGoodwill,
   ScheduledNotificationRecord,
 } from '../src/types/countdown.ts';
+import type {
+  MotionWishSlide,
+  WishRelationship,
+  WishTemplateStyle,
+  WishVisibility,
+} from '../src/types/wishesInMotion.ts';
+import {
+  buildOfficialEditorialSlides,
+  orderWishesQueue,
+} from '../src/lib/countdowns/wishesScheduler.ts';
 import {
   DEFAULT_MILESTONES,
   computeParticipantArrivalUtcMs,
   isValidIanaTimeZone,
+  resolveWallClockToUtcMs,
 } from '../src/lib/countdowns/countdownEngine.ts';
 import {
   GOODWILL_TEMPLATES,
@@ -84,6 +95,24 @@ const VALID_TIMING_MODES = new Set([
   'multi-day',
   'recurring',
 ]);
+
+function sanitizeWallClock(raw: unknown): CountdownEvent['wallClock'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const month = Number(r.month);
+  const day = Number(r.day);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return undefined;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return undefined;
+  const hour = Number.isFinite(Number(r.hour)) ? Math.max(0, Math.min(23, Math.floor(Number(r.hour)))) : 0;
+  const minute = Number.isFinite(Number(r.minute)) ? Math.max(0, Math.min(59, Math.floor(Number(r.minute)))) : 0;
+  const second = Number.isFinite(Number(r.second)) ? Math.max(0, Math.min(59, Math.floor(Number(r.second)))) : 0;
+  const yearNum = r.year === undefined || r.year === null ? undefined : Number(r.year);
+  const year =
+    yearNum !== undefined && Number.isInteger(yearNum) && yearNum >= 1970 && yearNum <= 2100
+      ? yearNum
+      : undefined;
+  return year !== undefined ? { year, month, day, hour, minute, second } : { month, day, hour, minute, second };
+}
 
 const BLOCKED_WISH_PATTERNS = [
   /<script/i,
@@ -284,6 +313,17 @@ export class CountdownStore {
             timingMode: 'local-time',
             timeZone: 'UTC',
             locationLabel: 'Your local midnight · Timezone-aware',
+          };
+          dirty = true;
+        }
+        // Migrate legacy Nigeria Independence Day UTC instant (Africa/Lagos = UTC+1)
+        if (
+          cur.id === 'gen-nigeria-independence' &&
+          cur.targetUtc === '2027-10-01T00:00:00.000Z'
+        ) {
+          cur = {
+            ...cur,
+            targetUtc: '2027-09-30T23:00:00.000Z',
           };
           dirty = true;
         }
@@ -876,10 +916,25 @@ export class CountdownStore {
       ? payload.audio
       : {}) as Record<string, unknown>;
 
-    const wallClockInput =
-      payload.wallClock && typeof payload.wallClock === 'object'
-        ? (payload.wallClock as CountdownEvent['wallClock'])
-        : undefined;
+    const wallClockInput = sanitizeWallClock(payload.wallClock);
+    let normalizedTargetMs = parsedTarget;
+    if (
+      wallClockInput?.year &&
+      (timingMode === 'selected-location' || timingMode === 'multi-day')
+    ) {
+      const resolvedMs = resolveWallClockToUtcMs(
+        wallClockInput.year,
+        wallClockInput.month,
+        wallClockInput.day,
+        wallClockInput.hour ?? 0,
+        wallClockInput.minute ?? 0,
+        wallClockInput.second ?? 0,
+        timeZone
+      );
+      if (Number.isFinite(resolvedMs)) {
+        normalizedTargetMs = resolvedMs;
+      }
+    }
 
     const regions = Array.isArray(payload.regions)
       ? payload.regions
@@ -904,7 +959,7 @@ export class CountdownStore {
       countryCode: typeof payload.countryCode === 'string' ? payload.countryCode.slice(0, 8).toUpperCase() : undefined,
       locationLabel,
       timingMode,
-      targetUtc: new Date(parsedTarget).toISOString(),
+      targetUtc: new Date(normalizedTargetMs).toISOString(),
       endUtc,
       wallClock: wallClockInput,
       timeZone,
@@ -1029,12 +1084,16 @@ export class CountdownStore {
 
     // Creator automatically joins their own personal countdown once (idempotent)
     if (kind === 'personal') {
+      const arrival = computeParticipantArrivalUtcMs(event, timeZone, Date.now());
       this.db.members[id] = {
         [context.participantId]: {
           eventId: id,
           participantId: context.participantId,
           displayName: event.ownerDisplayName,
           showDisplayName: true,
+          timeZone: arrival.effectiveTimeZone,
+          arrivalUtc: arrival.arrivalUtc,
+          occurrenceKey: arrival.occurrenceKey,
           notificationsEnabled: true,
           joinedAt: nowIso,
           updatedAt: nowIso,
@@ -1114,10 +1173,59 @@ export class CountdownStore {
     if (typeof patch.timeZone === 'string' && isValidIanaTimeZone(patch.timeZone)) {
       next.timeZone = patch.timeZone;
     }
+    if (typeof patch.timingMode === 'string' && VALID_TIMING_MODES.has(patch.timingMode)) {
+      next.timingMode = patch.timingMode as CountdownEvent['timingMode'];
+    }
+    if (patch.recurrence === 'annual' || patch.recurrence === 'none') {
+      next.recurrence = patch.recurrence;
+    }
+    if (typeof patch.allowTimezoneSwitch === 'boolean') {
+      next.allowTimezoneSwitch = patch.allowTimezoneSwitch;
+    }
+    if (Array.isArray(patch.regions)) {
+      const cleanedRegions = patch.regions
+        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        .map(r => r.trim().toUpperCase().slice(0, 12))
+        .slice(0, 12);
+      if (cleanedRegions.length > 0) {
+        next.regions = cleanedRegions;
+      }
+    }
+    if (typeof patch.countryCode === 'string') {
+      const cleanedCountry = patch.countryCode.trim().slice(0, 8).toUpperCase();
+      next.countryCode = cleanedCountry || undefined;
+    }
+    if ('wallClock' in patch) {
+      if (patch.wallClock === null) {
+        next.wallClock = undefined;
+      } else {
+        const sanitizedWc = sanitizeWallClock(patch.wallClock);
+        if (sanitizedWc) {
+          next.wallClock = sanitizedWc;
+        }
+      }
+    }
     if (typeof patch.targetUtc === 'string') {
       const ts = Date.parse(patch.targetUtc);
       if (!Number.isFinite(ts)) throw new Error('Invalid target date.');
       next.targetUtc = new Date(ts).toISOString();
+    } else if (
+      next.wallClock?.year &&
+      ('wallClock' in patch || 'timeZone' in patch || 'timingMode' in patch) &&
+      (next.timingMode === 'selected-location' || next.timingMode === 'multi-day')
+    ) {
+      const alignedMs = resolveWallClockToUtcMs(
+        next.wallClock.year,
+        next.wallClock.month,
+        next.wallClock.day,
+        next.wallClock.hour ?? 0,
+        next.wallClock.minute ?? 0,
+        next.wallClock.second ?? 0,
+        next.timeZone
+      );
+      if (Number.isFinite(alignedMs)) {
+        next.targetUtc = new Date(alignedMs).toISOString();
+      }
     }
     if (typeof patch.endUtc === 'string') {
       if (!patch.endUtc.trim()) {
@@ -1129,6 +1237,8 @@ export class CountdownStore {
         }
         next.endUtc = new Date(endTs).toISOString();
       }
+    } else if (patch.endUtc === null) {
+      next.endUtc = undefined;
     }
     if (patch.visual && typeof patch.visual === 'object') {
       const v = patch.visual as Record<string, unknown>;
@@ -1216,6 +1326,27 @@ export class CountdownStore {
 
     next.updatedAt = new Date().toISOString();
     this.db.events[idx] = next;
+
+    // Recalculate active participant arrival instants if event schedule or timezone rules changed
+    if (
+      next.targetUtc !== existing.targetUtc ||
+      next.timeZone !== existing.timeZone ||
+      next.timingMode !== existing.timingMode ||
+      next.recurrence !== existing.recurrence ||
+      JSON.stringify(next.wallClock) !== JSON.stringify(existing.wallClock)
+    ) {
+      const memberMap = this.db.members[eventId];
+      if (memberMap) {
+        const calcNow = Date.now();
+        for (const rec of Object.values(memberMap)) {
+          const arrival = computeParticipantArrivalUtcMs(next, rec.timeZone, calcNow);
+          rec.timeZone = arrival.effectiveTimeZone;
+          rec.arrivalUtc = arrival.arrivalUtc;
+          rec.occurrenceKey = arrival.occurrenceKey;
+          rec.updatedAt = next.updatedAt;
+        }
+      }
+    }
 
     if (context.isAdmin) {
       this.appendAudit({
@@ -1558,6 +1689,17 @@ export class CountdownStore {
       passcodeToken?: string;
       ownerSecret?: string;
       isAdmin?: boolean;
+      templateStyle?: WishTemplateStyle;
+      isAnonymous?: boolean;
+      visibility?: WishVisibility;
+      relationship?: WishRelationship;
+      recipientId?: string;
+      recipientName?: string;
+      photoUrl?: string;
+      photoCaption?: string;
+      voiceUrl?: string;
+      voiceDurationSec?: number;
+      soundThemeId?: string;
     }
   ): Promise<CountdownWish> {
     await this.init();
@@ -1600,14 +1742,68 @@ export class CountdownStore {
     if (BLOCKED_WISH_PATTERNS.some(rx => rx.test(raw))) {
       throw new Error('Wishes cannot include scripts, links, or promotional spam.');
     }
-    const cleanMessage = sanitizePlainText(raw, 280);
+    const cleanMessage = sanitizePlainText(raw, 500);
     if (cleanMessage.length < 3) {
       throw new Error('Please write at least 3 characters for your wish.');
     }
-    const authorName = sanitizePlainText(params.authorName, 60) || 'A Well-Wisher';
+
+    const isAnonymous = Boolean(params.isAnonymous);
+    let authorName = sanitizePlainText(params.authorName, 60) || 'A Well-Wisher';
+    if (isAnonymous) {
+      authorName = 'A Well-Wisher';
+    }
+
     const countryCode =
       typeof params.countryCode === 'string' && /^[A-Z]{2}$/.test(params.countryCode.trim().toUpperCase())
         ? params.countryCode.trim().toUpperCase()
+        : undefined;
+
+    const VALID_STYLES = new Set<WishTemplateStyle>([
+      'golden-wish',
+      'love-letter',
+      'star-message',
+      'modern-glass',
+      'memory-message',
+      'celebration-message',
+      'anonymous-wish',
+      'voice-greeting',
+    ]);
+    const templateStyle: WishTemplateStyle =
+      params.templateStyle && VALID_STYLES.has(params.templateStyle)
+        ? params.templateStyle
+        : isAnonymous
+          ? 'anonymous-wish'
+          : 'golden-wish';
+
+    const VALID_VISIBILITY = new Set<WishVisibility>(['public-community', 'private', 'unlisted']);
+    const visibility: WishVisibility =
+      params.visibility && VALID_VISIBILITY.has(params.visibility)
+        ? params.visibility
+        : 'public-community';
+
+    const VALID_RELATIONSHIPS = new Set<WishRelationship>([
+      'Partner',
+      'Family',
+      'Close Friend',
+      'Friend',
+      'Colleague',
+      'Community',
+    ]);
+    const relationship: WishRelationship | undefined =
+      params.relationship && VALID_RELATIONSHIPS.has(params.relationship)
+        ? params.relationship
+        : undefined;
+
+    const safePhotoUrl =
+      typeof params.photoUrl === 'string' &&
+      (params.photoUrl.startsWith('data:image/') || /^https?:\/\//i.test(params.photoUrl))
+        ? params.photoUrl.slice(0, 500000)
+        : undefined;
+
+    const safeVoiceUrl =
+      typeof params.voiceUrl === 'string' &&
+      (params.voiceUrl.startsWith('data:audio/') || /^https?:\/\//i.test(params.voiceUrl))
+        ? params.voiceUrl.slice(0, 1000000)
         : undefined;
 
     const wish: CountdownWish = {
@@ -1619,6 +1815,21 @@ export class CountdownStore {
       message: cleanMessage,
       groupScope: requestedGroupId ? 'group' : 'global',
       groupId: requestedGroupId || undefined,
+      templateStyle,
+      isAnonymous,
+      visibility,
+      relationship,
+      recipientId: typeof params.recipientId === 'string' ? params.recipientId.trim().slice(0, 128) : undefined,
+      recipientName: sanitizePlainText(params.recipientName, 60) || undefined,
+      photoUrl: safePhotoUrl,
+      photoCaption: sanitizePlainText(params.photoCaption, 120) || undefined,
+      voiceUrl: safeVoiceUrl,
+      voiceDurationSec:
+        typeof params.voiceDurationSec === 'number'
+          ? Math.max(1, Math.min(120, Math.round(params.voiceDurationSec)))
+          : undefined,
+      soundThemeId: sanitizePlainText(params.soundThemeId, 64) || undefined,
+      savedKeepsake: false,
       moderationStatus: event.participation.wishModerationMode === 'pre-moderated' ? 'pending' : 'approved',
       reactionCounts: {},
       reportCount: 0,
@@ -1628,6 +1839,94 @@ export class CountdownStore {
     this.db.wishes[eventId].unshift(wish);
     await this.persist();
     return { ...wish, reactedByMe: [] };
+  }
+
+  async listWishesInMotion(
+    eventId: string,
+    participantId?: string,
+    options?: {
+      filter?: 'all' | 'personal' | 'community' | 'official';
+      includeCommunity?: boolean;
+    }
+  ): Promise<{ slides: MotionWishSlide[]; total: number; eventTitle: string }> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const rawWishes = this.db.wishes[event.id] || [];
+
+    const mapped: MotionWishSlide[] = rawWishes.map(w => {
+      const isPersonal = Boolean(w.recipientId && participantId && w.recipientId === participantId);
+      const isMine = Boolean(participantId && w.authorId === participantId);
+      const sourceType = isPersonal || isMine ? 'personal' : (w.groupScope === 'group' ? 'circle' : 'community');
+      return {
+        id: w.id,
+        eventId: event.id,
+        source: sourceType,
+        templateStyle: w.templateStyle || (w.isAnonymous ? 'anonymous-wish' : 'golden-wish'),
+        visibility: w.visibility || 'public-community',
+        authorId: w.authorId,
+        authorName: w.isAnonymous ? 'A Well-Wisher' : w.authorName,
+        isAnonymous: w.isAnonymous,
+        recipientId: w.recipientId,
+        recipientName: w.recipientName,
+        relationship: w.relationship as WishRelationship | undefined,
+        message: w.message,
+        photoUrl: w.photoUrl,
+        photoCaption: w.photoCaption,
+        voiceUrl: w.voiceUrl,
+        voiceDurationSec: w.voiceDurationSec,
+        soundThemeId: w.soundThemeId,
+        savedKeepsake: w.savedKeepsake,
+        moderationStatus: w.moderationStatus,
+        isOfficial: false,
+        createdAt: w.createdAt,
+      };
+    });
+
+    const { intro, outro } = buildOfficialEditorialSlides(event.id, event.title, 2027);
+    const slides = orderWishesQueue({
+      wishes: mapped,
+      participantId,
+      officialIntro: intro,
+      officialOutro: outro,
+      includeCommunity: options?.includeCommunity !== false,
+      filter: options?.filter || 'all',
+    });
+
+    return {
+      slides,
+      total: slides.length,
+      eventTitle: event.title,
+    };
+  }
+
+  async toggleWishKeepsake(
+    eventId: string,
+    wishId: string,
+    _participantId: string,
+    saved: boolean
+  ): Promise<{ ok: boolean; wishId: string; saved: boolean }> {
+    await this.init();
+    const event = this.db.events.find(e => e.id === eventId || e.slug === eventId);
+    if (!event) {
+      const err = new Error('Countdown not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    const list = this.db.wishes[event.id] || [];
+    const target = list.find(w => w.id === wishId);
+    if (!target) {
+      const err = new Error('Wish not found.');
+      (err as { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    target.savedKeepsake = Boolean(saved);
+    await this.persist();
+    return { ok: true, wishId, saved: Boolean(saved) };
   }
 
   async deleteWish(

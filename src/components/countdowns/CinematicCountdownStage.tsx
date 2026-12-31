@@ -50,6 +50,7 @@ import {
   formatCountdownCompact,
   getBrowserTimeZone,
   getStageLabel,
+  getTimeZoneOffsetSummary,
   resolveTimingModeLabel,
 } from '../../lib/countdowns/countdownEngine';
 import { isSafeMediaUrl, resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
@@ -64,6 +65,7 @@ import {
   fetchCountdowns,
   fetchPrivateGroups,
   fetchWishes,
+  fetchWishesInMotion,
   getAuthoritativeNowMs,
   getEventPasscodeToken,
   getOrCreateParticipantId,
@@ -84,10 +86,22 @@ import {
   syncServerClock,
   toggleCelebrationSaved,
   toggleSavedEventId,
+  toggleWishKeepsake,
   trackCountdownAnalytics,
   unlockCountdownPasscode,
   updateEventMembership,
 } from '../../lib/countdowns/countdownClient';
+import {
+  buildOfficialEditorialSlides,
+  orderWishesQueue,
+} from '../../lib/countdowns/wishesScheduler';
+import type {
+  MotionWishSlide,
+  SendWishPayload,
+  WishRelationship,
+} from '../../types/wishesInMotion';
+import { WishesInMotionStage } from './WishesInMotionStage';
+import { SendAWishModal } from './SendAWishModal';
 import { getBackendMountedHint } from '../../lib/countdowns/countdownClock';
 import {
   subscribeAnimationsRealtime,
@@ -242,6 +256,18 @@ export default function CinematicCountdownStage({
   const [wishBusy, setWishBusy] = useState(false);
   const [reportingWishId, setReportingWishId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
+  const [wishesInMotionOpen, setWishesInMotionOpen] = useState(false);
+  const [sendWishOpen, setSendWishOpen] = useState(false);
+  const [motionSlides, setMotionSlides] = useState<MotionWishSlide[]>([]);
+
+  const uniqueWishes = useMemo(() => {
+    const seen = new Set<string>();
+    return wishes.filter(w => {
+      if (!w || !w.id || seen.has(w.id)) return false;
+      seen.add(w.id);
+      return true;
+    });
+  }, [wishes]);
 
   // Audio controls (silent by default until user interacts)
   const [audioSourceMode, setAudioSourceMode] = useState<'track' | 'synth'>('track');
@@ -412,16 +438,14 @@ export default function CinematicCountdownStage({
       .catch(() => setOwnerInvitations([]));
   }, [shareOpen, isOwner, event?.id, firebaseUid]);
 
-  // Shared phase-aligned authoritative UTC ticker with visibility resync
+  // Shared phase-aligned authoritative UTC ticker + animation scheduler reconnect on wake
   useEffect(() => {
-    const unsubTick = subscribeAuthoritativeTick(setNowMs);
+    const unsubTick = subscribeAuthoritativeTick(syncedNow => {
+      setNowMs(syncedNow);
+    });
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void syncServerClock(true).then(() => {
-          const syncedNow = getAuthoritativeNowMs();
-          setNowMs(syncedNow);
-          schedulerRef.current?.reconnect(syncedNow);
-        });
+        schedulerRef.current?.reconnect(getAuthoritativeNowMs());
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -1103,6 +1127,19 @@ export default function CinematicCountdownStage({
         onToast(activeGroupId ? 'Posted to your private group wall.' : 'Your wish is live on the Wish Wall.');
         await loadWishList(1, activeGroupId);
         await loadDetail(true);
+        const storedAttr = loadStoredAttributions().find(
+          item =>
+            (item.destinationType === 'countdown' || item.destinationType === 'celebration') &&
+            (item.resourceId === event.id || item.resourceId === event.slug)
+        );
+        const attrToken = incomingRefToken || storedAttr?.refToken || '';
+        if (attrToken) {
+          void trackShareClientEvent({
+            refToken: attrToken,
+            eventType: 'converted',
+            visitorId: currentParticipantId,
+          });
+        }
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not post your wish.');
@@ -1120,6 +1157,105 @@ export default function CinematicCountdownStage({
       onToast('Wish removed.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not remove this wish.');
+    }
+  };
+
+  const handleOpenWishesInMotion = async () => {
+    if (!event) return;
+    try {
+      const res = await fetchWishesInMotion(event.id, {
+        firebaseUid,
+        includeCommunity: true,
+        filter: 'all',
+      });
+      if (res && Array.isArray(res.slides) && res.slides.length > 0) {
+        setMotionSlides(res.slides);
+      } else {
+        const { intro, outro } = buildOfficialEditorialSlides(event.id, event.title, 2027);
+        const mapped: MotionWishSlide[] = uniqueWishes.map(w => ({
+          id: w.id,
+          eventId: event.id,
+          source: 'community',
+          templateStyle: w.templateStyle || (w.isAnonymous ? 'anonymous-wish' : 'golden-wish'),
+          visibility: w.visibility || 'public-community',
+          authorId: w.authorId,
+          authorName: w.isAnonymous ? 'A Well-Wisher' : w.authorName,
+          isAnonymous: w.isAnonymous,
+          recipientId: w.recipientId,
+          recipientName: w.recipientName,
+          relationship: w.relationship as WishRelationship | undefined,
+          message: w.message,
+          photoUrl: w.photoUrl,
+          photoCaption: w.photoCaption,
+          voiceUrl: w.voiceUrl,
+          voiceDurationSec: w.voiceDurationSec,
+          soundThemeId: w.soundThemeId,
+          savedKeepsake: w.savedKeepsake,
+          moderationStatus: w.moderationStatus,
+          isOfficial: false,
+          createdAt: w.createdAt,
+        }));
+        setMotionSlides(
+          orderWishesQueue({
+            wishes: mapped,
+            participantId: currentParticipantId,
+            officialIntro: intro,
+            officialOutro: outro,
+          })
+        );
+      }
+    } catch {
+      const { intro, outro } = buildOfficialEditorialSlides(event.id, event.title, 2027);
+      setMotionSlides([intro, outro]);
+    }
+    setWishesInMotionOpen(true);
+  };
+
+  const handleSendWishSubmit = async (payload: SendWishPayload) => {
+    if (!event) return;
+    const res = await postWish(
+      event.id,
+      {
+        authorName: payload.authorName,
+        message: payload.message,
+        templateStyle: payload.templateStyle,
+        isAnonymous: payload.isAnonymous,
+        visibility: payload.visibility,
+        relationship: payload.relationship,
+        recipientId: payload.recipientId,
+        recipientName: payload.recipientName,
+        photoUrl: payload.photoUrl,
+        photoCaption: payload.photoCaption,
+        voiceUrl: payload.voiceUrl,
+        voiceDurationSec: payload.voiceDurationSec,
+        soundThemeId: payload.soundThemeId,
+        countryCode: countryCode || undefined,
+        inviteToken,
+        groupId: activeGroupId || undefined,
+      },
+      firebaseUid
+    );
+    setWishes(prev => (prev.some(w => w.id === res.wish.id) ? prev : [res.wish, ...prev]));
+    setWishTotal(prev => prev + 1);
+  };
+
+  const handleSaveMotionKeepsake = async (slide: MotionWishSlide): Promise<boolean> => {
+    if (!event) return false;
+    try {
+      if (!slide.isOfficial) {
+        await toggleWishKeepsake(event.id, slide.id, !slide.savedKeepsake, firebaseUid);
+      }
+      if (onSaveAfterglowMemory) {
+        onSaveAfterglowMemory({
+          title: slide.title || `Wish from ${slide.authorName}`,
+          note: slide.message,
+          category: 'Keepsake Wish',
+          date: slide.createdAt,
+        });
+      }
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -1522,6 +1658,15 @@ export default function CinematicCountdownStage({
               <Sparkles size={14} /> Motion Library
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn-soft btn-sm"
+            onClick={() => void handleOpenWishesInMotion()}
+            style={{ borderColor: 'rgba(212,175,55,0.4)', color: '#d4af37' }}
+            title="Launch cinematic timed message carousel presentation"
+          >
+            <Sparkles size={14} /> Wishes in Motion
+          </button>
           {isOwner && (
             <button type="button" className="btn btn-soft btn-sm" onClick={() => onEditEvent(event)}>
               <Pencil size={14} /> Edit
@@ -1608,8 +1753,11 @@ export default function CinematicCountdownStage({
             <span style={{ color: theme.accent }}>
               {catLabel} · {resolveTimingModeLabel(event.timingMode)}
               {event.timingMode === 'local-time'
-                ? ` (${selectedTimeZone || participantTimeZone || viewerTimeZone})`
-                : ` · ${event.locationLabel}`}
+                ? ` (${realSnapshot?.effectiveTimeZone || selectedTimeZone || participantTimeZone || viewerTimeZone})`
+                : realSnapshot?.anchorTimeZone &&
+                    realSnapshot.anchorTimeZone !== realSnapshot.effectiveTimeZone
+                  ? ` · ${event.locationLabel} (${realSnapshot.anchorTimeZone} → ${realSnapshot.effectiveTimeZone})`
+                  : ` · ${event.locationLabel}`}
             </span>
             <span className="cd-stage-phase-label">
               {getStageLabel(effectiveStage)}
@@ -1847,7 +1995,10 @@ export default function CinematicCountdownStage({
                 </span>
                 <span>·</span>
                 <span>
-                  <Globe size={15} /> {realSnapshot.effectiveTimeZone}
+                  <Globe size={15} />{' '}
+                  {realSnapshot.anchorTimeZone && realSnapshot.anchorTimeZone !== realSnapshot.effectiveTimeZone
+                    ? `Anchor ${realSnapshot.anchorTimeZone} · Shown in ${realSnapshot.effectiveTimeZone}`
+                    : realSnapshot.effectiveTimeZone}
                 </span>
               </div>
             </div>
@@ -1934,17 +2085,33 @@ export default function CinematicCountdownStage({
                 )}
               </div>
 
-              {(event.allowTimezoneSwitch || event.timingMode === 'local-time') && (
+              {(event.allowTimezoneSwitch || event.timingMode === 'local-time' || event.privacy === 'public') && (
                 <select
                   aria-label="Preview or update celebration timezone"
                   className="cd-tz-select"
                   value={selectedTimeZone}
                   onChange={e => void handleTimeZoneSelection(e.target.value)}
                 >
-                  <option value="">My timezone ({viewerTimeZone})</option>
+                  <option value="">
+                    {event.timingMode === 'local-time'
+                      ? `My timezone (${viewerTimeZone} · ${getTimeZoneOffsetSummary(viewerTimeZone, nowMs)})`
+                      : `Event timezone (${event.timeZone} · ${getTimeZoneOffsetSummary(event.timeZone, nowMs)})`}
+                  </option>
+                  {!COMMON_TIMEZONES.some(tz => tz.id === viewerTimeZone) && (
+                    <option value={viewerTimeZone}>
+                      Detected: {viewerTimeZone} ({getTimeZoneOffsetSummary(viewerTimeZone, nowMs)})
+                    </option>
+                  )}
+                  {participantTimeZone &&
+                    participantTimeZone !== viewerTimeZone &&
+                    !COMMON_TIMEZONES.some(tz => tz.id === participantTimeZone) && (
+                      <option value={participantTimeZone}>
+                        Participant: {participantTimeZone} ({getTimeZoneOffsetSummary(participantTimeZone, nowMs)})
+                      </option>
+                    )}
                   {COMMON_TIMEZONES.map(tz => (
                     <option key={tz.id} value={tz.id}>
-                      {tz.label}
+                      {tz.label} ({getTimeZoneOffsetSummary(tz.id, nowMs)})
                     </option>
                   ))}
                 </select>
@@ -2016,11 +2183,13 @@ export default function CinematicCountdownStage({
                     onChange={e => setParticipantTimeZone(e.target.value)}
                   >
                     {!COMMON_TIMEZONES.some(tz => tz.id === viewerTimeZone) && (
-                      <option value={viewerTimeZone}>Detected: {viewerTimeZone}</option>
+                      <option value={viewerTimeZone}>
+                        Detected: {viewerTimeZone} ({getTimeZoneOffsetSummary(viewerTimeZone, nowMs)})
+                      </option>
                     )}
                     {COMMON_TIMEZONES.map(tz => (
                       <option key={tz.id} value={tz.id}>
-                        {tz.label}
+                        {tz.label} ({getTimeZoneOffsetSummary(tz.id, nowMs)})
                       </option>
                     ))}
                   </select>
@@ -2103,11 +2272,19 @@ export default function CinematicCountdownStage({
               {globalWave && (
                 <div className="cd-subblock">
                   <h4>
-                    <Globe size={13} /> Global celebration wave
+                    <Globe size={13} /> {globalWave.isLocalWave ? 'Global celebration wave' : 'World cities local times'}
                   </h4>
                   <p className="muted" style={{ fontSize: '0.82rem', margin: '4px 0 8px' }}>
-                    {globalWave.celebratingCount} of {globalWave.totalZones} world hubs celebrating ({globalWave.progressPercent}%)
-                    {globalWave.nextZone ? ` · Next: ${globalWave.nextZone.city}` : ''}
+                    {globalWave.isLocalWave ? (
+                      <>
+                        {globalWave.celebratingCount} of {globalWave.totalZones} world hubs celebrating ({globalWave.progressPercent}%)
+                        {globalWave.nextZone ? ` · Next: ${globalWave.nextZone.city}` : ''}
+                      </>
+                    ) : (
+                      <>
+                        Synced worldwide moment ({event.timeZone}) · Click any city to preview its local clock
+                      </>
+                    )}
                   </p>
                   <div style={{ height: 6, borderRadius: 4, background: 'rgba(127,140,130,0.2)', overflow: 'hidden' }}>
                     <div
@@ -2120,18 +2297,29 @@ export default function CinematicCountdownStage({
                     />
                   </div>
                   <div className="cd-country-list" style={{ marginTop: 8 }}>
-                    {globalWave.zones.slice(0, 6).map(z => {
+                    {globalWave.zones.slice(0, 12).map(z => {
                       const isLive = z.state === 'celebrating';
+                      const isActiveCity = (selectedTimeZone || realSnapshot?.effectiveTimeZone) === z.id;
                       const hrsLeft = Math.max(0, Math.floor(z.remainingMs / 3_600_000));
                       const minsLeft = Math.max(0, Math.floor((z.remainingMs % 3_600_000) / 60_000));
+                      const statusText = isLive
+                        ? 'Live'
+                        : globalWave.isLocalWave
+                          ? hrsLeft > 0
+                            ? `${hrsLeft}h ${minsLeft}m`
+                            : `${minsLeft}m`
+                          : z.localTimeFormatted || `${hrsLeft}h ${minsLeft}m`;
                       return (
-                        <span
+                        <button
                           key={z.id}
-                          className="cd-country-item"
-                          style={isLive ? { borderColor: theme.accent } : undefined}
+                          type="button"
+                          className={`cd-country-item cd-wave-zone-btn ${isActiveCity ? 'is-selected' : ''}`}
+                          style={isLive || isActiveCity ? { borderColor: theme.accent } : undefined}
+                          title={`${z.city} (${z.id}) · ${z.localTimeFormatted}`}
+                          onClick={() => void handleTimeZoneSelection(z.id)}
                         >
-                          {z.city} · <strong>{isLive ? 'Live' : hrsLeft > 0 ? `${hrsLeft}h ${minsLeft}m` : `${minsLeft}m`}</strong>
-                        </span>
+                          {z.city} · <strong>{statusText}</strong>
+                        </button>
                       );
                     })}
                   </div>
@@ -2203,7 +2391,24 @@ export default function CinematicCountdownStage({
                       : 'Leave a celebration message'}
                   </h3>
                 </div>
-                <span className="muted">{wishTotal} approved</span>
+                <div className="row gap-xs center" style={{ flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={() => void handleOpenWishesInMotion()}
+                    style={{ borderColor: 'rgba(212,175,55,0.4)', color: '#d4af37' }}
+                  >
+                    <Sparkles size={12} /> Wishes in Motion
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setSendWishOpen(true)}
+                  >
+                    <Plus size={12} /> Send a Wish
+                  </button>
+                  <span className="muted">{wishTotal} approved</span>
+                </div>
               </div>
 
               {/* Group Scope Switcher */}
@@ -2371,7 +2576,7 @@ export default function CinematicCountdownStage({
                 </div>
               ) : (
                 <div className="cd-wish-list">
-                  {wishes.map(w => {
+                  {uniqueWishes.map(w => {
                     const canDelete = isOwner || (w.authorId && w.authorId === currentParticipantId);
                     return (
                       <article key={w.id} className="cd-wish-card">
@@ -2709,6 +2914,28 @@ export default function CinematicCountdownStage({
             }
           }}
           onClose={() => setShowArrivalModal(false)}
+        />
+      )}
+
+      {wishesInMotionOpen && (
+        <WishesInMotionStage
+          slides={motionSlides}
+          eventTitle={event.title}
+          year={2027}
+          onClose={() => setWishesInMotionOpen(false)}
+          onSaveKeepsake={handleSaveMotionKeepsake}
+          onOpenSendWish={() => setSendWishOpen(true)}
+          onToast={onToast}
+        />
+      )}
+
+      {sendWishOpen && (
+        <SendAWishModal
+          eventId={event.id}
+          defaultAuthorName={displayName || defaultDisplayName || ''}
+          onClose={() => setSendWishOpen(false)}
+          onSubmit={handleSendWishSubmit}
+          onToast={onToast}
         />
       )}
 

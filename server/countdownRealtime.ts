@@ -164,6 +164,7 @@ export class CountdownRealtimeHub {
   private handleConnection(ws: WebSocket): void {
     const session = this.createSession();
     this.sessions.set(ws, session);
+    this.send(ws, { type: 'clock:sync', serverNowMs: Date.now() });
 
     ws.on('pong', () => {
       session.alive = true;
@@ -662,6 +663,12 @@ export class CountdownRealtimeHub {
             isAdmin ||
             (rawEvent ? this.store.isEventOwner(rawEvent, ctx.participantId, ctx.ownerSecret) : false) ||
             (Boolean(ctx.participantId) && ctx.participantId === safeWish.authorId);
+          const isIntendedRecipient = Boolean(
+            ctx.participantId && safeWish.recipientId && ctx.participantId === safeWish.recipientId
+          );
+          if (safeWish.visibility === 'private' && !isOwnerOrAuthor && !isIntendedRecipient) {
+            continue;
+          }
           if (safeWish.moderationStatus === 'approved' || isOwnerOrAuthor) {
             this.send(ws, {
               type: 'wish:added',

@@ -15,13 +15,16 @@ import type { CountdownCategory, CountdownEvent, CountdownListQuery } from '../.
 import CardAtmosphereLayer from './CardAtmosphereLayer';
 import QuickShareOgDropdown from './QuickShareOgDropdown';
 import {
+  COMMON_TIMEZONES,
   COUNTDOWN_CATEGORIES,
   COUNTDOWN_THEMES,
   REGION_OPTIONS,
   computeCountdownSnapshot,
   formatCountdownCompact,
   getBrowserTimeZone,
+  getRegionDefaultTimeZone,
   getStageLabel,
+  getTimeZoneOffsetSummary,
 } from '../../lib/countdowns/countdownEngine';
 import { resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
 import {
@@ -79,10 +82,15 @@ export default function ExploreEventsView({
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
   const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
+  const [viewingTimeZone, setViewingTimeZone] = useState<string>('');
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const regionDefaultTz = useMemo(() => getRegionDefaultTimeZone(region), [region]);
+  const activeDisplayTimeZone = viewingTimeZone || regionDefaultTz || viewerTimeZone;
+  const overrideDisplayTimeZone = viewingTimeZone || regionDefaultTz || undefined;
   const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
   const requestSeqRef = useRef(0);
   const resyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasLoadedOnceRef = useRef(false);
   const pageSize = 12;
 
   useEffect(() => {
@@ -123,10 +131,12 @@ export default function ExploreEventsView({
             sort,
             page,
             pageSize,
+            timeZone: activeDisplayTimeZone,
           },
           firebaseUid
         );
         if (reqId !== requestSeqRef.current) return;
+        hasLoadedOnceRef.current = true;
         setEvents(Array.isArray(res.events) ? res.events : []);
         setTotal(typeof res.total === 'number' ? res.total : 0);
         setJoinedIds(Array.isArray(res.joinedIds) ? res.joinedIds : []);
@@ -144,11 +154,11 @@ export default function ExploreEventsView({
         }
       }
     },
-    [debouncedSearch, category, region, dateFilter, kind, sort, page, firebaseUid]
+    [debouncedSearch, category, region, dateFilter, kind, sort, page, firebaseUid, activeDisplayTimeZone]
   );
 
   useEffect(() => {
-    void loadCatalog(false);
+    void loadCatalog(hasLoadedOnceRef.current);
     return () => {
       requestSeqRef.current += 1;
     };
@@ -286,6 +296,7 @@ export default function ExploreEventsView({
     setDebouncedSearch('');
     setCategory('all');
     setRegion('ALL');
+    setViewingTimeZone('');
     setDateFilter('all');
     setKind('all');
     setSort('featured');
@@ -352,15 +363,45 @@ export default function ExploreEventsView({
           <label className="cd-select-wrap">
             <span>Region</span>
             <select
+              aria-label="Filter by region"
               value={region}
               onChange={e => {
                 setRegion(e.target.value);
+                setViewingTimeZone('');
                 setPage(1);
               }}
             >
               {REGION_OPTIONS.map(r => (
                 <option key={r.code} value={r.code}>
                   {r.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="cd-select-wrap">
+            <span>Location clock</span>
+            <select
+              aria-label="Clock viewing timezone"
+              value={viewingTimeZone}
+              onChange={e => {
+                setViewingTimeZone(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">
+                {regionDefaultTz
+                  ? `Region default (${regionDefaultTz} · ${getTimeZoneOffsetSummary(regionDefaultTz, nowMs)})`
+                  : `My local clock (${viewerTimeZone} · ${getTimeZoneOffsetSummary(viewerTimeZone, nowMs)})`}
+              </option>
+              {!COMMON_TIMEZONES.some(tz => tz.id === viewerTimeZone) && (
+                <option value={viewerTimeZone}>
+                  Detected: {viewerTimeZone} ({getTimeZoneOffsetSummary(viewerTimeZone, nowMs)})
+                </option>
+              )}
+              {COMMON_TIMEZONES.map(tz => (
+                <option key={tz.id} value={tz.id}>
+                  {tz.label} ({getTimeZoneOffsetSummary(tz.id, nowMs)})
                 </option>
               ))}
             </select>
@@ -456,9 +497,9 @@ export default function ExploreEventsView({
             ? 'Loading celebrations…'
             : error
               ? 'Unable to load celebrations'
-              : `${total} ${total === 1 ? 'celebration' : 'celebrations'} found`}
+              : `${total} ${total === 1 ? 'celebration' : 'celebrations'} found · Clock: ${activeDisplayTimeZone} (${getTimeZoneOffsetSummary(activeDisplayTimeZone, nowMs)})`}
         </span>
-        {(debouncedSearch || category !== 'all' || region !== 'ALL' || dateFilter !== 'all' || kind !== 'all') && (
+        {(debouncedSearch || category !== 'all' || region !== 'ALL' || viewingTimeZone !== '' || dateFilter !== 'all' || kind !== 'all') && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={handleResetFilters}>
             Reset filters
           </button>
@@ -513,7 +554,7 @@ export default function ExploreEventsView({
         <>
           <div className="cd-card-grid">
             {events.map(ev => {
-              const snap = computeCountdownSnapshot(ev, nowMs, viewerTimeZone);
+              const snap = computeCountdownSnapshot(ev, nowMs, activeDisplayTimeZone, overrideDisplayTimeZone);
               const theme = COUNTDOWN_THEMES[ev.visual?.themeId] || COUNTDOWN_THEMES['personal-evergreen'];
               const art = resolveEventArtworkUrl(ev);
               const isJoined = joinedIds.includes(ev.id);
@@ -564,7 +605,7 @@ export default function ExploreEventsView({
                     <div className="cd-event-card-bottom">
                       <h4>{ev.title}</h4>
                       <p>
-                        <CalendarClock size={12} /> {snap.targetDateFormatted}
+                        <CalendarClock size={12} /> {snap.targetDateFormatted} · {snap.targetTimeFormatted}
                       </p>
                     </div>
                   </div>
@@ -572,7 +613,10 @@ export default function ExploreEventsView({
                     <p className="cd-event-desc">{ev.subtitle || ev.description || 'Shared celebration countdown'}</p>
                     <div className="cd-event-card-meta">
                       <span>
-                        <Globe size={13} /> {ev.locationLabel || 'Global'}
+                        <Globe size={13} />{' '}
+                        {snap.anchorTimeZone && snap.anchorTimeZone !== snap.effectiveTimeZone
+                          ? `${ev.locationLabel || snap.anchorTimeZone} → ${snap.effectiveTimeZone}`
+                          : `${ev.locationLabel || 'Global'} (${snap.effectiveTimeZone})`}
                       </span>
                       <span>·</span>
                       <span>{getStageLabel(snap.stage)}</span>

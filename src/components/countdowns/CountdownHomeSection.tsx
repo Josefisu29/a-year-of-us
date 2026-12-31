@@ -16,12 +16,14 @@ import type { CountdownEvent, CountdownSnapshot } from '../../types/countdown';
 import CardAtmosphereLayer, { prefersReducedMotionDefault } from './CardAtmosphereLayer';
 import QuickShareOgDropdown from './QuickShareOgDropdown';
 import {
+  COMMON_TIMEZONES,
   COUNTDOWN_CATEGORIES,
   COUNTDOWN_THEMES,
   computeCountdownSnapshot,
   formatCountdownCompact,
   getBrowserTimeZone,
   getStageLabel,
+  getTimeZoneOffsetSummary,
 } from '../../lib/countdowns/countdownEngine';
 import { resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
 import {
@@ -109,7 +111,9 @@ export default function CountdownHomeSection({
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
   const [heroAtmosphereOn, setHeroAtmosphereOn] = useState<boolean>(() => !prefersReducedMotionDefault());
   const [cardAtmosphereMap, setCardAtmosphereMap] = useState<Record<string, boolean>>({});
+  const [selectedTimeZone, setSelectedTimeZone] = useState<string>('');
   const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const activeTimeZone = selectedTimeZone || viewerTimeZone;
   const participantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
   const toggleCardAtmosphere = (eventId: string) => {
@@ -125,7 +129,7 @@ export default function CountdownHomeSection({
       try {
         await syncServerClock();
         const [catalog, mine] = await Promise.all([
-          fetchCountdowns({ sort: 'featured', pageSize: 24 }, firebaseUid),
+          fetchCountdowns({ sort: 'featured', pageSize: 24, timeZone: viewerTimeZone }, firebaseUid),
           fetchMyCountdowns(firebaseUid).catch(() => ({ created: [], joined: [] })),
         ]);
         setEvents(Array.isArray(catalog.events) ? catalog.events : []);
@@ -151,26 +155,16 @@ export default function CountdownHomeSection({
         }
       }
     },
-    [firebaseUid]
+    [firebaseUid, viewerTimeZone]
   );
 
   useEffect(() => {
     void loadHomeData(false);
   }, [loadHomeData]);
 
-  // Shared phase-aligned authoritative UTC ticker + visibility clock resync
+  // Shared phase-aligned authoritative UTC ticker (visibility/focus/online resync handled centrally)
   useEffect(() => {
-    const unsubTick = subscribeAuthoritativeTick(setNowMs);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void syncServerClock(true).then(() => setNowMs(getAuthoritativeNowMs()));
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      unsubTick();
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+    return subscribeAuthoritativeTick(setNowMs);
   }, []);
 
   // Real-time catalog, personal, and cross-tab sync
@@ -290,11 +284,14 @@ export default function CountdownHomeSection({
     const all = [...events, ...personalEvents];
     for (const ev of all) {
       if (!map.has(ev.id)) {
-        map.set(ev.id, computeCountdownSnapshot(ev, nowMs, viewerTimeZone));
+        map.set(
+          ev.id,
+          computeCountdownSnapshot(ev, nowMs, activeTimeZone, selectedTimeZone || undefined)
+        );
       }
     }
     return map;
-  }, [events, personalEvents, nowMs, viewerTimeZone]);
+  }, [events, personalEvents, nowMs, activeTimeZone, selectedTimeZone]);
 
   const featuredEvent = useMemo(() => {
     const featured = events.filter(e => e.featured);
@@ -452,7 +449,10 @@ export default function CountdownHomeSection({
                   <CalendarClock size={15} /> {featuredSnap.targetDateFormatted} · {featuredSnap.targetTimeFormatted}
                 </span>
                 <span>
-                  <Globe size={15} /> {featuredEvent.locationLabel || 'Global'} ({featuredSnap.effectiveTimeZone})
+                  <Globe size={15} />{' '}
+                  {featuredSnap.anchorTimeZone && featuredSnap.anchorTimeZone !== featuredSnap.effectiveTimeZone
+                    ? `${featuredEvent.locationLabel || featuredSnap.anchorTimeZone} → ${featuredSnap.effectiveTimeZone}`
+                    : `${featuredEvent.locationLabel || 'Global'} (${featuredSnap.effectiveTimeZone})`}
                 </span>
                 <span>
                   <Users size={15} />{' '}
@@ -460,6 +460,24 @@ export default function CountdownHomeSection({
                     ? `${(featuredEvent.metrics?.verifiedParticipants ?? 0).toLocaleString()} counting down`
                     : 'Be the first to join'}
                 </span>
+                <label className="cd-home-tz-label">
+                  <span className="sr-only">Preview celebration region and timezone</span>
+                  <select
+                    aria-label="Preview celebration region and timezone"
+                    className="cd-tz-select cd-home-tz-select"
+                    value={selectedTimeZone}
+                    onChange={e => setSelectedTimeZone(e.target.value)}
+                  >
+                    <option value="">
+                      My timezone ({viewerTimeZone} · {getTimeZoneOffsetSummary(viewerTimeZone, nowMs)})
+                    </option>
+                    {COMMON_TIMEZONES.map(tz => (
+                      <option key={tz.id} value={tz.id}>
+                        {tz.label} ({getTimeZoneOffsetSummary(tz.id, nowMs)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <div className="cd-hero-actions">

@@ -369,18 +369,29 @@ export async function triggerNativeShare(payload: {
 
 export function readShareRefFromUrl(
   search = typeof window !== 'undefined' ? window.location.search : '',
-  hash = typeof window !== 'undefined' ? window.location.hash : ''
+  hash = typeof window !== 'undefined' ? window.location.hash : '',
+  pathname = typeof window !== 'undefined' ? window.location.pathname : ''
 ): string {
   const fromQuery = new URLSearchParams(search).get('ref')?.trim() || '';
   if (fromQuery) return fromQuery;
   const rawHash = hash.replace(/^#/, '');
   const match = rawHash.match(/(?:^|&)ref=([^&]+)/);
-  if (!match) return '';
-  try {
-    return decodeURIComponent(match[1]).trim();
-  } catch {
-    return '';
+  if (match) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      // ignore
+    }
   }
+  const sMatch = pathname.match(/^\/s\/([^/?#]+)$/i);
+  if (sMatch) {
+    try {
+      return decodeURIComponent(sMatch[1]).trim();
+    } catch {
+      // ignore
+    }
+  }
+  return '';
 }
 
 export function loadStoredAttributions(): StoredLocalAttribution[] {

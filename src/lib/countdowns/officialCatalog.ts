@@ -328,7 +328,7 @@ export function buildInitialGeneralEvents(nowIso = '2026-01-01T00:00:00.000Z'): 
       countryCode: 'NG',
       locationLabel: 'Lagos, Nigeria (WAT)',
       timingMode: 'selected-location',
-      targetUtc: '2027-10-01T00:00:00.000Z',
+      targetUtc: '2027-09-30T23:00:00.000Z',
       wallClock: { month: 10, day: 1, hour: 0, minute: 0, second: 0 },
       timeZone: 'Africa/Lagos',
       allowTimezoneSwitch: true,

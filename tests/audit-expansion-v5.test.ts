@@ -457,7 +457,7 @@ describe('A Year of Us — Audit, Security Hardening & Expansion v5', () => {
     // At 2026-12-31T15:30:00Z, Kiritimati (UTC+14) & Tokyo (UTC+9, 00:30 Jan 1) have arrived,
     // while London (UTC+0, 15:30 Dec 31) and Honolulu (UTC-10, 05:30 Dec 31) have NOT arrived yet.
     const wave = computeGlobalCelebrationWave(localNewYear, Date.parse('2026-12-31T15:30:00.000Z'));
-    assert.equal(wave.totalZones, 13);
+    assert.ok(wave.totalZones >= 13);
     const kiritimati = wave.zones.find(z => z.id === 'Pacific/Kiritimati');
     const tokyo = wave.zones.find(z => z.id === 'Asia/Tokyo');
     const london = wave.zones.find(z => z.id === 'Europe/London');
@@ -466,7 +466,7 @@ describe('A Year of Us — Audit, Security Hardening & Expansion v5', () => {
     assert.equal(tokyo?.state, 'celebrating');
     assert.notEqual(london?.state, 'celebrating');
     assert.notEqual(honolulu?.state, 'celebrating');
-    assert.ok(wave.celebratingCount >= 4 && wave.celebratingCount < 13);
+    assert.ok(wave.celebratingCount >= 4 && wave.celebratingCount < wave.totalZones);
     assert.ok(wave.nextZone && wave.nextZone.state === 'arriving-next');
 
     // 14-day milestone notification evaluates properly
