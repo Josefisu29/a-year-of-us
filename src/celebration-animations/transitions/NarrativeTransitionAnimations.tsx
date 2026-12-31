@@ -1,4 +1,5 @@
 import type { AnimationRenderProps } from '../core/types';
+import { getZonedWallClock } from '../../lib/countdowns/timezoneService';
 
 /* ============================================================================
    25. CALENDAR PAGE TRANSFORMATION
@@ -12,12 +13,14 @@ export function CalendarPageTransformationAnimation({
   compact,
 }: AnimationRenderProps) {
   const reduced = paused || motionPreference !== 'full';
-  const targetDate = new Date(snapshot.targetInstantMs);
-  const monthLabel = Number.isNaN(targetDate.getTime())
-    ? 'CELEBRATION'
-    : targetDate.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
-  const dayNum = Number.isNaN(targetDate.getTime()) ? 1 : targetDate.getDate();
+  const zoned = Number.isFinite(snapshot.targetInstantMs)
+    ? getZonedWallClock(snapshot.targetInstantMs, snapshot.effectiveTimeZone)
+    : null;
+  const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const monthLabel = zoned ? monthNames[zoned.month - 1] : 'CELEBRATION';
+  const dayNum = zoned ? zoned.day : 1;
   const prevDay = dayNum > 1 ? dayNum - 1 : 31;
+
 
   return (
     <div

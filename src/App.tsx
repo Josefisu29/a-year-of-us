@@ -102,8 +102,9 @@ const HostedLinksManager = lazy(() => import('./components/HostedLinksManager'))
 const SoundStudio = lazy(() => import('./components/SoundStudio'));
 const PublicUsageTracker = lazy(() => import('./components/PublicUsageTracker'));
 const MyProjectsHub = lazy(() => import('./components/MyProjectsHub'));
-const CountdownHomeSection = lazy(() => import('./components/countdowns/CountdownHomeSection'));
+import CountdownHomeSection from './components/countdowns/CountdownHomeSection';
 const ExploreEventsView = lazy(() => import('./components/countdowns/ExploreEventsView'));
+
 const CinematicCountdownStage = lazy(() => import('./components/countdowns/CinematicCountdownStage'));
 const CountdownCreationStudio = lazy(() => import('./components/countdowns/CountdownCreationStudio'));
 const MyCountdownsDashboard = lazy(() => import('./components/countdowns/MyCountdownsDashboard'));
@@ -113,7 +114,9 @@ import CelebrationInbox from './components/countdowns/CelebrationInbox';
 import MidnightArrivalExperience from './components/countdowns/MidnightArrivalExperience';
 import GlobalArrivalBanner from './components/countdowns/GlobalArrivalBanner';
 import type { CelebrationDelivery, CountdownEvent, ScheduledNotificationRecord } from './types/countdown';
+import { parseLocalDate } from './lib/calendar';
 import { computeCountdownSnapshot, getBrowserTimeZone } from './lib/countdowns/countdownEngine';
+
 import { evaluateDueNotifications } from './lib/countdowns/notificationEngine';
 import {
   fetchCelebrationInbox,
@@ -1755,7 +1758,10 @@ function WorkspaceApp({
 
   const saveOccasion = () => {
     if (!data || !form.title.trim()) return notify('Add an occasion name.');
-    const daysAway = Math.max(0, Math.ceil((new Date(form.date).getTime() - Date.now()) / 86400000));
+    const parsedDate = parseLocalDate(form.date);
+    const targetMs = parsedDate ? parsedDate.getTime() : Date.parse(form.date);
+    const daysAway = Math.max(0, Math.ceil((targetMs - Date.now()) / 86400000));
+
     const item: Occasion = {
       id: uid('occasion'),
       title: form.title.trim(),

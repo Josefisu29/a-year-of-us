@@ -301,21 +301,21 @@ export class CountdownStore {
           cur = { ...cur, story: def.story };
           dirty = true;
         }
-        // Migrate legacy New Year 2027 default to participant local midnight (Module 2)
-        if (
-          cur.id === 'gen-new-year-2027' &&
-          cur.timingMode === 'selected-location' &&
-          cur.timeZone === 'Africa/Lagos' &&
-          cur.locationLabel === 'Global · Choose your midnight city'
-        ) {
-          cur = {
-            ...cur,
-            timingMode: 'local-time',
-            timeZone: 'UTC',
-            locationLabel: 'Your local midnight · Timezone-aware',
-          };
-          dirty = true;
+        // Migrate and enforce New Year 2027 permanent year anchor and participant local midnight
+        if (cur.id === 'gen-new-year-2027') {
+          if (cur.wallClock?.year !== 2027 || cur.recurrence !== 'none' || cur.timingMode !== 'local-time') {
+            cur = {
+              ...cur,
+              timingMode: 'local-time',
+              timeZone: 'UTC',
+              locationLabel: 'Your local midnight · Timezone-aware',
+              wallClock: { year: 2027, month: 1, day: 1, hour: 0, minute: 0, second: 0 },
+              recurrence: 'none',
+            };
+            dirty = true;
+          }
         }
+
         // Migrate legacy Nigeria Independence Day UTC instant (Africa/Lagos = UTC+1)
         if (
           cur.id === 'gen-nigeria-independence' &&

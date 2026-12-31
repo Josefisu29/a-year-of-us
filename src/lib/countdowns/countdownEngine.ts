@@ -8,12 +8,75 @@ import type {
   CountdownTimingMode,
   MilestoneKey,
 } from '../../types/countdown';
+import {
+  convertWallClockToUtcMs,
+  getBrowserTimeZone as getBrowserTimeZoneUniversal,
+  getZonedWallClock,
+  isValidIanaTimeZone as isValidIanaTimeZoneUniversal,
+  type ZonedWallClock,
+} from './timezoneService';
+
+import {
+  resolveEventSchedule,
+  normalizeCanonicalMode,
+  type CanonicalCountdownMode,
+  type ResolvedEventSchedule,
+} from './eventTimeResolver';
+import {
+  determineStageAndRemaining,
+  hasCelebrationCompleted,
+  markCelebrationTriggered,
+} from './countdownCompletionManager';
+import {
+  getParticipantTimezonePreference,
+  setParticipantPreferredTimeZone,
+  resetToDeviceTimeZone,
+  subscribeParticipantTimeZone,
+  useParticipantTimeZone,
+  type ParticipantTimezoneRecord,
+} from './participantTimezoneManager';
+import {
+  getAuthoritativeNowMs,
+  getServerClockOffsetMs,
+  subscribeAuthoritativeTick,
+  syncServerClock,
+} from './clockSynchronizationService';
+import {
+  computeCountdownSnapshot as computeCountdownSnapshotUniversal,
+} from './countdownService';
+
+
+export {
+  convertWallClockToUtcMs,
+  resolveEventSchedule,
+  normalizeCanonicalMode,
+  determineStageAndRemaining,
+  hasCelebrationCompleted,
+  markCelebrationTriggered,
+  getParticipantTimezonePreference,
+  setParticipantPreferredTimeZone,
+  resetToDeviceTimeZone,
+  subscribeParticipantTimeZone,
+  useParticipantTimeZone,
+  getAuthoritativeNowMs,
+  getServerClockOffsetMs,
+  subscribeAuthoritativeTick,
+  syncServerClock,
+};
+
+export type {
+  ZonedWallClock,
+  CanonicalCountdownMode,
+  ResolvedEventSchedule,
+  ParticipantTimezoneRecord,
+};
 
 export interface TimeZoneOption {
   id: string;
   label: string;
   region: string;
 }
+
 
 export const COMMON_TIMEZONES: TimeZoneOption[] = [
   { id: 'UTC', label: 'UTC (Coordinated Universal Time)', region: 'GLOBAL' },
@@ -438,26 +501,15 @@ export const DEFAULT_MILESTONES: MilestoneKey[] = [
   'post-event',
 ];
 
-export function isValidIanaTimeZone(tz: string | undefined): boolean {
-  if (!tz || typeof tz !== 'string' || tz.length > 80) return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
+export function isValidIanaTimeZone(tz: string | undefined | null): boolean {
+  return isValidIanaTimeZoneUniversal(tz);
 }
 
 export function getBrowserTimeZone(): string {
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return isValidIanaTimeZone(tz) ? tz : 'UTC';
-  } catch {
-    return 'UTC';
-  }
+  return getBrowserTimeZoneUniversal();
 }
 
-interface DateParts {
+export interface DateParts {
   year: number;
   month: number;
   day: number;
@@ -470,72 +522,33 @@ interface DateParts {
  * Extracts wall-clock parts for a UTC epoch timestamp in a given IANA timezone.
  */
 export function getZonedParts(utcMs: number, timeZone: string): DateParts {
-  const safeTz = isValidIanaTimeZone(timeZone) ? timeZone : 'UTC';
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: safeTz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  const parts = fmt.formatToParts(new Date(utcMs));
-  const lookup: Record<string, number> = {};
-  for (const p of parts) {
-    if (p.type !== 'literal') {
-      lookup[p.type] = Number(p.value);
-    }
-  }
-  const hour = lookup.hour === 24 ? 0 : (lookup.hour ?? 0);
+  const zoned = getZonedWallClock(utcMs, timeZone);
   return {
-    year: lookup.year ?? 1970,
-    month: lookup.month ?? 1,
-    day: lookup.day ?? 1,
-    hour,
-    minute: lookup.minute ?? 0,
-    second: lookup.second ?? 0,
+    year: zoned.year,
+    month: zoned.month,
+    day: zoned.day,
+    hour: zoned.hour,
+    minute: zoned.minute,
+    second: zoned.second,
   };
 }
 
 /**
  * Converts a wall-clock date/time in an IANA timezone to the exact canonical UTC epoch (ms).
- * Uses iterative Intl.DateTimeFormat offset convergence (never manual hour math),
- * handling DST spring-forward and fall-back transitions cleanly.
+ * Accurately handles DST spring-forward gaps, fall-back overlaps, and leap years.
  */
 export function resolveWallClockToUtcMs(
   year: number,
   month: number,
   day: number,
-  hour: number,
-  minute: number,
-  second: number,
-  timeZone: string
+  hour = 0,
+  minute = 0,
+  second = 0,
+  timeZone = 'UTC'
 ): number {
-  const safeTz = isValidIanaTimeZone(timeZone) ? timeZone : 'UTC';
-  const desiredAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, 0);
-  if (!Number.isFinite(desiredAsUtc)) return Number.NaN;
-
-  // Iteratively refine UTC guess so zonedParts(guess) == desired wall clock
-  let guess = desiredAsUtc;
-  for (let i = 0; i < 4; i += 1) {
-    const actual = getZonedParts(guess, safeTz);
-    const actualAsUtc = Date.UTC(
-      actual.year,
-      actual.month - 1,
-      actual.day,
-      actual.hour,
-      actual.minute,
-      actual.second,
-      0
-    );
-    const delta = desiredAsUtc - actualAsUtc;
-    if (delta === 0) break;
-    guess += delta;
-  }
-  return guess;
+  return convertWallClockToUtcMs(year, month, day, hour, minute, second, timeZone);
 }
+
 
 /**
  * Returns the authoritative IANA timezone used to compute the target UTC instant:
@@ -598,131 +611,18 @@ export function computeEventWindow(
   afterglowEndsMs: number;
   occurrenceKey: string;
 } {
-  const anchorTimeZone = resolveAnchorTimeZone(event, viewerTimeZone, overrideTimeZone);
-  const effectiveTimeZone = resolveEffectiveTimeZone(event, viewerTimeZone, overrideTimeZone);
-  const afterglowMs = Math.max(0, Math.min(720, event.afterglow?.durationHours ?? 72)) * 3600 * 1000;
-
-  // Determine base start and duration
-  const parsedTarget = Date.parse(event.targetUtc);
-  const parsedEnd = event.endUtc ? Date.parse(event.endUtc) : Number.NaN;
-  const multiDayDurationMs =
-    event.timingMode === 'multi-day' && Number.isFinite(parsedTarget) && Number.isFinite(parsedEnd) && parsedEnd > parsedTarget
-      ? parsedEnd - parsedTarget
-      : 0;
-
-  const isRecurring = event.timingMode === 'recurring' || event.recurrence === 'annual';
-  const usesWallClock =
-    event.timingMode === 'local-time' ||
-    event.timingMode === 'selected-location' ||
-    isRecurring;
-
-  if (usesWallClock && event.wallClock) {
-    const wc = event.wallClock;
-    if (
-      !Number.isInteger(wc.month) || wc.month < 1 || wc.month > 12 ||
-      !Number.isInteger(wc.day) || wc.day < 1 || wc.day > 31
-    ) {
-      return {
-        isInvalidDate: true,
-        anchorTimeZone,
-        effectiveTimeZone,
-        targetInstantMs: Number.NaN,
-        endInstantMs: Number.NaN,
-        afterglowEndsMs: Number.NaN,
-        occurrenceKey: 'invalid',
-      };
-    }
-
-    const nowParts = getZonedParts(nowMs, anchorTimeZone);
-    // Start 1 year earlier for recurring events so an active Dec 31 afterglow on Jan 1 is never skipped across midnight
-    let targetYear = !isRecurring && wc.year
-      ? wc.year
-      : wc.year && wc.year > nowParts.year
-        ? wc.year
-        : nowParts.year - 1;
-
-    let targetInstantMs = resolveWallClockToUtcMs(
-      targetYear,
-      wc.month,
-      wc.day,
-      wc.hour ?? 0,
-      wc.minute ?? 0,
-      wc.second ?? 0,
-      anchorTimeZone
-    );
-    if (!Number.isFinite(targetInstantMs)) {
-      return {
-        isInvalidDate: true,
-        anchorTimeZone,
-        effectiveTimeZone,
-        targetInstantMs: Number.NaN,
-        endInstantMs: Number.NaN,
-        afterglowEndsMs: Number.NaN,
-        occurrenceKey: 'invalid',
-      };
-    }
-
-    let endInstantMs = targetInstantMs + multiDayDurationMs;
-    let afterglowEndsMs = endInstantMs + afterglowMs;
-
-    // For recurring celebrations, roll forward to next year only after afterglow finishes
-    if (isRecurring) {
-      let guard = 0;
-      while (nowMs >= afterglowEndsMs && guard < 10) {
-        guard += 1;
-        targetYear += 1;
-        targetInstantMs = resolveWallClockToUtcMs(
-          targetYear,
-          wc.month,
-          wc.day,
-          wc.hour ?? 0,
-          wc.minute ?? 0,
-          wc.second ?? 0,
-          anchorTimeZone
-        );
-        endInstantMs = targetInstantMs + multiDayDurationMs;
-        afterglowEndsMs = endInstantMs + afterglowMs;
-      }
-    }
-
-    return {
-      isInvalidDate: false,
-      anchorTimeZone,
-      effectiveTimeZone,
-      targetInstantMs,
-      endInstantMs,
-      afterglowEndsMs,
-      occurrenceKey: `${targetYear}-${String(wc.month).padStart(2, '0')}-${String(wc.day).padStart(2, '0')}`,
-    };
-  }
-
-  // Fixed-global or multi-day using canonical UTC timestamps
-  if (!Number.isFinite(parsedTarget)) {
-    return {
-      isInvalidDate: true,
-      anchorTimeZone,
-      effectiveTimeZone,
-      targetInstantMs: Number.NaN,
-      endInstantMs: Number.NaN,
-      afterglowEndsMs: Number.NaN,
-      occurrenceKey: 'invalid',
-    };
-  }
-
-  const endInstantMs =
-    Number.isFinite(parsedEnd) && parsedEnd >= parsedTarget ? parsedEnd : parsedTarget;
-  const afterglowEndsMs = endInstantMs + afterglowMs;
-
+  const schedule = resolveEventSchedule(event, nowMs, viewerTimeZone, overrideTimeZone);
   return {
-    isInvalidDate: false,
-    anchorTimeZone,
-    effectiveTimeZone,
-    targetInstantMs: parsedTarget,
-    endInstantMs,
-    afterglowEndsMs,
-    occurrenceKey: new Date(parsedTarget).toISOString().slice(0, 10),
+    isInvalidDate: schedule.isInvalidDate,
+    anchorTimeZone: schedule.anchorTimeZone,
+    effectiveTimeZone: schedule.displayTimeZone,
+    targetInstantMs: schedule.targetInstantMs,
+    endInstantMs: schedule.endInstantMs,
+    afterglowEndsMs: schedule.afterglowEndsMs,
+    occurrenceKey: schedule.occurrenceKey,
   };
 }
+
 
 export function determineCountdownStage(params: {
   nowMs: number;
@@ -731,38 +631,13 @@ export function determineCountdownStage(params: {
   afterglowEndsMs: number;
   timingMode: CountdownTimingMode;
 }): { stage: CountdownStage; runtimeStatus: CountdownRuntimeStatus } {
-  const { nowMs, targetInstantMs, endInstantMs, afterglowEndsMs, timingMode } = params;
-  const remainingMs = targetInstantMs - nowMs;
-
-  if (remainingMs > 0) {
-    const remainingSec = Math.ceil(remainingMs / 1000);
-    if (remainingSec <= 10) return { stage: 'final-ten-seconds', runtimeStatus: 'upcoming' };
-    if (remainingSec <= 60) return { stage: 'final-minute', runtimeStatus: 'upcoming' };
-    if (remainingSec <= 600) return { stage: 'final-ten-minutes', runtimeStatus: 'upcoming' };
-    if (remainingSec <= 3600) return { stage: 'final-hour', runtimeStatus: 'upcoming' };
-    if (remainingSec <= 86400) return { stage: 'final-day', runtimeStatus: 'upcoming' };
-    if (remainingSec <= 7 * 86400) return { stage: 'approaching', runtimeStatus: 'upcoming' };
-    return { stage: 'distant', runtimeStatus: 'upcoming' };
-  }
-
-  const elapsedSinceStartMs = nowMs - targetInstantMs;
-
-  // Grand Reveal moment: first 30 seconds at zero
-  if (elapsedSinceStartMs >= 0 && elapsedSinceStartMs < 30_000) {
-    return { stage: 'arrival', runtimeStatus: 'live' };
-  }
-
-  // Multi-day event actively in progress between start and end
-  if (timingMode === 'multi-day' && endInstantMs > targetInstantMs && nowMs < endInstantMs) {
-    return { stage: 'live', runtimeStatus: 'live' };
-  }
-
-  // Post-event Afterglow window
-  if (nowMs < afterglowEndsMs) {
-    return { stage: 'afterglow', runtimeStatus: 'celebrated' };
-  }
-
-  return { stage: 'completed', runtimeStatus: 'celebrated' };
+  return determineStageAndRemaining({
+    targetInstantMs: params.targetInstantMs,
+    endInstantMs: params.endInstantMs,
+    afterglowEndsMs: params.afterglowEndsMs,
+    authoritativeNowMs: params.nowMs,
+    isMultiDay: params.timingMode === 'multi-day',
+  });
 }
 
 export function computeCountdownSnapshot(
@@ -771,108 +646,14 @@ export function computeCountdownSnapshot(
   viewerTimeZone?: string,
   overrideTimeZone?: string
 ): CountdownSnapshot {
-  const windowInfo = computeEventWindow(event, authoritativeNowMs, viewerTimeZone, overrideTimeZone);
-
-  if (windowInfo.isInvalidDate) {
-    return {
-      eventId: event.id,
-      isInvalidDate: true,
-      stage: 'completed',
-      runtimeStatus: event.lifecycleStatus === 'archived' ? 'archived' : 'celebrated',
-      effectiveTimeZone: windowInfo.effectiveTimeZone,
-      anchorTimeZone: windowInfo.anchorTimeZone,
-      targetInstantMs: Number.NaN,
-      endInstantMs: Number.NaN,
-      afterglowEndsMs: Number.NaN,
-      nowMs: authoritativeNowMs,
-      remainingMs: 0,
-      totalSecondsRemaining: 0,
-      days: 0,
-      hours: 0,
-      minutes: 0,
-      seconds: 0,
-      progressPercent: 100,
-      occurrenceKey: 'invalid',
-      targetDateFormatted: 'Date unavailable',
-      targetTimeFormatted: '',
-    };
-  }
-
-  const { targetInstantMs, endInstantMs, afterglowEndsMs, effectiveTimeZone, anchorTimeZone, occurrenceKey } = windowInfo;
-  const remainingMs = Math.max(0, targetInstantMs - authoritativeNowMs);
-  const totalSecondsRemaining = Math.ceil(remainingMs / 1000);
-  const days = Math.floor(totalSecondsRemaining / 86400);
-  const hours = Math.floor((totalSecondsRemaining % 86400) / 3600);
-  const minutes = Math.floor((totalSecondsRemaining % 3600) / 60);
-  const seconds = totalSecondsRemaining % 60;
-
-  const { stage, runtimeStatus: computedStatus } = determineCountdownStage({
-    nowMs: authoritativeNowMs,
-    targetInstantMs,
-    endInstantMs,
-    afterglowEndsMs,
-    timingMode: event.timingMode,
-  });
-
-  const runtimeStatus: CountdownRuntimeStatus =
-    event.lifecycleStatus === 'archived' ? 'archived' : computedStatus;
-
-  // Compute gentle progress bar relative to a 365-day year or event creation time
-  const createdMs = Date.parse(event.createdAt);
-  const anchorStartMs =
-    Number.isFinite(createdMs) && createdMs < targetInstantMs
-      ? Math.max(createdMs, targetInstantMs - 365 * 86400 * 1000)
-      : targetInstantMs - 365 * 86400 * 1000;
-  const totalSpan = Math.max(1000, targetInstantMs - anchorStartMs);
-  const progressPercent =
-    remainingMs === 0
-      ? 100
-      : Math.max(0, Math.min(99.9, ((authoritativeNowMs - anchorStartMs) / totalSpan) * 100));
-
-  let targetDateFormatted = '';
-  let targetTimeFormatted = '';
-  try {
-    const dt = new Date(targetInstantMs);
-    targetDateFormatted = new Intl.DateTimeFormat('en', {
-      timeZone: effectiveTimeZone,
-      weekday: 'short',
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    }).format(dt);
-    targetTimeFormatted = new Intl.DateTimeFormat('en', {
-      timeZone: effectiveTimeZone,
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZoneName: 'short',
-    }).format(dt);
-  } catch {
-    targetDateFormatted = new Date(targetInstantMs).toUTCString();
-  }
-
-  return {
-    eventId: event.id,
-    isInvalidDate: false,
-    stage,
-    runtimeStatus,
-    effectiveTimeZone,
-    anchorTimeZone,
-    targetInstantMs,
-    endInstantMs,
-    afterglowEndsMs,
-    nowMs: authoritativeNowMs,
-    remainingMs,
-    totalSecondsRemaining,
-    days,
-    hours,
-    minutes,
-    seconds,
-    progressPercent,
-    occurrenceKey,
-    targetDateFormatted,
-    targetTimeFormatted,
-  };
+  return computeCountdownSnapshotUniversal(
+    event,
+    authoritativeNowMs,
+    viewerTimeZone,
+    overrideTimeZone
+  );
 }
+
 
 export function formatCountdownCompact(snap: CountdownSnapshot): string {
   if (snap.isInvalidDate) return 'Schedule unavailable';

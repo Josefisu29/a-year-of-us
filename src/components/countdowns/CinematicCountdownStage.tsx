@@ -48,11 +48,13 @@ import {
   computeCountdownSnapshot,
   computeGlobalCelebrationWave,
   formatCountdownCompact,
-  getBrowserTimeZone,
   getStageLabel,
   getTimeZoneOffsetSummary,
   resolveTimingModeLabel,
+  useParticipantTimeZone,
+
 } from '../../lib/countdowns/countdownEngine';
+
 import { isSafeMediaUrl, resolveEventArtworkUrl } from '../../lib/countdowns/eventArtwork';
 import { AtmosphereSynth, resolveMoodForTheme } from '../../lib/countdowns/atmosphereSynth';
 import {
@@ -220,6 +222,7 @@ export default function CinematicCountdownStage({
   const schedulerRef = useRef<AnimationScheduler | null>(null);
   const reducedMotion = motionPrefs.motionPreference !== 'full';
   const [parallax, setParallax] = useState({ x: 0, y: 0 });
+  const participantPref = useParticipantTimeZone();
   const [selectedTimeZone, setSelectedTimeZone] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => getAuthoritativeNowMs());
   const [liveViewers, setLiveViewers] = useState<number>(0);
@@ -232,7 +235,8 @@ export default function CinematicCountdownStage({
   const [displayName, setDisplayName] = useState(defaultDisplayName || '');
   const [showDisplayName, setShowDisplayName] = useState(true);
   const [countryCode, setCountryCode] = useState('');
-  const [participantTimeZone, setParticipantTimeZone] = useState<string>(() => getBrowserTimeZone());
+  const [participantTimeZone, setParticipantTimeZone] = useState<string>(() => participantPref.timeZone);
+
   const [joinBusy, setJoinBusy] = useState(false);
   const [eventCelebration, setEventCelebration] = useState<CelebrationDelivery | null>(null);
   const [showArrivalModal, setShowArrivalModal] = useState(false);
@@ -302,7 +306,8 @@ export default function CinematicCountdownStage({
   shareOpenRef.current = shareOpen;
   const isOwnerRef = useRef(isOwner);
   isOwnerRef.current = isOwner;
-  const viewerTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const viewerTimeZone = participantPref.deviceTimeZone;
+
   const currentParticipantId = useMemo(() => getOrCreateParticipantId(firebaseUid), [firebaseUid]);
 
   const loadGroups = useCallback(
@@ -759,8 +764,10 @@ export default function CinematicCountdownStage({
 
   const realSnapshot = useMemo(() => {
     if (!event) return null;
-    return computeCountdownSnapshot(event, nowMs, viewerTimeZone, selectedTimeZone || undefined);
-  }, [event, nowMs, viewerTimeZone, selectedTimeZone]);
+    const activeTz = selectedTimeZone || participantPref.timeZone;
+    return computeCountdownSnapshot(event, nowMs, participantPref.timeZone, activeTz);
+  }, [event, nowMs, participantPref.timeZone, selectedTimeZone]);
+
 
   // Rehearsal preview allows inspecting Final 10s, Grand Reveal, and Afterglow without mutating the real event
   const effectiveStage: CountdownStage = useMemo(() => {
